@@ -1,6 +1,12 @@
 # SAC 接入腾讯 CODING BUG 单
 
-状态：Open API 轮询方向已确认，配套细节继续澄清，未批准实施。CODING 调查日期为 2026-11-02，Codex 接入与条款核验更新于 2026-11-05。人类视图见 `overview.md`，范围见 `proposal.md`，领域名称定义见根目录 `GLOSSARY.md`。
+状态更新于 2026-11-12。用户已授权首版实现。下文保留前期设计与核验记录，当前落地范围以本段及 README 为准。人类视图见 `overview.md`，范围见 `proposal.md`。
+
+当前实现使用 Node.js + strict TypeScript，HTTP 后台监听 127.0.0.1，浏览器通过启动时生成的随机令牌访问任务 API，并校验 Host / Origin。Store 保存任务、评论去重记录、首次监听时间、Router / Worker threadId 及待投递输入。JSON 临时文件原子替换，独占目录锁限制单进程访问。等待状态可恢复，运行中断标为 uncertain。
+
+CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及评论受理。当前只调用 DescribeIssueListWithPage 和 DescribeIssueCommentList。无法唯一识别列表或必要字段时停止本轮扫描并显示错误。需要实测分页、时间格式、关闭状态 ID 和 RawContent。Scheduler 保留 3 个普通名额及人工续办额外名额。CodexEngine 通过 stdio JSON-RPC 完成 initialize、account/read、thread/start、thread/resume、turn/start 和完成事件处理。采用专用 CLI 登录候选，读取本项目 .sac/codex-home，子进程仅继承基础系统变量，独立空工作区运行。结构化输出 kind=question/result 驱动本地问答。
+
+首版异常恢复采取保留并人工核对，尚未实现 uncertain 自动对账、新指令自动语义合并、源渠道问答、Outbox 及 Git/MR。真实订阅推理与 CODING 集成待联调。当前通过 TypeScript 构建、状态与 HTTP 回归测试及 Chrome 演示闭环；App Server 初始化和未登录提示实测通过。
 
 已确认 CHANNEL-01：腾讯 CODING 是首个接入平台；CONN-01：Open API 轮询起步，Webhook 后置；REPO-01：代码仓库也在 CODING；CONN-03：指定账号的 @SAC 评论口令触发受理。其余适配、可靠性、权限与认证细节继续澄清；当前未授权实际运行或远端操作，没有调用用户团队 API。
 

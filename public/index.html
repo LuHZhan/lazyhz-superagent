@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SAC · 任务工作台</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+  <aside><a class="brand" href="/">SAC<span>Super-agent-codex</span></a><div class="nav">任务工作台</div><div class="side-bottom">个人本地工作空间<br><span id="mode">正在连接</span></div></aside>
+  <main>
+    <header><div><p class="eyebrow">WORKSPACE / TASKS</p><h1>任务工作台</h1><p class="muted">从反馈开始，在同一张任务里推进。</p></div><button id="new-task">＋ 演示任务</button></header>
+    <div id="notice" role="status"></div>
+    <div class="metrics"><div><span>全部任务</span><strong id="total">0</strong></div><div><span>正在执行</span><strong id="running">0</strong></div><div><span>等待你的回复</span><strong id="waiting">0</strong></div><div><span>接入状态</span><strong id="source">—</strong></div></div>
+    <section class="workspace"><div class="list"><h2>BUG 任务</h2><div id="tasks"></div></div><article id="detail"><div class="empty"><h2>选择一张任务</h2><p>查看进度、补充材料并继续处理。</p></div></article></section>
+    <footer id="scan">首次启动后跳过历史指令，离线期间的新指令在恢复后补读。</footer>
+  </main>
+  <dialog id="create"><form id="create-form"><h2>创建演示任务</h2><p class="muted">使用本地模拟数据验证问答流程。</p><label>BUG 编号<input name="issue" required value="DEMO-123" maxlength="80"></label><label>标题<input name="title" required value="读取存档后角色位置错误" maxlength="200"></label><label>指令<textarea name="instruction" required>排查读档后角色位置错误，先确认复现步骤。</textarea></label><div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit">创建任务</button></div></form></dialog>
+  <script type="module" src="/app.js"></script>
+</body></html>
