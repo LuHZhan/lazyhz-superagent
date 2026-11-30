@@ -1,14 +1,257 @@
-# SAC 接入腾讯 CODING BUG 单
+# LazyHz SuperAgent 接入腾讯 CODING BUG 单
+
+LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 TypeScript 入口均识别独立的 `@SA` 口令及其后的非空要求。
+
+### 首轮实现入口
+
+Python 入口 [sa/__main__.py](../../../sa/__main__.py) 装配两个可独立替换的后端。CODING 轮询和 localhost 写入经 SourcePipeline 进入 [TaskService](../../../sa/service.py)。SQLite 记录事件、Task、Thread 关联、Assignment、问题、答复和运行引用。事件重读按来源实例和事件 ID 去重，答复须匹配原任务和问题。重启时，等待中的任务保留问题，可继续原 Worker 会话。投递结果不明时，仅凭已保存的原生会话及回合 ID 向 App Server 只读核对；缺少证据时保留待核对状态。
+
+真实模式使用 DeepSeek HTTPS 和独立 Codex CLI 的托管登录。无账号即可运行本地演示和模拟平台协议的回归测试。真实 CODING 评论、DeepSeek 推理、个人订阅和授权续期待真实环境验收。完整的外部交付、自有 OAuth 和可选 Trace 仍在后续范围。
+
+**App Server 的生命周期。** Python 后台长驻。Worker 每执行一个 Turn 就启动一个 `codex app-server` 子进程，通过 stdio 初始化、核对账号、启动或恢复原生线程，再提交本轮输入。收到结果或发生异常时，适配器结束并回收该子进程。SA 保存 `threadId` 和已确认的 `turnId`，同一任务的下一轮通过 `thread/resume` 延续会话。只读核对另开短时进程，使用 `thread/read` 查询原回合。[适配器实现](../../../sa/codex_runtime.py)
+
+按回合隔离让并发 Worker 分别拥有自己的 stdio 连接，便于关闭单个子进程和定位故障。代价是每轮都要启动 CLI、初始化和核对账号。未来若真实负载显示启动成本显著，可评估长驻进程复用，并验证跨任务事件归属、断线恢复和认证续期。已有测试覆盖模拟协议通信与同会话续办，真实项目的吞吐和启动开销仍待测量。
+
+Python 的 CODING 信源与本地核对脚本共用个人令牌读取入口。优先采用进程中非空的 `CODING_TOKEN`，其次读取项目根目录 `.env.local` 中的同名配置，最后在 Windows 上尝试当前用户的 DPAPI 文件 `.sa/coding-token.dpapi`。用户可用 `python -m sa --save-coding-token` 写入加密文件。`.env.local` 只提供 CODING 个人令牌，其他运行参数由各自的配置入口读取。项目令牌使用进程中显式配置的 `CODING_USERNAME` 与 `CODING_TOKEN` 进行 Basic 认证。Codex Worker 的子进程环境只包含执行所需的变量。
+
+## 2026-11-26 当前设计：职责与混合执行后端
+
+Agent 是 SA 可以识别的协作实体，Router 和 Worker 是它承担的角色。Assignment 记录 Task 由哪个 Worker 实体负责。Router 分派决定经 SA 校验后形成或调整该关系。执行适配器为 Worker 定位本任务的后端 Session，Turn 是该 Session 中的一轮处理。Task 的完成或重新分派由业务状态决定。领域定义见[术语表](../../../GLOSSARY.md)。
+
+本节取代下文历史方案中的 Codex Router 约束。ARCH-01、STATE-01、BACKEND-01、DELIVERY-01、RELATION-01、ROUTE-02 的分发原则已确认。ROUTE-01、CTX-01、广播调度及自主退订/重派机制仍为候选。人类规则及验收与 overview 同名标识对应。
+
+### ARCH-01 / BACKEND-01：组件和接口边界
+
+层级约束（用户纠正）：Router 是上层协调角色，Worker 是下层执行角色。执行适配层归执行层基础设施，承接经程序校验的分派，将任务输出交 SA，并在必要时传递重新分派请求；不得将其画成与 Router 对等的决策 Agent。Fast Path 是侧向投递优化，不把 Worker 提升为全局协调者、不自动扩权；任务状态机和权限仍由 SA 程序负责。层级是职责关系，不要求每条后续事件都重新调用 Router。
+
+| 组件 | 职责与持有状态 |
+| --- | --- |
+| SourceAdapter（信源适配器） | 按来源协议拉取或接收数据，校验响应，映射发送者、事件及来源讨论串，为统一管线提供带 threadId 的 Trigger。首个外部来源为 CODING |
+| SourcePipeline（统一信源管线） | 核验来源身份与范围，按 Thread 关联 Trigger，交给 TaskService 持久受理和去重。localhost 输入也经此入口 |
+| TaskService / Scheduler（任务管理与调度） | TaskService 校验授权、维护任务状态与委派。Scheduler 根据队列、执行名额和任务状态安排运行 |
+| Router | 首版经 DeepSeek API 判断分发和必要的重新分派。适配代码组装上下文、校验结构化决定并记录输入输出 |
+| Worker | 作为 Assignment 的受派实体处理本任务的输入，负责提问与结果，通过执行接口使用后端 |
+| WorkerRuntime（执行适配器接口） | 封装后端已支持的启动、继续、取消、查询与事件订阅操作，并声明各项能力 |
+| Codex adapter | 使用 SA 专用 CLI 和 CODEX_HOME，通过 `codex app-server` 启动本地 App Server。经 stdio 创建或恢复原生会话、启动回合并接收事件，使用个人 Codex 订阅 |
+| Outbox / ChannelAdapter（待发箱与信道适配器） | Outbox 记录对外消息及投递状态。ChannelAdapter 将可发送的消息投递到所选 Channel，返回平台回执或发送结果供 SA 核对 |
+| Git / MR 交付适配器 | 执行获准的代码操作，如推送修复分支或创建 MR，返回实际提交或 MR 标识 |
+| Trace（可选观察模块） | 单向订阅 SA、Router 和 Worker 适配器的可观察事件，脱敏后供本地工作台回看。主程序可独立运行 |
+
+Router 可返回新任务分派、已有任务归属、必要的重新分派或归属澄清决定；不生成任务内修复步骤、提问、结果或交付请求。具体字段和允许动作在实现前按 schema 定义。SA 验证目标任务、调用者身份及当前授权，不把模型输出直接作为数据库修改或外部操作。DeepSeek API 与 Codex 订阅分别认证、计量，明确 Router 上下文将发送到 DeepSeek。API Key、平台凭据和本地访问令牌不进入模型输入或轨迹。
+
+<a id="object-composition"></a>
+
+### 首轮实现建议 · 对象组合与调用
+
+`/architecture` 的总图表示职责与信息方向。Router → Worker 表示分派权。一次分派在程序里由任务服务调用 Router、检查返回值并记录 Assignment。localhost 写入的答复与 CODING 输入都经接入校验，页面查询任务状态则直接读取业务记录。下面是建议的 Python 对象边界与方法名。
+
+| 对象 | 由谁提供，持有什么 | 对外操作 |
+| --- | --- | --- |
+| 入口与装配 | Python 后台入口创建共享 Store、Router 适配器、Worker 运行时适配器、任务服务和 Scheduler。CODING 轮询与 localhost HTTP 处理器接入同一任务服务 | 两个入口各自核验来源并转换为 Trigger，交给 `TaskService.accept(trigger)`。读取任务使用查询入口 |
+| `TaskService` | 通过构造函数接收 Store、Router 和 WorkerRuntime。集中处理任务规则与状态变化 | 受理输入、应用分派决定、领取可执行任务并推进一轮、保存问题或结果 |
+| `Router` 接口 | 由入口注入。首版内部通过 HTTPS 调用 DeepSeek API | `route(context)` 返回 `RoutingDecision`。任务服务检查决定并记录委派 |
+| Scheduler | 持有任务服务的引用，管理并发名额与唤醒 | 有名额时调用任务服务领取并运行一个已获准的回合。问题已保存并进入等待时释放名额 |
+| Worker 实体与 `WorkerRuntime` 接口 | Assignment 关联 Task 和受派 Worker。入口注入运行时接口，首版连接由 Codex CLI 启动的 App Server | `run_turn(...)` 使用本次委派、`WorkerInput` 和可选的 `SessionRef`。适配器经 stdio 创建或恢复会话并启动 Turn，将会话引用、运行状态及 `WorkerOutput` 交回 SA |
+
+这些对象采用组合、构造函数注入和接口实现。接口定义可替换的行为，持久化记录保存 Task、Worker 与 Session 的对应关系。共同的 Agent 身份可以用数据表达，首轮建议省去共同的 `Agent.run()` 基类。Scheduler 和信源适配器共享的服务引用由入口统一管理。
+
+```mermaid
+classDiagram
+    class Router {
+        <<interface>>
+        route(context)
+    }
+    class WorkerRuntime {
+        <<interface>>
+        run_turn(assignment, input, session)
+    }
+    CodingSource --> SourcePipeline : normalize
+    LocalTaskAPI --> SourcePipeline : normalize input
+    SourcePipeline --> TaskService : accept Trigger
+    LocalTaskAPI --> TaskService : query
+    Scheduler --> TaskService : claim and run
+    TaskService --> Store : read / save
+    TaskService --> Router : route
+    TaskService --> WorkerRuntime : run_turn
+```
+
+**一条新指令。** 接入层提交 Trigger，任务服务按来源与事件身份去重。SQLite 提交输入和待分派任务后，受理入口即可返回。独立的路由线程按顺序领取待分派输入，在事务外调用 `Router.route`。处理决定时重新检查任务状态和权限，在一次事务中保存委派或将新输入归入已有 Task。等待 DeepSeek 期间，CODING 轮询与 localhost 仍可受理输入。后台重启后从 SQLite 继续分派。Worker 有名额时由 Scheduler 安排执行，任务服务调用 `WorkerRuntime.run_turn`。若 Worker 提问，问题、任务关联和等待状态一起保存，供 localhost 显示。
+
+**一条明确答复。** localhost 提交答复，经身份核验后进入同一受理入口。任务服务从 Task 和原待答问题核对目标，保存答复与待执行状态，按当前 Assignment 排队。Scheduler 再次取得名额，用同一 Worker 对应的 Session 运行新 Turn。归属已经明确时直接续办。这条已确认的问答路径与普通跨信源补充材料的候选 Fast Path 分开验收。
+
+**恢复与观察。** 领取执行需要防止同一输入被两个并发回合重复处理。暂停中收到原问题的答复时，SA 保存答复，保留暂停原因。新指令归入已确认失败的任务、且范围和状态允许恢复时，SA 将待处理材料连同新指令重新排队。新指令归入结果不明的任务时，先保存输入，用已记录的 Session 和 Turn 只读核对原回合。取得完成证据后按任务状态续办，证据不足时保留待核对状态。Trace 可单向观察事件副本，采集确认不参与业务状态提交和调度。
+
+**从原型演进。** 现有 TypeScript 入口 `server.ts` 将 Store 和 Engine 注入 Scheduler。`CodexEngine.run` 按 `task.stage` 串起两个 Codex 角色。Python 后台沿用已经核对过的 stdio 协议、`thread/start`、`thread/resume`、`turn/start` 和业务行为用例，重新实现接入和结果解析。需重新验证未完成回合、用户答复去重和任务恢复。
+
+<a id="module-exchanges"></a>
+
+### 首版技术选型与图中连线
+
+下表给出各条连接的协议、数据与结果。对应的调用顺序见[模块流转图](../../../public/architecture.html#module-flow)。
+
+**2026-11-30 已选定 Python**，用于 SA 后台的信源接入、任务管理、调度、Router 和 WorkerRuntime，也用于后续自研 Worker Harness。工作台沿用 HTML、CSS 和浏览器 JavaScript，经本地 HTTP 交换 JSON。后台以带类型标注的方法组合模块。轮询和路由分别在后台线程运行，调度器把 Worker 回合交给线程池；跨重启的操作先写业务存储。DeepSeek API 与 Codex App Server 分别是远程服务和本地独立进程。下表方法名为接口建议，App Server 原生 RPC 名称与协议字段按其原样使用。
+
+选择 Python 是为了让 Agent 循环、工具实验和样例回放可以一起迭代。首版 Python 适配器负责向 Codex 提交输入、开始或恢复会话、接收事件与结果；一次 Turn 中的模型调用和工具选择仍由 Codex 执行。需要逐步修改模型请求、工具结果处理或停止条件时，由另一个实现 `WorkerRuntime` 的 Python Harness 自己运行内层循环。首轮信道的验收以 Codex Worker 为准。原型测试可作为 Python 移植的行为基线。[现有 HTTP 测试](../../../tests/http.test.ts) · [现有状态测试](../../../tests/state.test.ts)
+
+| 图中连线与方向 | 谁发起、怎样传递 | 主要输入 → 输出或可见结果 |
+| --- | --- | --- |
+| CODING / 其他信源 → 信源适配器 | CODING 适配器通过 HTTPS 按项目和处理人筛选 BUG，对范围内的 BUG 逐单读取完整评论列表，并核对已受理任务的范围变化。其他信源按其协议接入 | 原始事项、评论及平台元数据 → 标准事件 `Trigger`。规模增长时，扫描耗时仍受范围内 BUG 数与评论量影响 |
+| localhost → 信源管线；任务管理 → localhost | 浏览器通过本地 HTTP POST 提交答复，后台按已认证会话确定发送者。浏览器另用 GET 读取任务状态 | 答复 → `Trigger`；查询 → 任务状态、问题及结果 |
+| 统一管线 → 任务管理 | 进程内调用 `TaskService.accept(trigger)`。管线核验来源与范围，结合存储原子去重并持久受理，重复投递复用原记录 | `Trigger`（字段见下）→ 一条可恢复的输入，以及已确定或待判断的任务归属 |
+| 任务管理 → Router → 任务管理 | 受理提交后，路由线程调用 `Router.route`。Router 内部走 HTTPS；任务服务核对返回的决定和当前授权 | 事件、关联任务摘要 → `RoutingDecision`。SA 校验通过后保存 `Assignment` 和待执行输入 |
+| Router → Worker（委派）；任务管理 → Worker（直通） | Scheduler 按名额从本地已保存的待执行项领取工作，任务服务调用 WorkerRuntime。定向的待答问题回复沿用当前委派；普通补充信息按订阅直通仍为候选 | `Assignment` 定位负责的 Worker，`WorkerInput` 携带任务、触发输入和允许使用的材料 |
+| Worker → 任务管理 → Router（重新分派） | Worker 通过执行适配器返回需要改派的原因，任务服务记录后调用 Router，再校验新的决定。具体触发和去重机制待定 | 原任务与委派引用、原因 → `RoutingDecision` → 更新后的委派 |
+| Worker → 执行适配器 → Codex 运行时 | 进程内调用 `WorkerRuntime.run_turn(...)`。适配器将业务输入转换成 App Server 的逐行 JSON-RPC 请求，经子进程 stdin/stdout 双向通信 | `WorkerInput` 与可选 `SessionRef` → `thread/start` 或 `thread/resume`、`turn/start` → 回合通知与业务输出 |
+| Codex 执行会话 ↔ 原生会话历史 | App Server 管理自己的历史。SA 保存 `SessionRef`，再次执行时通过协议恢复原生会话 | 后端类型、原生会话 ID → 恢复后的上下文。信源 `Trigger.threadId` 与 Codex 的会话 ID 各自独立 |
+| Router / Worker ↔ 上下文读取（候选） | Router 可由宿主调用受控只读接口，Worker 可经运行时暴露的只读工具查询。先查任务可见范围，再按对象引用分段返回 | Task 与对象引用 → 摘要、允许的正文或续读位置 |
+| Worker → SA → 回传适配器 / localhost | 适配器把运行时输出归一为 `WorkerOutput`，任务服务校验后保存。本轮由工作台查询并展示；后续外部回传按所选渠道处理 | 首轮输出为 `question` 或 `result` → 待答问题或任务结果 |
+| Outbox → ChannelAdapter → Channel（后续） | 消息写入 Outbox 后由 ChannelAdapter 按目标通道调用发送接口，SA 保存回执 | 消息与目标 → 发送结果，如 CODING 评论 ID |
+| Git / MR 适配器 → 代码托管（后续） | 获准的代码操作调用 Git 或 CODING MR API | 修复分支或提交 → 推送结果、MR 标识。交付请求的工具契约暂缓 |
+| Codex 执行会话 ↔ BUG 专用 worktree（后续） | 适配器指定任务工作目录，运行时在获准的沙箱内读写文件、执行验证命令 | 隔离的工作目录与授权 → 工作树改动、提交或可核验的测试报告。首轮问答使用只读工作区 |
+| 各业务模块 ↔ SA 持久化；业务事件 → 可选 Trace | 任务服务通过 Store 保存任务、委派、授权和投递状态，调度与恢复读业务记录。观察侧单向订阅事件副本，主流程不等待采集 | 持久业务记录支撑恢复；`TraceEvent` 供本地回看，允许存在缺口 |
+
+#### 管线输出的统一类型 Trigger
+
+每条可受理的来源事件产生一个 `Trigger`。一个 `Thread` 可以含多个 Trigger，也可以关联多个 Task。建议字段如下，具体序列化格式留待联调。
+
+| 字段 | 意义与取值来源 |
+| --- | --- |
+| `sourceInstanceId`、`eventId` | 配置的来源实例、该来源内稳定的事件 ID。CODING 示例为某团队项目及其评论 ID。二者共同用于去重 |
+| `threadId` | 来源内消息串的稳定引用。CODING 示例为项目中 BUG 123 的讨论串 |
+| `actorId`、`kind` | 从可信来源元数据或本地认证上下文获取的发送者，以及事件种类，如新增评论、答复或状态变化。无法核验操作者的事件不携带人的动作授权 |
+| `occurredAt`、`receivedAt` | 来源记录的发生时间（如可得），以及后台实际收到的时间 |
+| `content` | 指令、答复或状态内容。长内容可带摘要和受控正文引用，受理时保留可核对的原始记录 |
+| `replyTo`、`taskId`（按需） | 所回复的消息或问题，以及入口已知的候选 Task。SA 核对真实回复关系与任务归属后才使用 |
+
+例如 CODING 的 BUG 123 下，评论 456 写着 `@SA 帮我排查读档崩溃`。适配器将 CommentId 456 映射到 `eventId`，BUG 123 的讨论串映射到 `threadId`，经核验的 CreatorId 映射到 `actorId`，评论原文进入 `content`。此时可以尚无 `taskId`。之后从 localhost 回答问题会产生另一个 Trigger，有自己的本地来源、事件和消息串，通过原问题关联回同一 Task。
+
+### STATE-01：状态归属和关联
+
+业务状态、Router 受控历史与发送回执由 SA 保存。Codex 保存原生会话，SA 通过受支持的 thread/turn/item 标识关联执行历史。任务恢复以业务记录与可核对的后端状态为依据。更换执行后端时建立新会话，并传递允许访问的摘要与材料。启用 Trace 时，观察模块使用独立存储保存跨后端轨迹。
+
+**Authorization（任务授权，已确认）** 归属 Task。执行动作前，SA 按用户预设规则及已核验的指令核对当前有效的动作与范围。原 Worker 恢复会话或任务改派后，仍读取同一 Task 的有效授权。业务授权和运行时权限分别按 AUTH-02 校验。
+
+**Artifact（任务产物，已确认）** 归属产生它的 Task，通过可取回的引用核验实际成果。例如同一张 BUG 的修复提交可按仓库和提交 SHA 定位，保存的测试报告可核对其测试的版本。两者在本地即可成立。Worker 文本中声称某项检查通过，仅提供了结果说明。产物的存放方式和引用格式留给对应后端设计。
+
+统一输入沿用 [Trigger 字段约定](#module-exchanges)。在受理边界按来源实例和稳定事件身份去重并保存指令快照，编辑历史评论沿用原受理记录。
+
+建议用 sourceInstanceId + 对象类型 + 外部讨论稳定 ID 标识 Thread，具体讨论粒度由信源适配器定义。本地对话拥有本地 Thread ID，并显式关联任务。已受理任务在关闭、重开和会话恢复后保持业务身份。同一 Thread 中另一个独立目标可以形成另一个任务。
+
+投递时，SA 从 Subscription 定位 Task，再经当前 Assignment 找到 Worker 实体。执行适配器用该 Worker 处理此 Task 的后端会话引用定位 Session。首版的 Codex `threadId` 标识这个 Session。重启 App Server 并恢复原会话时，Task、Worker 与原委派保持关联。将 Task 从 Worker A 重新分派给 Worker B 时须更新 Assignment，保留同一 Task。
+
+### RELATION-01：Task 与 Thread 多对多
+
+Task 表达目标工作，Thread 表达信源的讨论边界。不得在 Thread 或外部 BUG 身份上施加“仅一个活动 Task”的领域约束，也不得把 taskId 与外部事项 ID 混用。历史关联可供读取与追溯，Subscription 表达持续接收；两者都不授予动作权限。关联存储形式、订阅创建和终止机制仍是待定设计，不在此规定新增实体名称。
+
+原型兼容缺口：src/store.ts 的 ingest 通过 `this.state.tasks.find(t => t.source === source && t.issue === issue)` 复用已有任务。这是按 BUG 汇合输入的旧原型捷径，会把同一 BUG 下独立目标的后续指令收进旧任务，不能作为多对多关系已实现的证据。后续实现应分开事件去重、Thread 身份和 Task 受理决定，并以“同 Thread 两个独立任务”和“同 Task 多个 Thread”场景防止回归；本次不改代码。Codex 的 threadId 是执行会话标识，技术接口须与领域 Thread 标识区分。
+
+### ROUTE-01：Fast / Slow Path（候选）
+
+1. Trigger 持久化并去重，验证接收范围、作者身份与当前任务状态。
+2. 普通补充材料或明确关联待答问题的回复可走 Fast Path；投递到原任务的有序收件队列，等待执行名额，不能绕过暂停/关闭和 3+1 限额。
+3. 新事项、归属冲突、范围不明、跨任务协调走 Slow Path，交 Router 生成决定。目标已明确的推送权限等指令由 Worker 理解，SA 核验真实用户输入及授权范围后处理，不能用 Worker 自述代替用户许可；目标不明交 Router 判断归属，不用关键词匹配擅自放行。
+4. active Worker 输入先排队，在受支持的回合边界交付；不假设 CLI 支持中途注入，不并发启动同一会话的冲突回合。
+5. 投递按 eventId + assignmentId 记录待投递/已确认/结果不明。重启先核对可读取的会话历史，结果不明时标记待核对，不盲目重发执行。
+6. Router 可读取全局事件索引、任务摘要与关键报告，不因“可观测所有事件”而对每条 Fast Path 事件触发一次 API 推理。
+
+原文的 Subscription 是 Thread ↔ Worker；SAD docs/001-domain.md 的实际模型是 Thread ↔ Ticket，由 Assignment 连接 Executor。Ticket 在本次对照中对应 SA 的目标任务概念，不表示两者授权和恢复规则完全相同。原型明确拒绝一个 Thread 最多一个活动 Ticket。其 Correlation 专指同一 Trigger 所属 Threads 之间的关联，不能直接用作 SA Task ↔ Thread 关联的名称。
+
+### ROUTE-02：信息共享与行动目标（分发原则已确认）
+
+在 RELATION-01 的多对多关系上，信息可共享给相关订阅任务；行动指令必须确定目标 Task 集合，不能直接将 Thread 的全部订阅者当作行动或授权目标。可见范围、任务状态和已有权限仍受 SA 校验。收到上下文不自动恢复暂停任务，不要求每条共享消息都启动模型执行。
+
+Router 可结合任务专属对话、明确任务引用、待答问题与回复关系以及讨论上下文判断目标。目标明确时直接处理，不要求固定口令、显式 Task 编号或重复确认；仍有歧义时仅暂停受影响行动，在选定渠道问一次，答复关联原问题与任务后继续。确定目标不等于获得额外权限；推送限制等仍按既有规则核验。用户明确指向多个 Task 的指令允许多个目标，逐任务核验权限与状态。
+
+工程建议：用 taskId/questionId/replyTo 及原事件引用保留目标判断依据，行动前校验所确定的任务集合；结构化字段不替代自然语言理解。具体分发批次、排队和唤醒机制，以及 Worker 自主退订、自动交回 Router 的条件仍待决定。这次确认不表示所有后续事件都经过 Router 推理，也不批准 ROUTE-01 的全部 Fast Path 实现细节。
+
+### DELIVERY-01：Worker 请求，SA 校验后执行（2026-11-26 已确认）
+
+Worker 准备具体任务的提问、结果和交付请求，经执行适配层交 SA。SA 核验来源身份、目标 Task、现有授权、状态、验证结果、选定问答渠道及相关问题，再交 Git / MR 或 Outbox / Channel 执行。回执和执行结果归入任务，供后续处理使用；Worker 不能绕过程序直接进行受限外部写入，模型请求不能扩大权限。
+
+Router 仅负责分发和必要的重新分派，不作为每个 Turn 的后置处理器，也不负责改写任务内容或审批修复步骤。Router 不可用不应阻塞已经归属明确且满足执行条件的任务输出；确需重新分派的部分保持等待。必要状态的通知时机、重新分派接口和去重机制仍待设计，不承诺每轮同步全量历史。
+
+请求格式无效、条件未满足或执行结果不明时保留记录并显示可核对状态，不能因失败自动放宽授权。已有经校验且持久化的发送记录由 Outbox 核对或重试，不重新生成消息，不重复提问。默认 localhost、一问一次、问题答复关联和现有推送限制继续有效。订阅、会话恢复及 Turn 结束均不构成新的执行授权。
+
+### 交付 Tool 与后端适配（2026-11-26 候选，未实现）
+
+已确认的 DELIVERY-01 是职责边界，不等于已实现交付工具。建议提供一个受控交付入口，例如 `request_delivery`（仅示意名，未定稿）。模型提交动作、目标与产物引用；SA 从可信执行绑定解析/校验 Task、Assignment 和调用者身份，不能仅相信模型填写的 taskId、授权或“验证通过”。业务请求由 SA 保存，工具返回请求标识及实际状态；已受理、已完成、被拒绝、结果不明须明确区分。重试核对同一请求及远端结果，不重复创建 MR 或推送。
+
+产物应是执行环境中真实存在且可核验的文件、补丁、提交或报告。不同后端采用不同文件/命令工具，SA 记录其工作区、版本及可访问引用；跨环境路径不直接当作本地路径，必要时需有受控传输。提交交付前核对实际提交与验证结果对应版本，模型文本不代替物理产物。上述协议及字段为建议，不把未确认术语或机制加入已批准规格。
+
+| 后端路径 | 工具入口候选 | 需要独立核验的能力 |
+| --- | --- | --- |
+| DeepSeek API + SA 执行宿主 | Function tool 转为 SA 交付请求；宿主执行工具并把结果回传模型 | 文件读写、命令/测试、上下文及恢复由宿主提供，不能仅接 API 就认为具备编码运行时 |
+| Codex CLI / App Server | 外部 MCP 优先候选；App Server dynamicTools 也是实验性候选 | 工具可见范围、身份绑定、沙箱、会话恢复、调用去重；CLI 是入口形式，不代表任意 CLI 都支持相同扩展 |
+| DSH 原生 Worker | DSH 宿主注册工具，调用同一 SA 交付服务 | 工作区、上下文和受限工具配置；不照搬 SAD 向 Router 汇报的职责 |
+| DSH + `llm-pi-ai/openai-codex` | 工具与会话仍归 DSH，模型调用由 provider 适配 | 本地登录测试覆盖了 OAuth 方法选择，真实账号额度和该接入方式的适用范围仍待核验 |
+| DSH → Codex 子 Agent | 子级需单独配置可见的 SA 工具，或显式设计父宿主转交路径 | 本地包是一次性执行且不共享可选能力，不能假定工具透传、会话续接及子级轨迹可用 |
+
+统一业务契约不要求所有后端强行使用同一种传输协议；MCP 与 Function tool 可以调用同一 SA 业务处理入口。工具不可用时应返回能力不足，不通过解析任意终端文本或放开平台凭据绕过校验。首版组合不变，本轮未启用任何工具或真实交付。
+
+核验依据（2026-11-26）：[DeepSeek Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)明确模型返回调用、宿主提供函数执行；[Codex MCP](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)支持外部工具；[App Server](https://learn.chatgpt.com/docs/app-server)将 dynamicTools / item/tool/call 标为实验性，须按锁定版本验证。本地 `../deepseek-harness/packages/subagent/subagent-codex/README.zh.md` 的“已知限制与延期工作”明确每次新建进程/线程/轮次、不支持续接/恢复/进度流；这是已检出的具体适配器限制，不代表所有未来 DSH 集成均如此。SAD `docs/007-architecture.md` 的 Executor tools 包含 orchestrator_report，支持把业务动作暴露成工具的参考，但不等同于本方案的统一交付工具。
+
+### Worker 接口与首轮验收
+
+Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共操作只需发起任务、提交答复和接收状态、问题或结果。首版由 Codex 适配器实现这些操作。后续适配器按用例声明实际能力。
+
+| Codex 适配器可以控制的部分 | 当前原型已使用 | 后续可选 |
+| --- | --- | --- |
+| 指令与每轮输入 | 在线程上设置 `developerInstructions`，另用 `turn/start` 发送 BUG 或用户答复 | 协议提供基础指令、可用模型与推理力度参数 |
+| 执行环境与工具 | SA 专用 `CODEX_HOME`、工作目录、只读沙箱、关闭 shell、禁用审批升级 | 为修复任务配置工作区写入权限，按需启用 MCP 或指定 Skill |
+| 会话与回合 | 保存 Worker 的 Codex thread ID 并恢复，同一会话追加新回合 | `turn/steer` 可向进行中的回合追加输入，`turn/interrupt` 可中断回合 |
+| 输出与观察 | `outputSchema` 约束提问或结果，读取最终消息和回合状态 | 采集公开的文字增量、工具执行、文件变更等事件；可见事件取决于本轮实际操作 |
+
+这些配置约束客户端输入、权限与返回格式。历史选择和压缩、最终模型请求、模型选择执行步骤的过程由 Codex 管理。SA 按自己的 Task、待答问题和状态记录业务进度。当前实现见 [Codex 适配器](../../../src/codex.ts)，公开控制面见 [App Server 协议](https://learn.chatgpt.com/docs/app-server)。
+
+1. SA 以 Task 和 Assignment 关联一次工作，给适配器任务目标、已核验的用户输入及其事件标识、允许读取的上下文、工作目录和授权边界。原生会话标识由适配器解释，连同后端类型保存在 SA。DSH 方案的扩展限于公开插件接口。
+2. 首轮操作为启动、向已有任务提交答复、读取状态与输出。Worker 给出提问或结果，SA 保存待答问题、按选定渠道发送、等待答复并去重。适配器将可用的执行事件、错误和中断结果返回给同一 Task。现有 `src/codex.ts` 的 `Engine.run` 同时处理旧 Router 和 Worker，属于原型现状。
+3. 原生续接、流式事件、可中断性、工作区读写与工具范围由适配器按实声明。在同一个 Task 内改用另一后端时，使用新的会话引用，带入获准摘要并显示新会话。收到取消请求、执行超时或中断时，结果不明须保留待核对状态。业务授权由 SA 保存，还需通过运行时的沙箱、凭据隔离和工具范围落实到实际工作区，外部接口本身无法阻止宿主副作用。
+4. 首轮选直连 Codex App Server。用真实 BUG 触发一次提问，保存业务问题与 Worker 会话引用，在 SA 重启后答复并验证相同 Task、相同原生会话继续使用这份材料，且原问题只出现一次。真实订阅端到端验证以 SA 专用配置运行。其他适配器按实际需要引入。
+
+证据包括 SA 现有 `src/codex.ts` 的 `thread/start`、`thread/resume`、`developerInstructions`、`outputSchema` 及只读沙箱配置，[Codex App Server](https://learn.chatgpt.com/docs/app-server) 的技能与会话协议，以及 [DeepSeek 多轮对话](https://api-docs.deepseek.com/guides/multi_round_chat/) 的客户端历史组织方式。本地 DeepSeek Harness `ce7073d512` 的 `packages/core/system-prompt`、`packages/core/tools` 和 `packages/core/agent-loop` 说明插件、模型请求与会话各自的职责。`packages/llm/llm-pi-ai/tests/login.spec.ts` 核对 `openai-codex` OAuth 路由，`packages/subagent/subagent-codex/README.zh.md` 描述独立的一次性子 Agent 路径。
+
+### CTX-01：Inline / Spill / Chain of Recall（候选）
+
+- Inline：当前指令、当前授权限制、待答问题及回复、最近相关摘要、Trigger/Thread/task/Worker 引用。不能仅以“前 50 字”代替本次真实指令；原文长度只是示例。
+- Spill：长正文、附件文本、较早历史或大型输出保留完整版本于 SA 受控存储，窗口内给出摘要、原长度、版本与可续读引用；引用不是带凭据的任意 URL。
+- 读取契约：按 ID 读取 Trigger/Thread/任务/Worker 的授权范围内信息，支持分页或偏移；返回摘要、下一跳 ID、截断标记和续读位置。每次读取都校验任务可见范围，不只在首次入口鉴权。未知、失效或越权引用明确返回错误，不捏造内容。
+- Chain of Recall：Trigger → Thread → task → Worker Session 摘要 / 相关 Thread；用普通关联表/索引即可，不要求图数据库或 RAG。Worker 历史通过受支持的 Codex 接口读取并限制范围。
+- 设置单次注入、单次续读、单轮读取次数与总上下文预算；具体数值经样例验证后确定。截断不能丢失授权约束；不能把完整秘密随引用关系扩散。
+- 当前 Worker 禁用工具，故受控续读是尚未实现的依赖。Router API 工具循环由 SA 实现；Worker 的只读读取入口通过所锁定 App Server 版本支持的工具机制接入并验证。未完成该入口前不启用依赖 Spill 引用的工作流。
+
+### TRACE-01 可独立移除的执行轨迹
+
+**已确认的边界。** 依赖方向从 Trace 指向 SA 的可观察事件接口。SA 核心、Router、Worker 适配器及任务对话都可以在没有 Trace 包、采集器或轨迹存储的情况下启动并完成业务流程。核心按业务需要保存 Task、Assignment、Authorization、待答问题、已收到的答复及投递状态。恢复时按 REC-02 核对业务记录与 Codex 原生会话，即使整段 Trace 缺失也按相同规则续办。
+
+**建议的接法。** Trace 作为只读订阅者消费事件副本。业务路径只发布可选通知，不等待订阅者确认、落盘或页面响应。采集器把副本放进独立的有界队列，负责脱敏、写入和展示。队列满时可丢弃观察记录，记录可判定的缺口。采集器异常由观察侧隔离，任务状态和重试次数只由业务处理结果决定。独立进程、具体存储和传输协议留待实现时选择。
+
+**DSH 依据。** 对照本地 `deepseek-harness` 的 `ce7073d512`。其 `session.append` 提交会话事件后通知观察者，浏览器的 Trajectory 插件把事件整理成按 Turn 展示的视图；另一个独立的遥测模块有专门的异常测试，采集 `turn/start` 抛错时会话写入成功，后续 `turn/end` 仍可采集。SA 借鉴独立视图与采集故障隔离，保留个人本地存储。[DSH 会话事件](https://github.com/deepseek-ai/deepseek-harness/blob/ce7073d51254c26cd63b22a60835b8f948deb447/packages/core/session/README.zh.md#L44) · [Trajectory 视图注册](https://github.com/deepseek-ai/deepseek-harness/blob/ce7073d51254c26cd63b22a60835b8f948deb447/packages/client/ui-trajectory/src/client/index.ts#L80) · [会话遥测故障用例](https://github.com/deepseek-ai/deepseek-harness/blob/ce7073d51254c26cd63b22a60835b8f948deb447/packages/session/session-telemetry/tests/telemetry.spec.ts#L746)
+
+事件携带 taskId、runId、agentRole、backend、时间/本地序号、可用的 threadId/turnId/itemId。Router API 请求/响应、任务决定与投递、Worker 公共事件分别标注来源，错误与 Token 用量保留各后端真实口径，不累计重复的用量快照。API 请求日志仅描述 SA 边界输入，不宣称看到模型内部完整思考。
+
+建议 JSONL 分任务追加，受控队列写入，流式文本合批；分页历史 + 经认证的 fetch SSE 实时展示。终态条目覆盖流式展示，不重复追加最终全文。轨迹从业务状态独立存储，不能通过重放日志重做外部动作。浏览器补读使用游标；进程重启显示持久化事件及缺口，历史补录明确标记，不能伪造实时顺序。写入失败可见，不因日志异常自动重跑 Worker。
+
+### 验收与依据
+
+ARCH-01/STATE-01/BACKEND-01/TRACE-01/DELIVERY-01/RELATION-01/ROUTE-02 的验收见增量 spec 与 tasks。ROUTE-02 覆盖信息可共享、行动目标唯一或明确多选、上下文明确不追问、歧义只问一次、非目标任务权限不变。ROUTE-01/CTX 待确认后的测试覆盖：普通回复零额外 Router 调用；权限变化仍受控；同 Thread 并发与重启不串任务；多跳续读完整且隔离；分页/失效引用/超预算可见。禁止用 Demo 证明真实 DeepSeek API 或 Codex 订阅联调通过。
+
+设计讨论核对了原文本地保存版第 3.2、3.3 节及用户提供的正文与图片。实现对照涵盖 SAD 中的 Thread、Subscription、Assignment 和 Rejected concepts。[在线原文](https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg) · [公开领域模型](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md) · [架构](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/007-architecture.md) · [Source 扩展](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/008-cookbook.md)
+
+后端版本和能力按实施环境核验。[DeepSeek API](https://api-docs.deepseek.com/) · [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
+---
+
+以下是截至 2026-11-12 的实现快照与早期核验记录。Codex 同时承担 Router/Worker 的接入方案已被本节替代；既有权限与交付规则未撤销。
 
 状态更新于 2026-11-12。用户已授权首版实现。下文保留前期设计与核验记录，当前落地范围以本段及 README 为准。人类视图见 `overview.md`，范围见 `proposal.md`。
 
 当前实现使用 Node.js + strict TypeScript，HTTP 后台监听 127.0.0.1，浏览器通过启动时生成的随机令牌访问任务 API，并校验 Host / Origin。Store 保存任务、评论去重记录、首次监听时间、Router / Worker threadId 及待投递输入。JSON 临时文件原子替换，独占目录锁限制单进程访问。等待状态可恢复，运行中断标为 uncertain。
 
-CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及评论受理。当前只调用 DescribeIssueListWithPage 和 DescribeIssueCommentList。无法唯一识别列表或必要字段时停止本轮扫描并显示错误。需要实测分页、时间格式、关闭状态 ID 和 RawContent。Scheduler 保留 3 个普通名额及人工续办额外名额。CodexEngine 通过 stdio JSON-RPC 完成 initialize、account/read、thread/start、thread/resume、turn/start 和完成事件处理。采用专用 CLI 登录候选，读取本项目 .sac/codex-home，子进程仅继承基础系统变量，独立空工作区运行。结构化输出 kind=question/result 驱动本地问答。
+CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及评论受理。当前只调用 DescribeIssueListWithPage 和 DescribeIssueCommentList。无法唯一识别列表或必要字段时停止本轮扫描并显示错误。需要实测分页、时间格式、关闭状态 ID 和 RawContent。Scheduler 保留 3 个普通名额及人工续办额外名额。CodexEngine 通过 stdio JSON-RPC 完成 initialize、account/read、thread/start、thread/resume、turn/start 和完成事件处理。采用专用 CLI 登录候选，读取本项目 `.sa/codex-home`，子进程仅继承基础系统变量，独立空工作区运行。结构化输出 kind=question/result 驱动本地问答。
 
 首版异常恢复采取保留并人工核对，尚未实现 uncertain 自动对账、新指令自动语义合并、源渠道问答、Outbox 及 Git/MR。真实订阅推理与 CODING 集成待联调。当前通过 TypeScript 构建、状态与 HTTP 回归测试及 Chrome 演示闭环；App Server 初始化和未登录提示实测通过。
 
-已确认 CHANNEL-01：腾讯 CODING 是首个接入平台；CONN-01：Open API 轮询起步，Webhook 后置；REPO-01：代码仓库也在 CODING；CONN-03：指定账号的 @SAC 评论口令触发受理。其余适配、可靠性、权限与认证细节继续澄清；当前未授权实际运行或远端操作，没有调用用户团队 API。
+已确认 CHANNEL-01：腾讯 CODING 是首个接入平台；CONN-01：Open API 轮询起步，Webhook 后置；REPO-01：代码仓库也在 CODING；CONN-03：指定账号的 @SA 评论口令触发受理。其余适配、可靠性、权限与认证细节继续澄清；当前未授权实际运行或远端操作，没有调用用户团队 API。
 
 ## 1. 官方能力与证据
 
@@ -51,7 +294,7 @@ CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及
 
 未在本次查阅的官方资料中找到可确认覆盖当前事项接口的官方 Node.js/TypeScript 或 Python SDK。这是本次调查范围内的结论，不是断言所有语言均无官方 SDK。
 
-找到社区 Go 项目 `juanjiTech/coding-open-api-sdk`，其作者 README 明确标为实验性且多数内容未测试，因此不作为 SAC 首版的核心依赖。官方文档的多语言 HTTP 示例也不等于提供受维护 SDK。
+找到社区 Go 项目 `juanjiTech/coding-open-api-sdk`，其作者 README 明确标为实验性且多数内容未测试，因此不作为 SA 首版的核心依赖。官方文档的多语言 HTTP 示例也不等于提供受维护 SDK。
 
 来源：[社区 SDK 原仓库](https://github.com/juanjiTech/coding-open-api-sdk)。建议用薄 HTTP Client 封装少量必需 Action，后续可在相同接口下替换 SDK。
 
@@ -76,11 +319,11 @@ CODING Open API
   → CodingClient（认证、HTTP、限流、响应解析）
   → CodingSource（轮询、快照差异、Trigger、Thread 映射）
   → 持久化接收记录 + 确定性受理规则
-  → Codex Router → Codex Worker → 结果及验证证据
+  → SA 任务管理 → DeepSeek API Router / Codex App Server Worker → 结果及验证证据
   → Outbox → CodingChannel → CreateIssueComment → 原 BUG 单
 ```
 
-| SAD 实现 | SAC 对应建议 |
+| SAD 实现 | SA 对应建议 |
 | --- | --- |
 | `src/sources/github.ts` 的轮询和游标 | CodingSource 的事项增量读取与评论轮询 |
 | `src/infra/commands.ts` 的 gh 封装 | CodingClient 直接调用 CODING API，无需模拟 gh |
@@ -88,29 +331,29 @@ CODING Open API
 | Trigger 与 Thread | 平台事件规范化、同一 BUG 的持续上下文 |
 | Policy 与 Ticket | 可执行动作的规则约束及一张 BUG 的处理记录 |
 | `src/app/outbox.ts` | 发送记录持久化、重试、回执核对 |
-| `src/sources/github-channel.ts` 的发送去重 | 评论中稳定的 SAC 发送标识 + 本地发送记录 + 远端核对 |
+| `src/sources/github-channel.ts` 的发送去重 | 评论中稳定的 SA 发送标识 + 本地发送记录 + 远端核对 |
 
-Codex 负责理解和执行；游标、鉴权、去重、权限拦截及发送队列由普通程序负责。Codex 的具体进程/协议仍是独立待决策项。
+2026-11-25 更新：Router 通过 DeepSeek API 理解与协调，Codex App Server Worker 执行；游标、鉴权、去重、权限拦截及发送队列由 SA 程序负责。接入方向已确定，新组合尚未实现。
 
 ## 4. CONN-03：身份、会话与受理
 
 - Thread 建议以 `coding:<teamId>:<projectId>:<issueCode>` 标识，避免不同团队/项目同号 BUG 冲突。API 调用另外保存 ProjectName；项目改名时更新路由，不改变业务身份。
 - Channel 地址保存团队、项目、IssueCode，以及需要楼中楼回复时的 ParentId；默认建议使用 BUG 顶层回评，顶层 ParentId 值需验证。
 - 同一 BUG 的补充评论进入原处理记录，不因每次消息新建任务；是否允许结束后重新受理另行明确。
-- 接收范围与执行授权分开。已确认由 指定的 CODING 用户 在 CODING BUG 下评论 `@SAC xxxx` 作为受理信号；用户纠正了此前的口令拼写，并接受评论对同事可见。
+- 接收范围与执行授权分开。指定的 CODING 用户在 BUG 下以 `@SA` 加非空指令发起任务，评论对同事可见。
 - 身份匹配建议使用目标团队内经验证的用户 ID，与评论 `CreatorId` 对比，不依赖可变显示名或正文中的自称。授权账号的实际身份须在本地联调时核验。
-- **POLL-02（已确认）**　新任务发现范围为指定项目中 `AssigneeId` 命中两名指定处理人之一的 BUG。有效 `@SAC` 评论的 `CreatorId` 必须匹配用户本人经验证的 ID。联调时分别核对两名处理人的数字 ID。使用本人凭据时可通过 `DescribeCodingCurrentUser` 核对自己的 `Id`、`Name` 和 `GlobalKey`。已受理任务转出处理人范围时按已确认的 D1 暂停、保留并继续跟踪。[CODING 官方响应示例](https://coding.net/help/docs/member/tokens.html)
-- 口令建议匹配去掉首尾空白后正文起始位置的独立 `@SAC`，其后须有空白和非空指令。不因普通文字中包含该词、引用或代码块出现该词就触发。优先检查 API 的 RawContent；富文本 mention 的表示需用真实样例验证，不从 HTML 不加区分地提取整段文字。
-- `@SAC` 可以作为纯文本口令，解析规则不依赖存在同名机器人账号。它不重命名 SAC，也不代表自动建立了 CODING 原生 mention 关系；是否选择原生 mention 另行核对。
+- **POLL-02（已确认）**　新任务发现范围为指定项目中 `AssigneeId` 命中两名指定处理人之一的 BUG。有效 `@SA` 评论的 `CreatorId` 必须匹配用户本人经验证的 ID。联调时分别核对两名处理人的数字 ID。使用本人凭据时可通过 `DescribeCodingCurrentUser` 核对自己的 `Id`、`Name` 和 `GlobalKey`。已受理任务转出处理人范围时按已确认的 D1 暂停、保留并继续跟踪。[CODING 官方响应示例](https://coding.net/help/docs/member/tokens.html)
+- 口令建议匹配去掉首尾空白后正文起始位置的独立 `@SA`，其后须有空白和非空指令。不因普通文字中包含该词、引用或代码块出现该词就触发。优先检查 API 的 RawContent；富文本 mention 的表示需用真实样例验证，不从 HTML 不加区分地提取整段文字。
+- `@SA` 是纯文本口令，解析时直接检查评论正文。若将来使用 CODING 原生 mention，则在联调时核对其平台表示。
 - 受理条件为配置范围内的 DEFECT + 指定 CreatorId + 合法口令。评论 ID 作为请求来源，同一评论重复读取时按 INTAKE-02 去重。除 MR-02 外，其他已结束任务的重开规则待定。
-- **INTAKE-02（已确认）**　受理时保存触发评论 ID、作者和当时的指令正文。Router 分派、Worker 执行和重启恢复都以保存的正文为授权依据。轮询再次读到同一评论 ID 时，即使正文或 `UpdatedAt` 已变化，也不覆盖已受理指令、不重新分派。通过 CODING 调整范围时，须以原 BUG 下新发的 `@SAC` 评论为来源，重新校验作者、口令及动作权限。
+- **INTAKE-02（已确认）**　受理时保存触发评论 ID、作者和当时的指令正文。Router 分派、Worker 执行和重启恢复都以保存的正文为授权依据。轮询再次读到同一评论 ID 时，即使正文或 `UpdatedAt` 已变化，也不覆盖已受理指令、不重新分派。通过 CODING 调整范围时，须以原 BUG 下新发的 `@SA` 评论为来源，重新校验作者、口令及动作权限。
 - **INTAKE-03 指令语义（已确认）**　Router 读取受理时保存的指令正文及当前任务，识别目标、明确限制和有歧义的动作。受控执行组件按当前授权逐项核验。Worker 先做已明确允许的部分，暂缓有歧义的动作。仅当下一步取决于澄清时，按 ATT-01 选择一个渠道提问。推送受限时按 PUSH-01 执行。
 - **PUSH-01 推送限制的生效时机（已确认）**　按同一任务串行处理新指令受理和推送发起。受理「先别推送」时，已入队但尚未发出的推送失去执行授权，保留本地改动。若推送已发出，根据推送回执和 CODING 远端修复分支的提交核对结果。证据不足时面板显示「推送结果待核对」，保持推送暂停，核实后更新面板。在这条限制生效期间阻止创建 MR，包括已排队的创建重试。
 - **PUSH-02 恢复推送（已确认）**　将推送限制保存在任务状态中。受理“继续修”时只恢复本地修复和验证。Router 识别到明确允许推送的意思后，受控执行组件还须核对指令来源和现有交付条件，才能推送。
 - **UI-02 日常沟通（已确认）**　localhost 对应 BUG 的 Codex 任务对话可独立承载 PUSH-02 的授权。受控执行组件核对用户身份及对话绑定的 BUG 任务，记录本次明确许可，仅解除该任务的推送限制，确认待推送提交已通过要求的验证后执行。无需等待 CODING 评论。CODING 的任务触发、回评和 ATT-01/02 阻塞问答仍关联同一任务。本地身份核验方式待设计。
-- **INTAKE-01（已确认）** 在线发现或离线补读到修复指令后，在创建任务、发送受理确认之前核对 CODING 中的 BUG 当前状态。确认已关闭时，按触发评论 ID 保存跳过结果，在本地面板显示「受理前 BUG 已关闭」。以后重读该评论时沿用此结果。BUG 重新打开后，仅对新发的有效 `@SAC` 指令重新检查。状态读取失败时按读取失败处理。
+- **INTAKE-01（已确认）** 在线发现或离线补读到修复指令后，在创建任务、发送受理确认之前核对 CODING 中的 BUG 当前状态。确认已关闭时，按触发评论 ID 保存跳过结果，在本地面板显示「受理前 BUG 已关闭」。以后重读该评论时沿用此结果。BUG 重新打开后，仅对新发的有效 `@SA` 指令重新检查。状态读取失败时按读取失败处理。
 - 受理前记录团队、项目、IssueCode、CommentId、评论版本及授权依据，关联原 BUG 会话。评论正文只能描述任务，不能自行修改权限规则。修复后的推送、MR 和正常结果回评权限遵循 AUTH-04；其他动作另行明确。
-- 用户自己发表评论后，SAC 通过 API 读取即可受理，不需要再改标签或处理人。用户接受评论共享可见，不以完全私密或无通知为约束；明确修复请求通过检查并保存后，按 ACK-01 回评一次。
+- 用户自己发表评论后，SA 通过 API 读取即可受理，不需要再改标签或处理人。用户接受评论共享可见，不以完全私密或无通知为约束；明确修复请求通过检查并保存后，按 ACK-01 回评一次。
 - 列表快照的 CreatorId 不代表最近修改者。若规则依赖“谁发起了操作”，从已核对的活动记录或 Webhook sender 获取；无法确认时不伪造 actor。
 - REPO-01 已确认代码托管在 CODING。显式配置 CODING 项目/BUG 到仓库及本地工作目录的映射，不默认一个项目只有一个仓库。Git 克隆、拉取与推送所用凭据，以及 CODING MR 接口与权限后续核对；本轮不将其视为已打通。
 
@@ -128,16 +371,16 @@ Codex 负责理解和执行；游标、鉴权、去重、权限拦截及发送�
 ### 首轮调度与运行决策
 
 - **D1（已确认）** 已受理 BUG 转给两名指定处理人之外的人时，暂停执行、保留任务和已有状态，在 localhost 提醒用户决定是否继续。用已保存的 BUG 身份持续读取状态，候选列表筛选不能删除已有任务的跟踪记录。具体停止和恢复协议仍需验证。
-- **D4（已确认）** 首版手动启动 SAC 后台，网页关闭后后台继续运行。主动退出后台后，下次启动核对持久化状态与实际执行状态再恢复。
+- **D4（已确认）** 首版手动启动 SA 后台，网页关闭后后台继续运行。主动退出后台后，下次启动核对持久化状态与实际执行状态再恢复。
 - **D5（已确认）** 故障集中显示在 localhost，短暂网络故障自动退避重试，权限失效或需要人工处理时明确显示阻塞。执行恢复须核对任务和已发生的动作，发送结果不明时遵循 CONN-04。
 - **D3（已确认）** 默认 3 个 BUG Worker 执行名额、上限可配置、超额排队，另为人工消息唤醒已有任务预留 1 个额外名额，人工续办优先于新任务。等待答复且无后台命令或子 Agent 运行时才释放名额，启动和唤醒前预留名额以避免超限。Router 和子 Agent 的资源另行计量。
 
-SAD 本地源码依据为 `src/policy.ts` 的 `maxWorkers` 默认 3，`src/limits.ts` 允许 1–16，`src/executor/dsh.ts` 的 `WorkerSlots` 在启动和唤醒前预留名额，允许人工唤醒多占 1 个名额。活跃 turn、后台 shell 或子 Agent 运行期间持有工单名额。SAC 已确认采用默认 3 个普通名额和 1 个人工续办额外名额，默认最多同时执行 4 张 BUG。额外名额用于人工消息唤醒已有任务。Codex 上的实际后台状态和资源计量需验证。
+SAD 本地源码依据为 `src/policy.ts` 的 `maxWorkers` 默认 3，`src/limits.ts` 允许 1–16，`src/executor/dsh.ts` 的 `WorkerSlots` 在启动和唤醒前预留名额，允许人工唤醒多占 1 个名额。活跃 turn、后台 shell 或子 Agent 运行期间持有工单名额。SA 已确认采用默认 3 个普通名额和 1 个人工续办额外名额，默认最多同时执行 4 张 BUG。额外名额用于人工消息唤醒已有任务。Codex 上的实际后台状态和资源计量需验证。
 
 ### 发送
 
 - 先原子保存 Outbox 记录和稳定 messageId，同一 BUG 的发送串行执行。
-- 回评加入可被回读识别的 `SAC messageId` 标识，成功后保存远端 CommentId（若响应未返回，则读取核对）。隐藏标记是否保留需要验证，不能照抄 GitHub HTML 注释就假定生效。
+- 回评加入可被回读识别的 `SA messageId` 标识，成功后保存远端 CommentId（若响应未返回，则读取核对）。隐藏标记是否保留需要验证，不能照抄 GitHub HTML 注释就假定生效。
 - 超时不等于发送失败。先查询原 BUG 评论核对 messageId；找到则确认成功，无法确定时保持“发送待核对”，避免盲目重复 POST。
 - 该方案不保证远端 exactly-once。没有服务端幂等支持时，应暴露不确定状态，不能把它当作已发送或丢弃。
 - 自己产生的评论按已记录的远端 ID/标识过滤，避免再次创建任务。如果使用个人令牌，不应把该账号所有人工评论一并过滤。
@@ -145,7 +388,7 @@ SAD 本地源码依据为 `src/policy.ts` 的 `maxWorkers` 默认 3，`src/limit
 
 ## 6. CONN-05 与 CONN-06：回写权限和凭据
 
-AUTH-01 已确认：明确要求修复的指令可由 SAC 自动排查、修复、验证；分析指令仅分析。AUTH-04 已确认验证通过后的自动推送、MR 和正常结果回评。分支隔离方式见已确认的 BRANCH-04；自动修改事项状态未获默认授权，关闭 BUG、合并与发布由人工处理。当前不编写产品实现代码。
+AUTH-01 已确认：明确要求修复的指令可由 SA 自动排查、修复、验证；分析指令仅分析。AUTH-04 已确认验证通过后的自动推送、MR 和正常结果回评。分支隔离方式见已确认的 BRANCH-04；自动修改事项状态未获默认授权，关闭 BUG、合并与发布由人工处理。当前不编写产品实现代码。
 
 ### BRANCH-01：开发主分支与 MR 方向
 
@@ -162,13 +405,13 @@ AUTH-01 已确认：明确要求修复的指令可由 SAC 自动排查、修复�
 
 首次交付前流程：在未发布的任务分支完成修改，停止并行写入、保存原 head 后 fetch，将本任务修复提交 rebase 到明确的远端开发主分支提交；比较补丁和差异，重跑 BUG 回归与项目检查，保存 target SHA 与 fix SHA，首次推送前按 PAUSE-01 核对 BUG 当前状态，通过后普通 push。创建或重试创建 MR 前按 PAUSE-02 核对 BUG 和 MR 当前状态。首次推送后若 MR 创建失败，重试 MR 创建时沿用已推送 head，不因服务中断改写已发布历史；期间如需同步，按已发布分支规则处理。
 
-**PAUSE-01（已确认）**　从受理到首次推送前，一旦确认 CODING BUG 已关闭，暂停该任务的 Worker 和子 Agent，保留原分支、worktree、未提交改动及已有提交。面板显示「修复中 BUG 已关闭，改动已保留」。重新打开后收到用户新发的有效 `@SAC` 指令时，关联原暂停任务，核对 BUG 当前要求、工作区差异及已有提交，再继续修复。首次交付仍按 BRANCH-03 同步和验证。
+**PAUSE-01（已确认）**　从受理到首次推送前，一旦确认 CODING BUG 已关闭，暂停该任务的 Worker 和子 Agent，保留原分支、worktree、未提交改动及已有提交。面板显示「修复中 BUG 已关闭，改动已保留」。重新打开后收到用户新发的有效 `@SA` 指令时，关联原暂停任务，核对 BUG 当前要求、工作区差异及已有提交，再继续修复。首次交付仍按 BRANCH-03 同步和验证。
 
-**PAUSE-02（已确认）**　已推送分支后，在首次创建或重试创建 MR 前核对 BUG 状态。若上次请求结果不明，先按源分支和目标分支核对远端是否已有对应 MR。确认 BUG 已关闭且 MR 尚未创建时，暂停创建，保留远端修复分支和本地 worktree，面板显示「BUG 已关闭，修复分支已推送，MR 未创建」。BUG 重新打开且收到新的有效 `@SAC` 指令后，恢复原任务，核对分支差异和验证结果是否仍适用，必要时重新验证，再创建 MR。
+**PAUSE-02（已确认）**　已推送分支后，在首次创建或重试创建 MR 前核对 BUG 状态。若上次请求结果不明，先按源分支和目标分支核对远端是否已有对应 MR。确认 BUG 已关闭且 MR 尚未创建时，暂停创建，保留远端修复分支和本地 worktree，面板显示「BUG 已关闭，修复分支已推送，MR 未创建」。BUG 重新打开且收到新的有效 `@SA` 指令后，恢复原任务，核对分支差异和验证结果是否仍适用，必要时重新验证，再创建 MR。
 
 **MR-01 评审中关闭 MR（已确认）**　受控执行组件根据任务保存的仓库和 MR 标识，核对 BUG 已关闭、对应 MR 仍开放且未合并后，执行关闭。若 MR 已关闭或已合并，记录远端实际状态。关闭请求结果不明时先重读 MR 状态，再决定是否重试。接入验证需覆盖关闭接口及令牌权限。
 
-**MR-02 重开 BUG 后新建 MR（已确认）**　前一轮 MR 因 BUG 关闭而关闭且未合并时，以重新打开 BUG 后收到的新有效 `@SAC` 修复评论为触发。核对原修复分支相对当前远端开发主分支的差异，按本轮指令修复并重新执行验证。验证通过后新建指向该开发主分支的 MR，保存本轮指令与新 MR 的关联，保留旧 MR 的关闭记录。创建请求结果不明时核对本轮是否已有新 MR，按评论 ID 去重。
+**MR-02 重开 BUG 后新建 MR（已确认）**　前一轮 MR 因 BUG 关闭而关闭且未合并时，以重新打开 BUG 后收到的新有效 `@SA` 修复评论为触发。核对原修复分支相对当前远端开发主分支的差异，按本轮指令修复并重新执行验证。验证通过后新建指向该开发主分支的 MR，保存本轮指令与新 MR 的关联，保留旧 MR 的关闭记录。创建请求结果不明时核对本轮是否已有新 MR，按评论 ID 去重。
 
 进入 MR 后已确认：
 
@@ -192,13 +435,13 @@ AUTH-01 已确认：明确要求修复的指令可由 SAC 自动排查、修复�
 - 同文件强调：PR 创建不意味着已准备好、已修复或已合并；只有自审和验证后可供人评审/使用，才发送正常结果通知。进行中的常规工作不反复对外播报。
 - `dsh-superagent-prototype/prompts/work.md`：区分用户可见结果和技术证据；达到可评审状态后提供真实 PR URL 和准确状态，不必等待合并。
 
-上述短通知规则在 SAD 中主要用于 IM。SAC 拟将其表达原则用于 CODING BUG 评论，这是适配建议，不宣称 SAD 已有 CODING 评论模板，也不照搬其字数限制。
+上述短通知规则在 SAD 中主要用于 IM。SA 拟将其表达原则用于 CODING BUG 评论，这是适配建议，不宣称 SAD 已有 CODING 评论模板，也不照搬其字数限制。
 
 建议结果通知保持状态准确，例如区分“修复已验证，MR 待合并”和“已上线”；不暴露内部 API、实现细节、命令或执行流水。若验证缺口影响使用或评审，应以普通语言说明实际限制。需要用户决定或补充材料时，按 ATT-01 单独提问。
 
-CONN-05 正常结果回评（已确认）：参考 SAD，用一句话表达用户可见结果、实际 MR 链接和必要下一步，实质限制才补第二句，与 overview 示例一致。此前“处理结果 / 当前状态 / MR”三项格式是 SAC 自拟候选，不是 SAD 的固定模板。文字从已核对的验证与 MR 状态生成，不填造链接或把创建 MR 当作修复上线，不机械输出“验证通过”或“尚未上线”。技术证据留在 MR/报告；受理确认遵循 ACK-01。除 ATT-01 外，异常及冲突处理通知规则待定。
+CONN-05 正常结果回评（已确认）：参考 SAD，用一句话表达用户可见结果、实际 MR 链接和必要下一步，实质限制才补第二句，与 overview 示例一致。此前“处理结果 / 当前状态 / MR”三项格式是 SA 自拟候选，不是 SAD 的固定模板。文字从已核对的验证与 MR 状态生成，不填造链接或把创建 MR 当作修复上线，不机械输出“验证通过”或“尚未上线”。技术证据留在 MR/报告；受理确认遵循 ACK-01。除 ATT-01 外，异常及冲突处理通知规则待定。
 
-**MSG-01 评论署名（已确认）**　CODING Channel 将 `SAC：`（全角冒号）作为每条发往 BUG 单的评论正文开头，重试沿用同一正文。前缀用于读者识别，受理指令仍校验 `CreatorId` 和 `@SAC`，直接答复按 ATT-02 关联，自回评按已发送评论 ID 识别。
+**MSG-01 评论署名（已确认）**　CODING Channel 将 `SAC：`（全角冒号）作为每条发往 BUG 单的评论正文开头，重试沿用同一正文。前缀用于读者识别，受理指令仍校验 `CreatorId` 和 `@SA`，直接答复按 ATT-02 关联，自回评按已发送评论 ID 识别。
 
 本轮补充核对 SAD 的评论设计（以下路径均位于参考仓库）：
 
@@ -207,7 +450,7 @@ CONN-05 正常结果回评（已确认）：参考 SAD，用一句话表达用�
 - `src/app/outbox.ts` 与 `src/sources/github-channel.ts`：保存发送回执和重试，GitHub 发送前按账号与消息隐藏标识查重，发送到 Issue/PR 或相应 review 讨论。发送器使用提供的 text，并未强制渲染固定三行正文；该去重机制也不能直接等同于 CODING exactly-once 保证。
 - `prompts/replies.md` 的 100 words 上限是 IM 规则，`src/app/outbox.ts` 对 feishu reply 调用长度校验；不将其表述成所有 GitHub/CODING 评论通用限制。
 
-以上区分提示词表达规则、程序发送门槛和平台投递机制；SAC 采纳范围继续按已确认规则推进，不自动继承 SAD 的通知权限或 review 自动处理行为。
+以上区分提示词表达规则、程序发送门槛和平台投递机制；SA 采纳范围继续按已确认规则推进，不自动继承 SAD 的通知权限或 review 自动处理行为。
 
 优先验证项目令牌的 `project_issue_rw`：范围便于限制在项目，但它是读写范围，并非仅评论权限。因此 CodingClient 还需要 Action 白名单。若项目令牌不覆盖所需接口或身份不符合预期，再评估受限账号个人令牌；多用户产品化时再考虑 OAuth。
 
@@ -235,7 +478,7 @@ CONN-05 正常结果回评（已确认）：参考 SAD，用一句话表达用�
 
 ## 8. 后续验证顺序（非本轮执行）
 
-**ACCEPT-01 第一轮通过条件（已确认，尚未实测）**　用户在联调时提供验收单链接。监听开始后，指定账号在一张已有、尚未关闭的真实 CODING BUG 下发出 `@SAC <排查要求>`。以 BUG 编号和触发评论 ID 核对 localhost 上唯一对应的任务，记下任务 ID。遇到影响下一步排查且现有材料无法回答的问题时，核对它只在默认 localhost 任务对话里出现一次。用户在本地回答后，以同一任务 ID 核对后续排查记录确实采用了答复。若未发生真实提问，将问答续办记为待验证。代码修改、推送及 MR 交付在第二轮验收，CODING 评论与直接回复的关联另行验证。
+**ACCEPT-01 第一轮通过条件（已确认，尚未实测）**　用户在联调时提供验收单链接。监听开始后，指定账号在一张已有、尚未关闭的真实 CODING BUG 下发出 `@SA <排查要求>`。以 BUG 编号和触发评论 ID 核对 localhost 上唯一对应的任务，记下任务 ID。遇到影响下一步排查且现有材料无法回答的问题时，核对它只在默认 localhost 任务对话里出现一次。用户在本地回答后，以同一任务 ID 核对后续排查记录确实采用了答复。若未发生真实提问，将问答续办记为待验证。代码修改、推送及 MR 交付在第二轮验收，CODING 评论与直接回复的关联另行验证。
 
 1. 只读契约验证：认证、指定项目 DEFECT 列表、详情、评论及附件元数据。
 2. 经授权在测试 BUG 上验证顶层评论、子回复、中文/Markdown、发送后回读与身份。
@@ -249,55 +492,55 @@ CONN-05 正常结果回评（已确认）：参考 SAD，用一句话表达用�
 
 ### 9.1 ENG-01 接入路径与官方适用范围
 
-建议 SAC 以本地 App Server 的 stdio JSON-RPC 接入 Codex，通过独立持久化线程承担 Router 与 Worker。官方平台文章将持久对话、事件和审批列为 App Server 的用途，SDK 更适合程序化任务封装。该划分与本项目的 localhost 任务对话相符。[官方平台架构说明](https://developers.openai.com/blog/codex-as-a-platform)
+建议 SA 以本地 App Server 的 stdio JSON-RPC 接入 Codex，通过独立持久化线程承担 Router 与 Worker。官方平台文章将持久对话、事件和审批列为 App Server 的用途，SDK 更适合程序化任务封装。该划分与本项目的 localhost 任务对话相符。[官方平台架构说明](https://developers.openai.com/blog/codex-as-a-platform)
 
 官方仍将 App Server 标为实验性，明确提示生产负载支持限制。首轮按个人本地原型验证，版本与协议一起锁定。旧 codex mcp-server 集成已被官方移除，模型调用入口采用 App Server，业务工具可使用 Codex 支持的外部 MCP。[官方迁移说明](https://learn.chatgpt.com/docs/mcp-server)
 
-**AUTH-05 工程建议**　新建 SAC 优先验证 Sign in with ChatGPT 的 ChatGPT plan usage 流程。官方专题覆盖开源及本地托管应用，提供本人授权后使用订阅额度的路径。SAC 的个人、本地、本人发起编码任务场景与该文档描述相符，这是基于公开资料的适用性判断。具体账号和地区准入、授权 scope、模型访问需要实际验证。[订阅接入适用范围](https://developers.openai.com/siwc/token-sharing-open-source)
+**AUTH-05 工程建议**　新建 SA 优先验证 Sign in with ChatGPT 的 ChatGPT plan usage 流程。官方专题覆盖开源及本地托管应用，提供本人授权后使用订阅额度的路径。SA 的个人、本地、本人发起编码任务场景与该文档描述相符，这是基于公开资料的适用性判断。具体账号和地区准入、授权 scope、模型访问需要实际验证。[订阅接入适用范围](https://developers.openai.com/siwc/token-sharing-open-source)
 
-旧的 App Server 托管 ChatGPT 登录可继续用于已有本地或开源应用，官方同时建议迁移到 Sign in with ChatGPT，并限制其用于商业或托管服务。新 SAC 的认证设计优先采用当前推荐路径；现有 CLI 登录已用于本机恢复实测，但不替代 SAC 独立授权的核验。[App Server 认证](https://learn.chatgpt.com/docs/app-server#auth-endpoints)
+旧的 App Server 托管 ChatGPT 登录可继续用于已有本地或开源应用，官方同时建议迁移到 Sign in with ChatGPT，并限制其用于商业或托管服务。新 SA 的认证设计优先采用当前推荐路径；现有 CLI 登录已用于本机恢复实测，但不替代 SA 独立授权的核验。[App Server 认证](https://learn.chatgpt.com/docs/app-server#auth-endpoints)
 
-公开资料支持官方客户端集成和订阅授权路径，但没有为 SAC 或任何指定并发数提供账号免封保证。条款要求遵守使用政策，禁止共享账号凭据、绕过限制等行为，官方也会因滥用或异常使用采取措施。SAC 绑定本人身份与授权，只供本人本地使用，额度不足时保留任务并等待恢复，权限或政策拒绝时显示原始原因与请求标识并停止受影响的执行。具体限流错误与恢复时点以服务返回为准。[使用条款](https://openai.com/policies/terms-of-use/) · [账号警告说明](https://help.openai.com/en/articles/10562178-why-did-i-receive-a-warning-about-my-account) · [订阅错误与恢复](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
+公开资料支持官方客户端集成和订阅授权路径，但没有为 SA 或任何指定并发数提供账号免封保证。条款要求遵守使用政策，禁止共享账号凭据、绕过限制等行为，官方也会因滥用或异常使用采取措施。SA 绑定本人身份与授权，只供本人本地使用，额度不足时保留任务并等待恢复，权限或政策拒绝时显示原始原因与请求标识并停止受影响的执行。具体限流错误与恢复时点以服务返回为准。[使用条款](https://openai.com/policies/terms-of-use/) · [账号警告说明](https://help.openai.com/en/articles/10562178-why-did-i-receive-a-warning-about-my-account) · [订阅错误与恢复](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
 
 ### 9.2 AUTH-05 认证与额度处理
 
 **官方同类实现核对（2026-11-05）**　检索官方插件目录及 OpenAI 维护的公开项目，未安装插件或改变认证选型。
 
-| 参照 | 实际证据 | 对 SAC 的含义与限制 |
+| 参照 | 实际证据 | 对 SA 的含义与限制 |
 | --- | --- | --- |
 | [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc) | README 的 Requirements 明确允许 ChatGPT subscription 或 API key，并计入 Codex usage limits；Codex Integration/FAQ 明确包装本机 App Server、复用 CLI 登录，提供后台任务、状态、取消和 resume | 这是安装于 Claude Code 的官方插件，证明外部 Agent 委派本地 Codex 并使用订阅有官方先例；不证明任意部署或并发数获得豁免 |
-| [openai/symphony](https://github.com/openai/symphony/blob/main/elixir/README.md) | 官方原型轮询 tracker，为工单创建 workspace、启动 Codex App Server，并持续推进；当前适配器包括 Linear、GitHub Issues、Jira Cloud、Asana、GitLab | 是独立编排器，工单执行结构接近 SAC；README 标明仅供评估，未列 CODING，不能直接当作完整 SAC 或订阅政策许可 |
-| [Sign in with ChatGPT 官方示例](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) | Usage policy and terms 明确覆盖本地运行的开源工具和个人项目；收费或远程托管应用需先申请接入 | 直接支持 SAC 本地个人新应用的候选授权方向；仍须满足具体账号、scope、模型准入和服务条款 |
+| [openai/symphony](https://github.com/openai/symphony/blob/main/elixir/README.md) | 官方原型轮询 tracker，为工单创建 workspace、启动 Codex App Server，并持续推进；当前适配器包括 Linear、GitHub Issues、Jira Cloud、Asana、GitLab | 是独立编排器，工单执行结构接近 SA；README 标明仅供评估，未列 CODING，不能直接当作完整 SA 或订阅政策许可 |
+| [Sign in with ChatGPT 官方示例](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) | Usage policy and terms 明确覆盖本地运行的开源工具和个人项目；收费或远程托管应用需先申请接入 | 直接支持 SA 本地个人新应用的候选授权方向；仍须满足具体账号、scope、模型准入和服务条款 |
 
 **2026-11-06 源码对照与选型建议**
 
-codex-plugin-cc 的 getCodexAuthStatusFromClient 调用 account/read（refreshToken=false）及 config/read 来识别登录和 provider。插件通过 thread/start 或 thread/resume 分派任务。refreshToken=false 仅用于状态检查，CLI 托管登录的正常续期由 Codex 执行。Symphony 的本地 start_port 在工单工作目录启动配置的 Codex 命令，并从子进程环境清除 tracker 声明的敏感变量。SAC 可分别借鉴前者的登录检查和后者对工单凭据的处理。[插件源码](https://github.com/openai/codex-plugin-cc/blob/db52e28f4d9ded852ab3942cea316258ae4ef346/plugins/codex/scripts/lib/codex.mjs#L868-L877) · [Symphony 源码](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/lib/symphony_elixir/codex/app_server.ex#L192-L244) · [CLI 认证与续期](https://learn.chatgpt.com/docs/auth)
+codex-plugin-cc 的 getCodexAuthStatusFromClient 调用 account/read（refreshToken=false）及 config/read 来识别登录和 provider。插件通过 thread/start 或 thread/resume 分派任务。refreshToken=false 仅用于状态检查，CLI 托管登录的正常续期由 Codex 执行。Symphony 的本地 start_port 在工单工作目录启动配置的 Codex 命令，并从子进程环境清除 tracker 声明的敏感变量。SA 可分别借鉴前者的登录检查和后者对工单凭据的处理。[插件源码](https://github.com/openai/codex-plugin-cc/blob/db52e28f4d9ded852ab3942cea316258ae4ef346/plugins/codex/scripts/lib/codex.mjs#L868-L877) · [Symphony 源码](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/lib/symphony_elixir/codex/app_server.ex#L192-L244) · [CLI 认证与续期](https://learn.chatgpt.com/docs/auth)
 
 | 候选路径 | 谁保存和刷新凭据 | 对桌面及采用条件的影响 |
 | --- | --- | --- |
 | 共用桌面默认 CLI 登录 | Codex | 设置最少，但 Windows 原生 CLI 默认与桌面共用状态目录，测试会话、配置和登录操作都可能相互影响。与本项目隔离偏好相冲突 |
-| 专用状态目录，使用官方 CLI 登录同一账号 | Codex 管理这次登录，Router 和 Worker 共用 SAC 的授权 | 技术可行，隔离性优于共用桌面目录。已有应用继续使用的官方说明对新 SAC 的适用性仍待确认。作为技术候选保留 |
-| SAC 使用 Sign in with ChatGPT 请求 plan usage | SAC 管理本应用的授权和续期，App Server 执行任务 | 官方材料直接覆盖个人本地新项目。凭据与 App Server 使用专用目录，须验证 scope、模型准入和续期。建议作为新应用首选 |
+| 专用状态目录，使用官方 CLI 登录同一账号 | Codex 管理这次登录，Router 和 Worker 共用 SA 的授权 | 技术可行，隔离性优于共用桌面目录。已有应用继续使用的官方说明对新 SA 的适用性仍待确认。作为技术候选保留 |
+| SA 使用 Sign in with ChatGPT 请求 plan usage | SA 管理本应用的授权和续期，App Server 执行任务 | 官方材料直接覆盖个人本地新项目。凭据与 App Server 使用专用目录，须验证 scope、模型准入和续期。建议作为新应用首选 |
 
 三种路径下，同一个人账号的用量仍计入对应订阅。独立目录只分开本机状态。账号风险判断与部署范围见第 9.1 节。[Windows 状态目录](https://learn.chatgpt.com/docs/windows/windows-app) · [本地新应用订阅授权示例](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt#usage-policy-and-terms)
 
 **专用 CLI 登录候选的隔离与验收**（设计，待实测）
 
-2026-11-08 的案例补充。OpenAI 将 T3 列入开源集成，并把账户身份与 ChatGPT plan usage 定义为独立权限。T3 的应用内订阅连接与手动 CLI 实例可分别配置。对 CLI 候选，T3 建议用完全独立的 CODEX_HOME 分开配置和会话，shadow home 则用于需要共享会话的场景。Zed 分别提供原生 ChatGPT Subscription provider、受支持环境中的 ACP 外部 Codex 和终端 CLI。两者为设计参照，SAC 的付费或远程托管部署需按开发者入口另行申请。下列验收只针对专用 CLI 候选。[OpenAI 用户说明](https://learn.chatgpt.com/docs/sign-in-with-chatgpt) · [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-codex.md) · [Zed](https://github.com/zed-industries/zed/blob/main/docs/src/ai/use-an-existing-subscription.md) · [应用接入范围](https://developers.openai.com/siwc/token-sharing-open-source)
+2026-11-08 的案例补充。OpenAI 将 T3 列入开源集成，并把账户身份与 ChatGPT plan usage 定义为独立权限。T3 的应用内订阅连接与手动 CLI 实例可分别配置。对 CLI 候选，T3 建议用完全独立的 CODEX_HOME 分开配置和会话，shadow home 则用于需要共享会话的场景。Zed 分别提供原生 ChatGPT Subscription provider、受支持环境中的 ACP 外部 Codex 和终端 CLI。两者为设计参照，SA 的付费或远程托管部署需按开发者入口另行申请。下列验收只针对专用 CLI 候选。[OpenAI 用户说明](https://learn.chatgpt.com/docs/sign-in-with-chatgpt) · [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-codex.md) · [Zed](https://github.com/zed-industries/zed/blob/main/docs/src/ai/use-an-existing-subscription.md) · [应用接入范围](https://developers.openai.com/siwc/token-sharing-open-source)
 
-1. 登录命令与后续 App Server 都使用锁定版本的 npm CLI。只给这些子进程配置同一 SAC 专用 CODEX_HOME / CODEX_SQLITE_HOME，例如用户本机仓库外的 %LOCALAPPDATA%\SAC\codex。确认有效 sqlite_home 指向专用目录。使用最小配置、本机 stdio 和独立子进程，保留桌面进程自己的环境与 daemon。
-2. 在专用目录中由本人完成一次官方 codex login 浏览器授权。若策略允许，显式选择 file 存储并限制目录 ACL，明确 auth.json 的落点。使用 keyring 时另验凭据条目的隔离。由 Codex 自行写入和续期，SAC 只保存业务映射。排除 API key 覆盖、桌面凭据复制和向 Worker 暴露认证文件，文件读取边界另按 SEC-01 验证。[官方凭据存储说明](https://learn.chatgpt.com/docs/auth) · [状态目录与覆盖优先级](https://learn.chatgpt.com/docs/config-file/environment-variables)
-3. 先确认 provider 和 account/read 返回的 chatgpt 登录，再做短请求、关闭 SAC 自己的进程、按原 threadId 续办。另在正常续期后验证后续请求，观察桌面仍可继续原对话。比对两端状态位置和配置，区分桌面自身的正常写入与 SAC 的写入。失去授权时在 localhost 提示本人重新授权并保留任务。该候选的自然续期和双端并行尚无本机实测结论。
+1. 登录命令与后续 App Server 都使用锁定版本的 npm CLI。只给这些子进程配置同一 SA 专用 CODEX_HOME / CODEX_SQLITE_HOME，例如用户本机仓库外的 %LOCALAPPDATA%\SAC\codex。确认有效 sqlite_home 指向专用目录。使用最小配置、本机 stdio 和独立子进程，保留桌面进程自己的环境与 daemon。
+2. 在专用目录中由本人完成一次官方 codex login 浏览器授权。若策略允许，显式选择 file 存储并限制目录 ACL，明确 auth.json 的落点。使用 keyring 时另验凭据条目的隔离。由 Codex 自行写入和续期，SA 只保存业务映射。排除 API key 覆盖、桌面凭据复制和向 Worker 暴露认证文件，文件读取边界另按 SEC-01 验证。[官方凭据存储说明](https://learn.chatgpt.com/docs/auth) · [状态目录与覆盖优先级](https://learn.chatgpt.com/docs/config-file/environment-variables)
+3. 先确认 provider 和 account/read 返回的 chatgpt 登录，再做短请求、关闭 SA 自己的进程、按原 threadId 续办。另在正常续期后验证后续请求，观察桌面仍可继续原对话。比对两端状态位置和配置，区分桌面自身的正常写入与 SA 的写入。失去授权时在 localhost 提示本人重新授权并保留任务。该候选的自然续期和双端并行尚无本机实测结论。
 
-**账号限制边界**　[使用条款](https://openai.com/policies/terms-of-use/) 限制账号共享、程序化抽取及绕过保护/用量限制；[Pro 说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers) 列明禁止共享凭据、转售访问和自动抽取；具体本地集成应遵循上列官方授权文档，不能从一般条款推出所有自动化都被禁止，也不能从技术接口可调用推出所有自动化都被允许。[账号警告说明](https://help.openai.com/en/articles/10562178-why-did-i-receive-a-warning-about-my-account) 说明异常/过度使用等可能引起合规关注，警告不等于立即封禁，持续违规可能进一步限制。没有公开资料保证 SAC 或 D3 的 3+1 永不触发账号审查，也没有依据量化封号概率。当前仅本人发起和授权、他人不能通过 SAC 使用本人账户的边界应持续保持；达到额度时等待，禁止通过更换身份或规避限制继续调用。
+**账号限制边界**　[使用条款](https://openai.com/policies/terms-of-use/) 限制账号共享、程序化抽取及绕过保护/用量限制；[Pro 说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers) 列明禁止共享凭据、转售访问和自动抽取；具体本地集成应遵循上列官方授权文档，不能从一般条款推出所有自动化都被禁止，也不能从技术接口可调用推出所有自动化都被允许。[账号警告说明](https://help.openai.com/en/articles/10562178-why-did-i-receive-a-warning-about-my-account) 说明异常/过度使用等可能引起合规关注，警告不等于立即封禁，持续违规可能进一步限制。没有公开资料保证 SA 或 D3 的 3+1 永不触发账号审查，也没有依据量化封号概率。当前仅本人发起和授权、他人不能通过 SA 使用本人账户的边界应持续保持；达到额度时等待，禁止通过更换身份或规避限制继续调用。
 
-建议将认证作为 SAC 后台内的独立模块，维护本应用的授权与凭据引用。初次注册使用真实 SAC 应用名和持久 host ID，按官方 OAuth/OIDC + PKCE 流程验证返回身份、state、nonce 及 scope。后续登录沿用注册的 client ID 与 host ID。只有身份登录成功而缺少 chatgpt.tokens.use.direct 时，将订阅推理标记为不可用。[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [授权缺失处理](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
+建议将认证作为 SA 后台内的独立模块，维护本应用的授权与凭据引用。初次注册使用真实 SA 应用名和持久 host ID，按官方 OAuth/OIDC + PKCE 流程验证返回身份、state、nonce 及 scope。后续登录沿用注册的 client ID 与 host ID。只有身份登录成功而缺少 chatgpt.tokens.use.direct 时，将订阅推理标记为不可用。[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [授权缺失处理](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
 
-按官方文档，为 App Server 子进程配置 ChatGPT plan Responses provider，将 SAC 自己授权取得的短期 access token 传给该子进程。该路径向 api.openai.com/v1 发请求并使用订阅授权，实际计费依据是凭据与授权路径。应用标识使用稳定的 SAC 名称和版本。model/list 可供显示候选模型，模型授权须由一次真实推理确认。[App Server 订阅接入](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)
+按官方文档，为 App Server 子进程配置 ChatGPT plan Responses provider，将 SA 自己授权取得的短期 access token 传给该子进程。该路径向 api.openai.com/v1 发请求并使用订阅授权，实际计费依据是凭据与授权路径。应用标识使用稳定的 SA 名称和版本。model/list 可供显示候选模型，模型授权须由一次真实推理确认。[App Server 订阅接入](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)
 
-SAC 负责新流程的令牌续期。采用官方 env_key 配置时，续期后需用新 token 重启 App Server，再恢复持久化 thread。应协调所有受影响会话，在可恢复边界轮换并保留发送中的输入状态。官方说明 store=false 下本地历史和 thread/resume 仍可使用；该流程支持本地 shell、MCP 与子 Agent，但托管工具存在限制。[预览限制与续期行为](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+SA 负责新流程的令牌续期。采用官方 env_key 配置时，续期后需用新 token 重启 App Server，再恢复持久化 thread。应协调所有受影响会话，在可恢复边界轮换并保留发送中的输入状态。官方说明 store=false 下本地历史和 thread/resume 仍可使用；该流程支持本地 shell、MCP 与子 Agent，但托管工具存在限制。[预览限制与续期行为](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
-额度按同一账号共享，D3 的 3+1 是 SAC 调度参数。普通网络故障与额度不足、认证过期、政策拒绝分开处理。确认额度不足后保留队列并显示可用的恢复时间；用户新增消费或更换计费路径需明确选择。托管 ChatGPT 认证的 account/rateLimits/read 在本机 schema 存在，新订阅 provider 的限额观测方式需联调确认。[Codex 订阅说明](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [额度说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers)
+额度按同一账号共享，D3 的 3+1 是 SA 调度参数。普通网络故障与额度不足、认证过期、政策拒绝分开处理。确认额度不足后保留队列并显示可用的恢复时间；用户新增消费或更换计费路径需明确选择。托管 ChatGPT 认证的 account/rateLimits/read 在本机 schema 存在，新订阅 provider 的限额观测方式需联调确认。[Codex 订阅说明](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [额度说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers)
 
 ### 9.3 ENG-02 本机核验与兼容问题
 
@@ -307,22 +550,22 @@ SAC 负责新流程的令牌续期。采用官方 env_key 配置时，续期后�
 | 配置兼容 | 将原 config.toml 完整复制到隔离状态目录；features list、app-server --print-startup-config 及加 --strict-config 的检查均 exit 0，无 stderr | default 值无需改为 fast；严格解析通过不代表每个插件或集成均已实测 |
 | 传输 | app-server --help 列出默认 stdio:// | 可按标准输入输出设计本地协议适配 |
 | 核心方法 | 默认导出的 ClientRequest schema 含 thread/start、thread/resume、thread/read、turn/start、turn/steer、turn/interrupt | 方法存在，运行行为仍需实测 |
-| 持久线程 | ThreadStartParams 含 ephemeral，ThreadResumeParams 必需 threadId | SAC 保存准确 threadId，并使用持久模式 |
-| 结构化输出 | TurnStartParams 含 outputSchema | 可用于 Router 决定和 Worker 阶段结果，解析及校验由 SAC 承担 |
+| 持久线程 | ThreadStartParams 含 ephemeral，ThreadResumeParams 必需 threadId | SA 保存准确 threadId，并使用持久模式 |
+| 结构化输出 | TurnStartParams 含 outputSchema | 可用于 Router 决定和 Worker 阶段结果，解析及校验由 SA 承担 |
 | 追加输入 | TurnSteerParams 必需 expectedTurnId、input、threadId | 适配器必须处理 turn 已结束的竞态 |
 | 历史读取 | 0.166.0 默认 schema 已含 thread/turns/list、thread/items/list、resume.excludeTurns；thread/read 的 includeTurns 在本轮实际使用 | 旧版 0.130.0 的字段缺失已不适用于当前版本，分页方法运行行为仍待测 |
 | 输入标识 | TurnStartParams 新增 clientUserMessageId，本轮 turn/start 携带该字段成功 | 字段可接受，不等于已证明重复提交幂等；steer 与投递去重仍须单独验证 |
 | 登录与真实请求 | 隔离的现有登录缓存经 account/read 返回 chatgpt；gpt-6-astra 两轮均 turn.status = completed | 现有登录路径与该模型本轮可用；未测试剩余额度或独立 OAuth |
 | 同线程恢复 | 第一进程保存校验码并完成提问，退出后第二进程 thread/resume 返回原 threadId 及 1 轮历史；续办后历史共 2 轮，准确返回原码 | REC-01 的 Codex 上下文恢复通过；未模拟运行中崩溃、丢回执、业务问题去重 |
-| 新订阅授权 | 本轮仅阅读 Sign in with ChatGPT 官方文档 | SAC 独立注册、scope、令牌续期及真实请求待验证 |
+| 新订阅授权 | 本轮仅阅读 Sign in with ChatGPT 官方文档 | SA 独立注册、scope、令牌续期及真实请求待验证 |
 
-0.166.0 schema 由 CLI 内置 generate-json-schema 在临时目录生成并检查。恢复测试使用 threadId <测试会话 A>，第一轮 <测试会话 B> 完成后退出进程，新进程恢复原线程；第二轮提示没有再次给出校验码，模型仍准确返回。两轮历史仅包含 userMessage/agentMessage，未调用工具。两个测试进程均 exit 0、stderr 为空。未调用 CODING，也未编写 SAC 产品代码。
+0.166.0 schema 由 CLI 内置 generate-json-schema 在临时目录生成并检查。恢复测试使用 threadId <测试会话 A>，第一轮 <测试会话 B> 完成后退出进程，新进程恢复原线程；第二轮提示没有再次给出校验码，模型仍准确返回。两轮历史仅包含 userMessage/agentMessage，未调用工具。两个测试进程均 exit 0、stderr 为空。未调用 CODING，也未编写 SA 产品代码。
 
 **安装来源与更新边界**　终端 Get-Command 解析到 %APPDATA%\npm\codex.ps1 / codex.cmd。npm latest 与官方 changelog 当次均指向 0.166.0，实际安装明确指定 @openai/codex@0.166.0、原 npm prefix，并禁用安装脚本。升级前无运行中的 npm Codex；桌面进程位于 AppData\Local\OpenAI\Codex\bin，VS Code 进程位于扩展目录。升级后原 9 个 Codex 进程的 PID/可执行路径仍匹配，未停止或重启它们；未修改 PATH、桌面文件或 VS Code 扩展。config.toml 和 auth.json 的 SHA-256 与升级前一致。桌面内置版本仍不以 npm 版本推断。[官方版本差异说明](https://learn.chatgpt.com/docs/reference/troubleshooting) · [0.166.0 发布及安装命令](https://learn.chatgpt.com/docs/changelog)
 
 **兼容错误记录（已解决）**　旧版 login status 返回 config.toml:3:16: unknown variant `default`, expected `fast` or `flex`，对应 service_tier = "default"。原因是 0.130.0 配置枚举不兼容，阻止配置加载。更新 0.166.0 后对原配置副本的严格启动检查通过，原配置无需修改。防止复发的措施是绑定可执行文件版本、配置模板和该版本生成的协议，升级时先在隔离目录复验。
 
-**测试隔离与认证边界**　配置检查和会话测试分别使用临时 CODEX_HOME / CODEX_SQLITE_HOME，测试 cwd 为空目录。未指向桌面历史、数据库或 daemon；测试配置关闭插件、MCP 应用、shell、子 Agent、浏览器等能力，使用 read-only/never。实际模型沿用用户配置的 gpt-6-astra，采用低推理强度与 default 速度完成短请求。只向隔离文件缓存写入本人的现有 access/id token 和账号关联，refresh_token 留空，未使用 API key、未刷新原令牌、未登出；测试后删除临时认证文件。此方式仅用于这次短时兼容核验，不作为 SAC 的长期登录/续期设计。所有临时诊断脚本、schema 和状态在核验后清理。独立状态目录是降低桌面干扰的隔离措施，不等同于 SEC-01 的完整安全边界。[状态目录](https://learn.chatgpt.com/docs/config-file/environment-variables) · [认证缓存](https://learn.chatgpt.com/docs/auth)
+**测试隔离与认证边界**　配置检查和会话测试分别使用临时 CODEX_HOME / CODEX_SQLITE_HOME，测试 cwd 为空目录。未指向桌面历史、数据库或 daemon；测试配置关闭插件、MCP 应用、shell、子 Agent、浏览器等能力，使用 read-only/never。实际模型沿用用户配置的 gpt-6-astra，采用低推理强度与 default 速度完成短请求。只向隔离文件缓存写入本人的现有 access/id token 和账号关联，refresh_token 留空，未使用 API key、未刷新原令牌、未登出；测试后删除临时认证文件。此方式仅用于这次短时兼容核验，不作为 SA 的长期登录/续期设计。所有临时诊断脚本、schema 和状态在核验后清理。独立状态目录是降低桌面干扰的隔离措施，不等同于 SEC-01 的完整安全边界。[状态目录](https://learn.chatgpt.com/docs/config-file/environment-variables) · [认证缓存](https://learn.chatgpt.com/docs/auth)
 
 **认证诊断记录（测试方式已修正）**　首次仅向 App Server 子进程设置 CODEX_ACCESS_TOKEN，配合 ephemeral 凭据存储时，account/read 的 account 为 null，随后 turn 失败并返回 `401 Unauthorized: Missing bearer or basic authentication in header`，请求地址为 https://api.openai.com/v1/responses。证据说明当次启动未建立可用认证，不能据此判为账号封禁、额度不足或令牌无效。改用隔离的标准 ChatGPT 缓存后，account/read 为 chatgpt，两轮均成功。预防措施：推理前先验证实际认证类型，认证缺失时停止请求，不依赖单个环境变量存在；不要将这次失败与 Sign in with ChatGPT 新授权方案中自定义 provider 的 ACCESS_TOKEN/env_key 混同。新授权方案尚未实测。
 
@@ -330,19 +573,19 @@ SAC 负责新流程的令牌续期。采用官方 env_key 配置时，续期后�
 
 ### 9.4 ENG-03 首轮组件与 SAD 对照
 
-建议链路为 CODING → CodingSource → SAC 任务存储/调度 → CodexAdapter → 本地 App Server → Router/Worker，localhost 通过 SAC 后台接收任务事件并提交答复。初版建议一个后台、一个受管理的 App Server 进程承载多条线程，便于统一订阅认证与令牌轮换。进程隔离成本与恢复测试结果可作为拆分依据。
+**早期方案与当前决定。** 设计阶段曾考虑在一个长驻 App Server 中承载 Router 和多个 Worker 线程，以集中处理认证。Python 首轮采用 DeepSeek API Router，并为每个 Worker Turn 启动独立的 App Server 进程。当前实现与取舍见[首轮实现入口](#首轮实现入口)。
 
-| 职责 | SAD 的实现依据 | SAC 工程建议 |
+| 职责 | SAD 的实现依据 | SA 工程对照 |
 | --- | --- | --- |
 | 平台读取与归一化 | sources/github.ts 的轮询、游标和 Trigger | CodingSource 负责 60 秒轮询、指定项目/处理人筛选、作者验证与评论去重 |
-| 模型判断 | app/sessions.ts 的 orchestrator 角色 | 项目 Router 使用独立 Codex thread，串行接收事件快照，结构化输出分派或续办意图 |
+| 模型判断 | app/sessions.ts 的 orchestrator 角色 | DeepSeek Router 根据事件与候选任务返回分派决定，SA 校验并持久化 |
 | 任务执行 | executor/dsh.ts 的持久 Worker 会话 | 每张受理 BUG 的任务绑定独立 Worker thread，人工答复继续同一映射 |
-| 调度 | WorkerSlots 和 Effects | SAC 原子预留 3 个普通名额及 1 个人工续办名额，按 D3 排队和释放 |
-| 输入投递 | app/delivery.ts 的 requestId、历史和 inbox 核对 | SAC 自建输入投递记录并读取可用历史核对，结果不明时保留待核对状态 |
+| 调度 | WorkerSlots 和 Effects | SA 原子预留 3 个普通名额及 1 个人工续办名额，按 D3 排队和释放 |
+| 输入投递 | app/delivery.ts 的 requestId、历史和 inbox 核对 | SA 自建输入投递记录并读取可用历史核对，结果不明时保留待核对状态 |
 | 问题与回传 | 持久 Store、Effects、Outbox | localhost 问题独立保存，CODING 回写继续使用 Outbox |
-| 运行恢复 | docs/003-execution.md 的重启核对 | SAC 恢复任务记录，Codex 恢复线程历史，适配器核对已发生动作 |
+| 运行恢复 | docs/003-execution.md 的重启核对 | SA 恢复任务记录，Codex 恢复线程历史，适配器核对已发生动作 |
 
-SAD 参考提交为 6337fc823ce20251c8de8085948165c81aaa701e。其 AgentDelivery 依靠 dsh 可指定的消息 ID、inbox 和持久事件做去重；这些内部能力在 Codex 上需要重新建立可验证契约。SAD 的 ensure 会设置 danger-full-access，SAC 权限仍遵循 AUTH-02。
+SAD 参考提交为 6337fc823ce20251c8de8085948165c81aaa701e。其 AgentDelivery 依靠 dsh 可指定的消息 ID、inbox 和持久事件做去重；这些内部能力在 Codex 上需要重新建立可验证契约。SAD 的 ensure 会设置 danger-full-access，SA 权限仍遵循 AUTH-02。
 
 建议使用本地事务数据库保存任务与待发送输入，SQLite 为当前候选。最小记录如下，字段属于实现草案。
 
@@ -357,12 +600,12 @@ SAD 参考提交为 6337fc823ce20251c8de8085948165c81aaa701e。其 AgentDelivery
 
 ### 9.5 REC-01 会话启动与人工答复
 
-1. SAC 先持久化来源和任务，再让 Router 判断。执行器校验 Router 的结构化输出与已有授权，创建或复用 Worker 映射。
+1. SA 先持久化来源和任务，再让 Router 判断。执行器校验 Router 的结构化输出与已有授权，创建或复用 Worker 映射。
 2. 适配器完成 initialize/initialized 后调用 thread/start，并在派发业务输入前保存返回的 threadId。持久模式和历史目录需要显式核验。创建线程回执丢失时先查可核对的线程元数据，避免同时启动重复 Worker。
-3. 首轮建议 Worker 用 outputSchema 返回阶段结果，状态可表示需要信息、排查结果或执行阻塞。需要信息时由 SAC 原子保存结果和唯一待答问题，然后在 localhost 呈现。该轮完成且后台工作清空后释放执行名额。
-4. 用户答复先保存到原 questionId，再排入同一 Worker 的输入队列。人工续办优先，必要时使用额外名额。空闲线程使用 turn/start；进程重启后先 thread/resume。
+3. 首轮建议 Worker 用 outputSchema 返回阶段结果，状态可表示需要信息、排查结果或执行阻塞。需要信息时由 SA 原子保存结果和唯一待答问题，然后在 localhost 呈现。该轮完成且后台工作清空后释放执行名额。
+4. 用户答复先保存到原 questionId，再排入同一 Worker 的输入队列。人工续办优先，必要时使用额外名额。新进程先用 `thread/resume` 恢复原线程，再用 `turn/start` 提交答复。
 5. 用户在 Worker 仍执行时补充信息，可由 turn/steer 携带 expectedTurnId 追加。只有明确返回未接受且核对 turn 已结束后，才转为新 turn；发送结果不明时先恢复核对。
-6. 面板读取 SAC 保存的事件和问题。模型请求完成后，再校验阶段结果与业务状态。实时 delta 可展示，恢复依赖持久化历史和业务记录。
+6. 面板读取 SA 保存的事件和问题。模型请求完成后，再校验阶段结果与业务状态。实时 delta 可展示，恢复依赖持久化历史和业务记录。
 
 以上方法名与参数已由本机 schema 核对。官方文档提供 thread/turn 生命周期、事件及 steer 的约束，版本差异按 ENG-02 处理。[App Server 协议](https://learn.chatgpt.com/docs/app-server)
 
@@ -383,7 +626,7 @@ SAD 参考提交为 6337fc823ce20251c8de8085948165c81aaa701e。其 AgentDelivery
 | token 续期需更换进程 | 保存输入状态，协调停止与重启，使用同一持久目录和 provider 恢复线程 |
 | thread 历史缺失或损坏 | 保留 taskId 并显示恢复阻塞，恢复路径另行核对 |
 
-SAC 自己生成 deliveryId，并保存业务来源及正文摘要。0.166.0 的 TurnStartParams 已有 clientUserMessageId，普通调用已验证可接受，但尚未证明重复提交时去重、重启后的保留方式及与 steer 的对应契约；不能把它直接等同 SAD messageId。JSON-RPC id 仅作为连接内请求关联使用。候选方案是核验 clientUserMessageId，并在必要时加入可回读的输入投递标识，与真实 user input item 核对；其持久化和截断行为必须实测。找不到可靠证据时保留不确定状态，不能把“未查到”直接判作“未执行”。
+SA 自己生成 deliveryId，并保存业务来源及正文摘要。0.166.0 的 TurnStartParams 已有 clientUserMessageId，普通调用已验证可接受，但尚未证明重复提交时去重、重启后的保留方式及与 steer 的对应契约；不能把它直接等同 SAD messageId。JSON-RPC id 仅作为连接内请求关联使用。候选方案是核验 clientUserMessageId，并在必要时加入可回读的输入投递标识，与真实 user input item 核对；其持久化和截断行为必须实测。找不到可靠证据时保留不确定状态，不能把“未查到”直接判作“未执行”。
 
 阶段提问建议以 taskId 与产生它的 turn/item 形成去重约束。答复记录和待投递项同事务写入，避免已答复却因进程退出丢失续办。原始流式事件未证明可全部重放，面板以已持久化事件及历史核对后的状态为准。
 
@@ -391,7 +634,7 @@ SAC 自己生成 deliveryId，并保存业务来源及正文摘要。0.166.0 的
 
 工程建议为 localhost 仅监听 loopback，使用本地会话凭证及 Origin/CSRF 校验，任务操作关联已验证的本人身份。CODING 作者身份与本地 Web 会话分别校验。
 
-Codex 的模型角色指令承载职责，文件、工具、网络权限由运行时和执行环境约束。Router 只需读取归一化输入并返回结构化决定。首轮 Worker 读取 BUG 与明确提供的资料，文件读取范围及所需命令在联调材料明确后配置。OAuth 与 CODING 凭据由后台持有，传给 App Server 的 token 需从工具子进程环境排除，并验证 Worker 对凭据目录、SAC 状态库及其他进程信息的访问边界。read-only 文件权限本身无法证明这些隔离成立。
+Codex 的模型角色指令承载职责，文件、工具、网络权限由运行时和执行环境约束。Router 只需读取归一化输入并返回结构化决定。首轮 Worker 读取 BUG 与明确提供的资料，文件读取范围及所需命令在联调材料明确后配置。OAuth 与 CODING 凭据由后台持有，传给 App Server 的 token 需从工具子进程环境排除，并验证 Worker 对凭据目录、SA 状态库及其他进程信息的访问边界。read-only 文件权限本身无法证明这些隔离成立。
 
 受控工具和权限隔离是首轮运行前的验证条件。如果目标 Codex 版本无法满足约束，应缩小工具面或采用独立执行身份后重新核验。此处给出工程约束，具体 Windows 配置尚未验证。
 
@@ -415,30 +658,30 @@ Codex 的模型角色指令承载职责，文件、工具、网络权限由运�
 
 参考仓库事实：`src/index.ts:8` 注入 agents、sessionController、sessionPersistence、workspaceRegistry、permissionPresets、tools、systemPrompt、skills、webServer、llm、subprocess。`src/app/sessions.ts` 创建/恢复会话，注册工具和提示词，并使用工具限制与 guard；`src/executor/dsh.ts` 管理每张 Ticket 的持久化 Worker 会话及工作目录。`docs/007-architecture.md` 则表明 Engine、Store、Effects、Outbox 和任务恢复调度属于 SAD 自身。
 
-| dsh/SAD 能力 | SAC 的复用或适配建议 | 必须保留的边界 |
+| dsh/SAD 能力 | SA 的复用或适配建议 | 必须保留的边界 |
 | --- | --- | --- |
-| agents / sessionController | Codex App Server 的 thread/start、thread/resume、turn/start | SAC 保存 BUG、Worker、threadId 映射；会话不是业务任务 |
-| sessionPersistence / 上下文管理 | Codex 持久化会话历史及 thread/compact/start | SAC 另存业务状态、投递记录和验证证据，重启后核对实际副作用 |
+| agents / sessionController | Codex App Server 的 thread/start、thread/resume、turn/start | SA 保存 BUG、Worker、threadId 映射；会话不是业务任务 |
+| sessionPersistence / 上下文管理 | Codex 持久化会话历史及 thread/compact/start | SA 另存业务状态、投递记录和验证证据，重启后核对实际副作用 |
 | 编码工具 / skills | Codex 工具、Skills/MCP 为候选，可按架构适配或补充自建工具 | 工具和执行循环的归属需按契约评估；实际可用性及订阅接入约束需验证 |
 | SAD 专用工具 / systemPrompt | 用角色指令与受控 MCP 工具适配；dynamicTools 可作实验性候选 | 不假设 dsh 的 section 注入、工具注册和限制接口等价 |
-| permissionPresets / tools.restrict / guard | Codex 支持的 sandbox、审批协议，加 SAC 业务动作校验 | 执行权限与 BUG/MR 授权分层；MCP 校验不能阻止可绕过它的任意 shell，需要同时约束环境、网络和凭据访问 |
-| inbox / 运行中追问 | 活跃 turn 尝试 turn/steer，空闲会话用 turn/start | SAC 保留队列、关联和确认状态；处理 turn 结束竞态，不能将 API 接受视为业务已完成 |
-| Web 宿主 / 客户端插件注入 | 自建 SAC 本地服务与 Web 前端 | 不要求修改官方 Codex 前端 |
-| 任务调度 / Effects / Outbox / Source | SAC 自己保留并适配 SAD 的业务机制 | 不由 Codex 会话历史或原生子代理自动替代 |
+| permissionPresets / tools.restrict / guard | Codex 支持的 sandbox、审批协议，加 SA 业务动作校验 | 执行权限与 BUG/MR 授权分层；MCP 校验不能阻止可绕过它的任意 shell，需要同时约束环境、网络和凭据访问 |
+| inbox / 运行中追问 | 活跃 turn 尝试 turn/steer，空闲会话用 turn/start | SA 保留队列、关联和确认状态；处理 turn 结束竞态，不能将 API 接受视为业务已完成 |
+| Web 宿主 / 客户端插件注入 | 自建 SA 本地服务与 Web 前端 | 不要求修改官方 Codex 前端 |
+| 任务调度 / Effects / Outbox / Source | SA 自己保留并适配 SAD 的业务机制 | 不由 Codex 会话历史或原生子代理自动替代 |
 
 官方依据（2026-11-03 核对）：[App Server](https://learn.chatgpt.com/docs/app-server) 列出会话启动/恢复、turn 启动/追加输入/中断、压缩、审批请求、Skills 和工具事件；dynamicTools 为实验性。这些证据支持执行与会话层复用，不证明 dsh 宿主 API 的完整等价。具体能力应按锁定 Codex 版本生成 schema 并验证，不依赖未公开内部对象。
 
-Router 继续由 Codex 理解请求、作出分派判断；SAC 程序验证该判断是否符合权限、保存决定并创建或恢复 Worker。业务调度与模型判断分开不改变 BASE-02。
+2026-11-25 修订 BASE-02：Router 改为 DeepSeek API 理解请求、作出分派判断；SA 程序验证该判断是否符合权限、保存决定并创建或恢复 Codex Worker。此前双方使用 Codex 的约束已被替代，业务调度与模型判断继续分开。
 
 AUTH-02 分层权限已确认：运行时命令/文件/网络权限与业务任务动作授权分别实施，不以提示词代替限制，也不将 dsh guard/restrict 原样映射为同名 Codex 能力。具体权限配置和可绕过路径仍需设计、验证。
 
-CONN-04 回写恢复原则已确认：由 SAC 维护 CODING 评论发送记录并核对远端状态，会话 resume 不代表已恢复回写结果。第 5 节 Outbox、稳定标识和超时核对仍是具体方案建议，需接口实测；本次认可不扩大为所有可靠性参数已确认。
+CONN-04 回写恢复原则已确认：由 SA 维护 CODING 评论发送记录并核对远端状态，会话 resume 不代表已恢复回写结果。第 5 节 Outbox、稳定标识和超时核对仍是具体方案建议，需接口实测；本次认可不扩大为所有可靠性参数已确认。
 
-AUTH-03 已确认：将 push、MR、回评作为受控业务动作，Worker 提交请求，SAC 校验授权、目标、当前任务状态和适用的验证证据，再执行和记录结果。预先授权的动作可自动执行，不要求逐次人工确认。实现需要限制 Worker 对写凭据及旁路执行的访问；单纯暴露 MCP 工具不构成隔离。自动交付范围见 AUTH-04，隔离和防绕过机制尚未确定，不能把产品架构确认当作当前会话实际远端操作授权。
+AUTH-03 已确认：将 push、MR、回评作为受控业务动作，Worker 提交请求，SA 校验授权、目标、当前任务状态和适用的验证证据，再执行和记录结果。预先授权的动作可自动执行，不要求逐次人工确认。实现需要限制 Worker 对写凭据及旁路执行的访问；单纯暴露 MCP 工具不构成隔离。自动交付范围见 AUTH-04，隔离和防绕过机制尚未确定，不能把产品架构确认当作当前会话实际远端操作授权。
 
 AUTH-04 已确认：指定账号的明确修复指令，在仓库/分支映射及隔离策略明确、授权检查和规定验证通过后，允许自动推送任务修复分支、创建或更新原 MR，并在可评审后回评用户可见结果。MR 目标为个人开发主分支；不自动合并、发布或关闭 BUG。验证不足、目标不明、授权不符或需求歧义时记录阻塞，不通过自动重试放宽权限或验证要求。分析请求保持只分析。独立分支方式另按 BRANCH-04 确认；同步策略另按 BRANCH-03 确认；正常结果回评按 CONN-05 执行；受理确认按 ACK-01 发送。需要用户决定或补充材料时按 ATT-01 提问，其他异常通知权限待定，CODING MR 接口待验证。当前会话仍仅讨论与维护文档。
 
-BRANCH-04 已确认两层隔离：用户另行准备 BUG 修复专用 clone，与日常开发 clone 分离；SAC 以专用 clone 为 Git 管理基础，在其目录下为各 BUG 的本次修复任务建立独立分支和 linked worktree。两个 clone 使用同一 CODING 远端；不创建新远端仓库，不要求 fork。修复从 BRANCH-02 的远端开发分支提交开始，MR 指向该开发分支，不从专用 clone 当前检出的任意本地分支猜测基线。评审期间的补充反馈沿用原分支和当前 MR，关闭后重开 BUG 的处理见 MR-02。本轮不执行 clone 或创建目录。
+BRANCH-04 已确认两层隔离：用户另行准备 BUG 修复专用 clone，与日常开发 clone 分离；SA 以专用 clone 为 Git 管理基础，在其目录下为各 BUG 的本次修复任务建立独立分支和 linked worktree。两个 clone 使用同一 CODING 远端；不创建新远端仓库，不要求 fork。修复从 BRANCH-02 的远端开发分支提交开始，MR 指向该开发分支，不从专用 clone 当前检出的任意本地分支猜测基线。评审期间的补充反馈沿用原分支和当前 MR，关闭后重开 BUG 的处理见 MR-02。本轮不执行 clone 或创建目录。
 
 实现建议：专用 clone 承担 fetch 和 worktree 管理，Worker 的 cwd 指向自己的任务 worktree。保存任务到远端仓库身份、专用 clone 路径、分支、worktree 和 MR 的映射；创建前核对专用 clone 的远端与配置相符，重复受理时复用已有映射。Git 管理操作需要协调，不能把多个 worktree 当作彼此独立的 Git 仓库。由于 worktree 位于专用 clone 的目录下，需避免父工作区的暂存、递归扫描或构建误包含任务子目录；具体目录命名与本地排除配置在实现前确定，不自动修改业务仓库的共享忽略规则。
 

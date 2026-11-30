@@ -6,7 +6,11 @@
 
 ## 1. 当前项目边界
 
-- 构建个人本地运行的 Codex Super-agent，使用本人 Codex 订阅额度，Router 和 Worker 都由 Codex 承担。
+- 项目全名为 LazyHz SuperAgent，简称 SA，仓库名为 `lazyhz-superagent`。用户在 CODING 的原 BUG 单以 `@SA` 发出指令。对外评论沿用已约定的署名 `SAC：`。
+- SA 在个人本地运行。首版 Router 使用 DeepSeek API，Worker 使用 Codex App Server 和本人订阅额度。两种凭据和费用分别管理。
+- 后台和后续自研 Worker Harness 采用 Python，首版 Worker 的 Turn 内循环由 Codex 管理。用 `python -m sa` 启动首轮信道。TypeScript / Node.js 原型和测试作为行为参考。
+- CODING 是首个可选信源，经统一信源管线进入任务管理；信源、代码托管和执行后端分别适配。SA 持有业务状态，Codex 持有其执行会话。
+- 2026-11-26 职责确认：Router 只负责分发和必要的重新分派；Worker 负责具体任务的提问、结果和交付请求；SA 校验后经适配器执行。Turn 结束不等于任务完成或强制调用 Router。
 - 使用官方支持的认证与接入方式，遵守额度限制；具体运行接口仍需验证和确定。
 - 系统应能主动发现值得处理的工作，并在预设授权范围内启动和持续推进任务。
 - 参考 `dsh-superagent-prototype`，不要求以 dsh 为运行宿主。参考仓库不是本项目的实现目录。
@@ -110,6 +114,7 @@ openspec/
 - 中文沟通，技术术语保留 English。
 - 使用 Windows + PowerShell，命令注意 shell 差异。
 - 大改动（超过三个文件或涉及架构）先给方案再动手。
-- Commit message 使用英文 Conventional Commits；TypeScript 默认 strict，Python 默认 type hints。
+- Git 提交规范以 [AGENTS.md](AGENTS.md#git-提交) 为准。保留 Conventional Commits 类型，以中文写标题和正文，说明改动、原因、预期、回归结果。
+- TypeScript 默认 strict，Python 默认 type hints。
 - 分析实际错误、警告或异常时，提供精确证据、原因、影响、修复和预防方法。
 - 验证与变更风险相称；纯文档修改核对内容与一致性，不为了流程增加无关代码或测试。
