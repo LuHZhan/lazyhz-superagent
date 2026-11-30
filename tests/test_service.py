@@ -1,0 +1,385 @@
+import tempfile
+import threading
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+
+from sa.backends import BackendError, DeliveryUncertain, RoutingDecision, WorkerOutput
+from sa.service import Scheduler, TaskService, Trigger
+from sa.store import Store
+
+
+def command(event="1", issue="123", text="排查读档崩溃"):
+    return Trigger("coding", "coding:team/project", event, f"bug:{issue}", issue,
+                   f"BUG {issue}", "owner", text, description="旧存档在加载时退出")
+
+
+def reply(task, text):
+    return Trigger("localhost", "localhost", task["questionId"], "local:" + task["id"],
+                   "", "", "owner", text, task["id"], task["questionId"])
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.router = Mock()
+        self.router.route.return_value = RoutingDecision("new", None, "建立任务")
+        self.worker = Mock()
+        self.open()
+
+    def open(self):
+        self.store = Store(self.directory)
+        self.addCleanup(self.store.close)
+        self.service = TaskService(self.store, self.router, self.worker)
+
+    def route(self, trigger):
+        accepted = self.service.accept(trigger)
+        while self.service.route_next():
+            pass
+        return next((t["id"] for t in self.store.tasks() if accepted in t["mergedTaskIds"]), accepted)
+
+    def run_turn(self, kind, text, session="native-session"):
+        def respond(task, content, old_session, save):
+            save(old_session or session)
+            return WorkerOutput(kind, text)
+
+        self.worker.run_turn.side_effect = respond
+        run = self.service.claim(True)
+        self.assertIsNotNone(run)
+        self.service.execute(run)
+        return run
+
+    def test_same_task_and_native_session_after_restart(self):
+        start = self.store.listening_since("coding")
+        task_id = self.route(command())
+        self.assertEqual(self.route(replace(command(), content="编辑过的原评论")), task_id)
+        self.run_turn("question", "哪个章节？")
+        first = self.store.tasks()[0]
+        self.store.close()
+        self.open()
+        self.assertEqual(start, self.store.listening_since("coding"))
+        self.assertEqual(self.store.tasks()[0], first)
+        answer = reply(first, "第八章")
+        self.assertEqual(self.route(answer), task_id)
+        self.assertEqual(self.route(answer), task_id)
+        with self.assertRaises(ValueError):
+            self.route(replace(answer, content="另一条答复"))
+        self.store.close()
+        self.open()
+        run = self.run_turn("result", "已采用第八章复现步骤")
+        task = self.store.tasks()[0]
+        self.assertEqual(run.text, "第八章")
+        self.assertEqual(task["assignmentId"], first["assignmentId"])
+        self.assertEqual(run.task["threadId"], "native-session")
+        self.assertEqual(task["description"], "旧存档在加载时退出")
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual([m["text"] for m in task["messages"]], ["排查读档崩溃", "哪个章节？", "第八章", "已采用第八章复现步骤"])
+        self.router.route.assert_called_once()
+
+    def test_distinct_assignments_on_one_thread_and_targeted_merge(self):
+        a = self.route(command("1"))
+        b = self.route(command("2", text="排查角色丢失"))
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(self.store.tasks()), 2)
+        self.router.route.return_value = RoutingDecision("existing", b, "补充角色位置")
+        self.assertEqual(self.route(command("3")), b)
+        self.assertEqual(len(self.store.tasks()), 2)
+        self.assertEqual(self.route(command("3")), b)
+        self.assertNotEqual(*[t["workerId"] for t in self.store.tasks()])
+        self.router.route.return_value = RoutingDecision("existing", a, "其他项目误命中")
+        self.route(replace(command("4"), source_instance="other"))
+        other = self.store.tasks()[-1]
+        self.assertEqual(other["status"], "failed")
+        self.assertIsNone(other["workerId"])
+
+    def test_ambiguous_input_clarified_once_and_assigned_with_both_inputs(self):
+        a = self.route(command("1"))
+        self.run_turn("result", "第一次完成")
+        self.router.route.return_value = RoutingDecision("clarify", None, "你指的是哪项任务？")
+        draft = self.route(command("2", text="继续排查"))
+        self.assertEqual(self.route(command("2")), draft)
+        pending = self.store.tasks()[-1]
+        self.assertEqual(len(pending["messages"]), 2)
+        answered = reply(pending, "读档崩溃")
+        self.router.route.return_value = RoutingDecision("existing", a, "已确定")
+        self.assertEqual(self.route(answered), a)
+        self.assertEqual(self.route(answered), a)
+        run = self.run_turn("result", "已继续")
+        self.assertIn("继续排查", run.text)
+        self.assertIn("读档崩溃", run.text)
+        self.assertIsNone(self.service.claim(True))
+
+    def test_closed_before_intake_and_pause_during_delivery(self):
+        instance = command().source_instance
+        self.service.observe_issue(instance, "123", True, True)
+        self.route(command("1"))
+        self.assertEqual(self.store.tasks()[0]["error"], "受理前 BUG 已关闭")
+        self.router.route.assert_not_called()
+        self.service.observe_issue(instance, "123", True, False)
+        self.assertIsNone(self.service.claim(True))
+        task_id = self.route(command("2"))
+        stale = self.service.claim(True)
+        self.service.observe_issue(instance, "123", False, False)
+        self.service.observe_issue(instance, "123", True, False)
+        self.router.route.return_value = RoutingDecision("existing", task_id, "继续原任务")
+        self.route(command("3"))
+        self.assertIsNone(self.service.claim(True))
+        self.worker.run_turn.side_effect = None
+        self.worker.run_turn.return_value = WorkerOutput("question", "过期提问")
+        self.service.execute(stale)
+        resumed = self.run_turn("result", "重新核对后完成")
+        self.assertEqual(resumed.event.event_id, "3")
+        current = self.store.tasks()[-1]
+        self.assertEqual(current["status"], "completed")
+        self.assertNotIn("过期提问", [m["text"] for m in current["messages"]])
+
+    def test_only_definite_failure_can_retry(self):
+        tid = self.route(command())
+        self.worker.run_turn.side_effect = BackendError("专用目录未授权")
+        self.service.execute(self.service.claim(True))
+        self.assertTrue(self.store.tasks()[0]["retryable"])
+        self.service.retry(tid)
+        self.worker.run_turn.side_effect = DeliveryUncertain("确认前断开")
+        self.service.execute(self.service.claim(True))
+        self.assertEqual(self.store.tasks()[0]["status"], "uncertain")
+        with self.assertRaises(ValueError):
+            self.service.retry(tid)
+        self.assertIsNone(self.service.claim(True))
+
+    def test_paused_task_retains_one_answer_until_new_command(self):
+        original = command()
+        tid = self.route(original)
+        self.run_turn("question", "哪个版本？")
+        question = self.store.tasks()[0]
+        self.service.observe_issue(original.source_instance, original.issue, True, True)
+        answer = reply(question, "1.2.3")
+        self.assertEqual(self.service.accept(answer), tid)
+        self.assertEqual(self.service.accept(answer), tid)
+        self.service.observe_issue(original.source_instance, original.issue, True, False)
+        paused = self.store.tasks()[0]
+        self.assertEqual(paused["status"], "paused")
+        self.assertIsNone(paused["questionId"])
+        self.assertEqual(paused["pendingInputs"], 1)
+        self.assertIsNone(self.service.claim(True))
+        self.router.route.return_value = RoutingDecision("existing", tid, "核对后继续")
+        self.route(command("resume", text="继续排查"))
+        run = self.run_turn("result", "已复现")
+        self.assertEqual(run.event.event_id, "resume")
+        self.assertIn(answer.content, run.text)
+        self.assertIn("继续排查", run.text)
+        self.assertIsNone(self.service.claim(True))
+
+    def test_new_instruction_resumes_failed_task_with_unsent_context(self):
+        tid = self.route(command(text="旧版问题"))
+        self.worker.run_turn.side_effect = BackendError("本地配置错误")
+        self.service.execute(self.service.claim(True))
+        self.router.route.return_value = RoutingDecision("existing", tid, "新指令")
+        ticket = self.service.accept(command("second", text="改为排查新版"))
+        self.assertNotEqual(ticket, tid)
+        self.assertTrue(self.service.route_next())
+        self.store.close()
+        self.open()
+        task = self.store.tasks()[0]
+        self.assertEqual(task["mergedTaskIds"], [ticket])
+        self.assertEqual(task["status"], "queued")
+        run = self.run_turn("result", "已按新要求排查")
+        self.assertEqual(run.event.event_id, "second")
+        self.assertIn("旧版问题", run.text)
+        self.assertIn("改为排查新版", run.text)
+        self.assertIsNone(self.service.claim(True))
+
+    def test_internal_error_before_send_is_retryable_after_send_it_needs_evidence(self):
+        tid = self.route(command())
+        self.run_turn("question", "哪个平台？")
+        self.service.accept(reply(self.store.tasks()[0], "Windows"))
+        self.worker.run_turn.side_effect = TypeError("private test message")
+        with self.assertLogs("sa.service", level="ERROR") as logs:
+            self.service.execute(self.service.claim(True))
+        task = self.store.tasks()[0]
+        self.assertTrue(task["retryable"])
+        self.assertIn("TypeError", task["error"])
+        self.assertNotIn("private test message", str(logs.output) + task["error"])
+        self.service.retry(tid)
+
+        def interrupted(task, text, session, save):
+            save(session, "confirmed-turn")
+            raise TypeError("private test message")
+
+        self.worker.run_turn.side_effect = interrupted
+        with self.assertLogs("sa.service", level="ERROR"):
+            self.service.execute(self.service.claim(True))
+        self.router.route.return_value = RoutingDecision("existing", tid, "新补充")
+        self.route(command("new", text="补充版本号 2.0"))
+        self.store.close()
+        self.open()
+        task = self.store.tasks()[0]
+        self.assertEqual((task["status"], task["pendingInputs"]), ("uncertain", 1))
+        self.assertTrue(task["reconcilable"])
+        self.assertFalse(task["retryable"])
+        self.assertIsNone(self.service.claim(True))
+        self.worker.read_turn.return_value = WorkerOutput("result", "已核对原回合")
+        self.assertTrue(self.service.reconcile(tid))
+        self.assertEqual(self.run_turn("result", "已处理补充").event.event_id, "new")
+        self.assertIsNone(self.service.claim(True))
+
+    def test_crash_before_session_recorder_recovers_only_current_pending_input(self):
+        tid = self.route(command())
+        self.run_turn("question", "哪个版本")
+        self.route(reply(self.store.tasks()[0], "1.2"))
+        pending = self.service.claim(True)
+        self.assertIsNotNone(pending.task["threadId"])  # previous Turn has a saved native session
+        self.store.close()
+        self.open()
+        self.assertEqual(self.store.tasks()[0]["status"], "queued")
+        recovered = self.service.claim(True)
+        self.assertEqual((recovered.task["id"], recovered.text), (tid, "1.2"))
+        self.assertIsNone(self.service.claim(True))
+
+    def test_crash_after_session_recorder_before_native_turn_ack_is_not_replayed(self):
+        self.route(command())
+
+        class ProcessExit(BaseException):
+            pass
+
+        def crash(task, text, previous, save):
+            save("native-session")
+            raise ProcessExit()
+
+        self.worker.run_turn.side_effect = crash
+        with self.assertRaises(ProcessExit):
+            self.service.execute(self.service.claim(True))
+        self.store.close()
+        self.open()
+        self.assertEqual(self.store.tasks()[0]["status"], "uncertain")
+        self.assertIsNone(self.service.claim(True))
+        self.assertFalse(self.service.reconcile(self.store.tasks()[0]["id"]))
+        self.worker.read_turn.assert_not_called()
+
+    def test_confirmed_native_turn_reconciled_once_after_restart(self):
+        tid = self.route(command())
+
+        def interrupted(task, content, old_session, save):
+            save("native-1")
+            save("native-1", "turn-7")
+            raise DeliveryUncertain("中断")
+
+        self.worker.run_turn.side_effect = interrupted
+        self.service.execute(self.service.claim(True))
+        self.store.close()
+        self.open()
+        self.assertTrue(self.store.tasks()[0]["reconcilable"])
+        self.worker.read_turn.return_value = None
+        self.assertFalse(self.service.reconcile(tid))
+        self.assertEqual(self.store.tasks()[0]["status"], "uncertain")
+        self.worker.read_turn.return_value = WorkerOutput("question", "请补充章节")
+        self.assertTrue(self.service.reconcile(tid))
+        self.assertEqual(self.worker.read_turn.call_args.args[1:], ("native-1", "turn-7"))
+        self.assertFalse(self.service.reconcile(tid))
+        task = self.store.tasks()[0]
+        self.assertEqual(task["status"], "waiting")
+        self.assertEqual([m["text"] for m in task["messages"]].count("请补充章节"), 1)
+        self.worker.run_turn.assert_called_once()
+
+    def test_slow_router_does_not_block_intake_or_human_reply(self):
+        first = self.route(command("first", "123"))
+        self.run_turn("question", "哪个版本")
+        question = self.store.tasks()[0]
+        slow = self.service.accept(command("slow", "456"))
+        self.store.close()
+        self.open()
+        entered = threading.Event()
+        release = threading.Event()
+        continued = threading.Event()
+        routed = threading.Event()
+
+        def slow_route(trigger, candidates):
+            if trigger.event_id == "slow":
+                entered.set()
+                release.wait(4)
+            else:
+                self.assertIn(slow, [task["id"] for task in candidates])
+                routed.set()
+            return RoutingDecision("new", None, "独立任务")
+
+        def finish(task, text, session, save):
+            if task["id"] == first and text == "版本 1":
+                continued.set()
+            return WorkerOutput("result", "完成")
+
+        self.router.route.side_effect = slow_route
+        self.worker.run_turn.side_effect = finish
+        scheduler = Scheduler(self.service)
+        try:
+            scheduler.start()
+            self.assertTrue(entered.wait(2))
+            command2 = command("later", "456")
+            ticket = self.service.accept(command2)
+            self.assertEqual(ticket, self.service.accept(command2))
+            self.service.accept(reply(question, "版本 1"))
+            scheduler.wake()
+            self.assertTrue(continued.wait(2))
+            self.assertFalse(routed.is_set())
+            release.set()
+            self.assertTrue(routed.wait(2))
+        finally:
+            release.set()
+            scheduler.close()
+
+    def test_reopening_bug_does_not_authorize_an_uncertain_turn_to_continue(self):
+        original = command()
+        tid = self.route(original)
+
+        def interrupted(task, text, session, save):
+            save("session", "native-turn")
+            raise DeliveryUncertain("断开")
+
+        self.worker.run_turn.side_effect = interrupted
+        self.service.execute(self.service.claim(True))
+        self.service.observe_issue(original.source_instance, original.issue, True, True)
+        self.service.observe_issue(original.source_instance, original.issue, True, False)
+        self.worker.read_turn.return_value = WorkerOutput("question", "过期问题")
+        self.assertTrue(self.service.reconcile(tid))
+        self.assertEqual(self.store.tasks()[0]["status"], "paused")
+        self.assertIsNone(self.service.claim(True))
+        self.router.route.return_value = RoutingDecision("existing", tid, "核对后继续")
+        self.route(command("new", text="可以继续核对"))
+        self.assertEqual(self.service.claim(True).event.event_id, "new")
+
+    def test_reserved_capacity_is_for_a_human_reply(self):
+        self.route(command("waiting", "waiting"))
+        self.run_turn("question", "需要版本")
+        held = threading.Event()
+        lock = threading.Condition()
+        seen = []
+
+        def hold(task, text, previous, save):
+            with lock:
+                seen.append(task["issue"])
+                lock.notify_all()
+            if not held.wait(5):
+                raise TimeoutError("test timeout")
+            return WorkerOutput("result", "完成")
+
+        self.worker.run_turn.side_effect = hold
+        for i in range(5):
+            self.route(command(str(i), str(i)))
+        scheduler = Scheduler(self.service)
+        scheduler.start()
+        try:
+            with lock:
+                self.assertTrue(lock.wait_for(lambda: len(seen) == 3, timeout=3))
+            self.service.accept(reply(self.store.tasks()[0], "1.1"))
+            scheduler.wake()
+            with lock:
+                self.assertTrue(lock.wait_for(lambda: len(seen) >= 4, timeout=3))
+                self.assertEqual(seen[3:], ["waiting"])
+        finally:
+            held.set()
+            scheduler.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
