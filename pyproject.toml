@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lazyhz-superagent"
+version = "0.2.0"
+description = "Personal local task workbench for CODING, DeepSeek and Codex"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+lazyhz-superagent = "sa.__main__:main"
+
+[tool.setuptools]
+packages = ["sa", "sa.web_assets"]
+package-dir = {"sa.web_assets" = "public"}
+
+[tool.setuptools.package-data]
+"sa.web_assets" = ["*.html", "*.css", "*.js", "architecture.png"]

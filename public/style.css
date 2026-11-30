@@ -1,1 +1,106 @@
 *{box-sizing:border-box}body{margin:0;background:#f6f7f9;color:#202a36;font:14px/1.6 'Segoe UI','Microsoft YaHei',sans-serif}aside{position:fixed;width:220px;inset:0 auto 0 0;padding:32px 24px;background:#172b33;color:#e5eeed}.brand{font-size:30px;font-weight:750;letter-spacing:2px;color:inherit;text-decoration:none}.brand span{display:block;font-size:11px;letter-spacing:.5px;font-weight:400;color:#9eb7ba}.nav{margin-top:52px;border-left:3px solid #7bd6b8;background:#294149;padding:11px 15px}.side-bottom{position:absolute;bottom:30px;color:#aec3c5;font-size:12px}main{max-width:1600px;margin-left:220px;padding:40px 44px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}.eyebrow{font-size:10px;letter-spacing:2px;color:#78858c}h1{font-size:30px;letter-spacing:-1px;margin:6px 0}h2{font-size:17px;margin:0 0 18px}.muted{color:#74818b;margin:0}button{background:#206c59;color:white;border:0;border-radius:7px;padding:11px 18px;font:inherit;cursor:pointer}button:hover{filter:brightness(1.08)}button:disabled{opacity:.5;cursor:wait}.secondary{background:#edf1f2;color:#33474d}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin:24px 0}.metrics>div{background:white;border:1px solid #e3e8eb;padding:20px 24px;border-radius:10px}.metrics span{display:block;color:#7d8890;font-size:12px}.metrics strong{display:block;font-size:27px;margin-top:4px;font-weight:600}#source{font-size:18px;line-height:43px}.workspace{display:grid;grid-template-columns:340px 1fr;min-height:530px;background:white;border:1px solid #e3e8eb;border-radius:12px;overflow:hidden}.list{border-right:1px solid #e3e8eb;padding:24px 16px}.list h2{padding-left:10px}.task{display:block;width:100%;text-align:left;padding:16px;margin-bottom:8px;background:#fff;border:1px solid #e6eaed;color:#283840}.task.selected{background:#edf6f2;border-color:#a8cec0}.task small{color:#7c898d}.task b{display:block;margin:6px 0}.badge{display:inline-block;font-size:11px;padding:2px 8px;background:#e9eff0;border-radius:4px;color:#52646c}.waiting .badge{background:#fff0cd;color:#8b640c}article{padding:30px;min-width:0}.empty{padding:110px 15px;text-align:center;color:#859097}.detail-title{border-bottom:1px solid #e6eaed;padding-bottom:20px;margin-bottom:24px}.detail-title h2{font-size:22px;margin:4px 0 8px}.message{border:1px solid #e4e9eb;padding:16px 20px;margin-bottom:14px;border-radius:9px;white-space:pre-wrap;overflow-wrap:anywhere}.message.user{background:#f1f6f4;margin-left:32px}.message small{display:block;color:#7e8e96;margin-bottom:8px;font-size:11px}.message.system{background:#fff9e9}.error,#notice:not(:empty){padding:12px 16px;background:#fff3da;border:1px solid #efdbaf;border-radius:7px;margin-bottom:16px;overflow-wrap:anywhere}textarea,input{width:100%;border:1px solid #ccd6d8;border-radius:6px;padding:12px;font:inherit;outline-color:#398e71;background:white;color:#213c40}textarea{min-height:95px;resize:vertical}label{display:block;margin:16px 0;color:#52646c}label input,label textarea{margin-top:5px}.actions{display:flex;justify-content:flex-end;gap:12px;margin-top:14px}footer{font-size:11px;color:#8a969b;margin-top:20px}dialog{border:1px solid #dbe3e5;border-radius:14px;width:470px;padding:30px;box-shadow:0 24px 80px #102a3433}dialog::backdrop{background:#102a3455}.thread{font-family:monospace;font-size:11px;color:#8a989c;overflow-wrap:anywhere}#tasks:empty::after{content:'暂无任务。创建演示任务体验问答流程。';display:block;padding:22px;color:#859097}@media(max-width:950px){aside{width:170px;padding:24px 16px}main{margin-left:170px;padding:24px}.workspace{grid-template-columns:260px 1fr}.metrics{gap:8px}.metrics>div{padding:15px}}@media(max-width:700px){aside{position:static;width:100%;padding:12px 20px}.brand{font-size:22px}.brand span,.nav,.side-bottom{display:none}main{margin:0;padding:20px}.metrics{grid-template-columns:repeat(2,1fr)}.workspace{grid-template-columns:1fr}.list{border-right:0;border-bottom:1px solid #e3e8eb}article{padding:20px}header{gap:16px}h1{font-size:25px}}
+
+.sidebar-nav {
+  display: grid;
+  gap: 8px;
+  margin-top: 52px;
+}
+.sidebar-nav a {
+  padding: 11px 15px;
+  border-left: 3px solid transparent;
+  color: #aec3c5;
+  text-decoration: none;
+}
+.sidebar-nav a[aria-current="page"] {
+  border-left-color: #7bd6b8;
+  background: #294149;
+  color: #e5eeed;
+}
+.sidebar-nav a:hover { background: #294149; }
+.image-link { color: #206c59; white-space: nowrap; }
+.architecture-links { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.architecture-figure.module-flow { margin-block: 24px; scroll-margin-top: 12px; }
+.module-flow h2 { margin-bottom: 6px; }
+.module-flow h3 { margin: 0 0 4px; color: #183c56; font-size: 17px; }
+.module-flow p { margin: 0; color: #4d6270; }
+.flow-phase, .flow-branches { margin-top: 22px; padding-top: 18px; border-top: 1px solid #dce5e9; }
+.flow-scroll { overflow-x: auto; margin: 14px 0 8px; }
+.flow-scroll:focus-visible { outline: 2px solid #206c59; outline-offset: 2px; }
+.module-flow .flow-scroll svg { min-width: 860px; margin-inline: 0; }
+.flow-actor rect { fill: var(--diagram-fill); stroke: var(--diagram-stroke); }
+.flow-actor text, .flow-exchange text { fill: #183c56; text-anchor: middle; }
+.flow-actor text { font-size: 16px; font-weight: 650; }
+.flow-actor .flow-role { fill: #425a68; font-size: 13px; font-weight: 400; }
+.flow-lifeline { stroke: #bed0d6; stroke-dasharray: 3 5; }
+.flow-exchange line { stroke: #32645c; stroke-width: 1.8; }
+.flow-exchange text { font-size: 14px; paint-order: stroke; stroke: white; stroke-width: 5px; stroke-linejoin: round; }
+.flow-note { border-left: 3px solid #b7cec6; padding-left: 10px; }
+.flow-branches dl { display: grid; grid-template-columns: minmax(175px, auto) 1fr; margin-bottom: 0; }
+.flow-branches dt, .flow-branches dd { padding-block: 8px; border-top: 1px solid #e4ebee; }
+.flow-branches dt { color: #183c56; font-weight: 650; }
+.flow-branches dd { margin: 0; }
+.channel-flow { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px; margin: 14px 0; padding: 0; }
+.channel-flow li { position: relative; padding: 10px 14px; border: 1px solid #bfd1da; border-radius: 8px; background: #f3f8fb; }
+.channel-flow li + li::before { content: "→"; position: absolute; left: -24px; top: 50%; transform: translateY(-50%); color: #32645c; font-size: 19px; }
+.channel-flow strong, .channel-flow span { display: block; }
+@media (max-width: 700px) {
+  .channel-flow { grid-template-columns: 1fr; gap: 22px; }
+  .channel-flow li + li::before { content: "↓"; top: -23px; left: 17px; transform: none; }
+  .architecture-links { gap: 4px 12px; }
+  .flow-branches dl { display: block; }
+  .flow-branches dt { padding-bottom: 0; }
+  .flow-branches dd { border: 0; }
+}
+.architecture-note { margin: 0 0 24px; color: #65747c; }
+.architecture-figure {
+  margin: 0;
+  padding: 24px;
+  border: 1px solid #e3e8eb;
+  border-radius: 12px;
+  background: white;
+}
+.architecture-figure img,
+.architecture-figure svg {
+  display: block;
+  width: 100%;
+  max-width: 1120px;
+  height: auto;
+  margin: 0 auto;
+}
+.architecture-figure figcaption {
+  margin-top: 20px;
+  color: #65747c;
+  text-align: center;
+}
+.architecture-agent { --diagram-fill: #e9f7ed; --diagram-stroke: #6caa80; }
+.architecture-program { --diagram-fill: #e8f3ff; --diagram-stroke: #87afd2; }
+.architecture-state { --diagram-fill: #f1edfa; --diagram-stroke: #ab94c8; }
+.architecture-endpoint { --diagram-fill: #fff3df; --diagram-stroke: #cda461; }
+.architecture-boundary { --diagram-fill: #f7f9fb; --diagram-stroke: #b8c4cf; }
+#architecture-diagram rect { fill: var(--diagram-fill); stroke: var(--diagram-stroke); }
+#architecture-diagram path[stroke-dasharray] { stroke: #62768a; }
+.architecture-legend { max-width: 1120px; margin: 0 auto 28px; padding-bottom: 20px; border-bottom: 1px solid #e3e8eb; color: #344b5c; }
+.architecture-legend ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px 24px; list-style: none; padding: 0; margin: 16px 0; }
+.architecture-legend li { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 1.6; }
+.architecture-legend b { display: block; font-size: 14px; }
+.architecture-swatch { flex: 0 0 22px; height: 22px; margin-top: 2px; border: 2px solid var(--diagram-stroke); border-radius: 5px; background: var(--diagram-fill); }
+.architecture-legend p { margin: 0; font-size: 13px; line-height: 1.8; }
+.architecture-line { display: inline-block; width: 24px; margin: 0 6px 3px 0; border-top: 2px solid #62768a; }
+.architecture-line-candidate { margin-left: 16px; border-top-style: dashed; }
+.edge-hint { max-width: 1120px; margin: 0 auto 20px; color: #65747c; font-size: 13px; }
+.edge-label-wrap { display: flex; align-items: center; justify-content: center; height: 100%; }
+.edge-label { padding: 3px 7px; border: 1px solid #c5d3df; border-radius: 6px; background: #fff; color: #344b5c; font: 15px/1.4 'Segoe UI', 'Microsoft YaHei', sans-serif; white-space: nowrap; cursor: pointer; }
+.edge-label span { color: #728798; font-size: 12px; }
+.edge-label:hover, .edge-label:focus-visible { border-color: #206c59; background: #eef8f4; outline: 2px solid #206c59; outline-offset: 2px; }
+.edge-detail { position: fixed; inset: 24px 24px auto auto; margin: 0; width: min(390px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow-y: auto; box-sizing: border-box; padding: 26px; border: 1px solid #bdcbd4; border-radius: 14px; background: #fff; color: #344b5c; box-shadow: 0 12px 48px #183c5629; font-size: 15px; line-height: 1.8; }
+.edge-detail::backdrop { background: transparent; }
+.edge-detail h2 { margin: 4px 0 12px; font-size: 22px; color: #183c56; }
+.edge-detail .edge-detail-meta { margin: 0; padding-right: 30px; font-size: 12px; color: #65747c; }
+.edge-detail .edge-direction { padding: 12px; border-radius: 8px; background: #f1f5f8; font-size: 14px; }
+.edge-detail small { color: #65747c; }
+.edge-detail .edge-close { position: absolute; top: 10px; right: 12px; padding: 0; width: 32px; height: 32px; border: 0; border-radius: 6px; background: #f1f5f8; color: #344b5c; font-size: 24px; cursor: pointer; }
+@media (max-width: 700px) {
+  .sidebar-nav { display: flex; margin-top: 12px; }
+  .sidebar-nav a { padding: 8px 12px; }
+  .architecture-figure { padding: 12px; }
+}

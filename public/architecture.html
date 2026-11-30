@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LazyHz SuperAgent · 系统架构</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <aside>
+    <a class="brand" href="/">SA<span>LazyHz SuperAgent</span></a>
+    <nav class="sidebar-nav" aria-label="主导航">
+      <a href="/">任务工作台</a>
+      <a href="/architecture" aria-current="page">系统架构</a>
+    </nav>
+    <div class="side-bottom">个人本地工作空间</div>
+  </aside>
+  <main>
+    <header>
+      <div>
+        <h1>系统架构</h1>
+        <p class="muted">可插拔信源 · 独立 Router · Worker 执行层 · 2026-11-30</p>
+      </div>
+      <nav class="architecture-links" aria-label="本页视图">
+        <a class="image-link" href="#architecture-diagram">模块职责图</a>
+        <a class="image-link" href="#module-flow">模块流转图</a>
+        <a class="image-link" href="#implementation">实现语言与数据类型</a>
+      </nav>
+    </header>
+    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server。演示模式使用模拟 Agent。外部交付、可选 Trace 和通用订阅仍待实现。</p>
+    <figure class="architecture-figure" aria-labelledby="responsibility-title">
+      <h2 id="responsibility-title">模块职责图</h2>
+      <div class="architecture-legend" aria-label="架构图图例">
+        <strong>颜色表示职责</strong>
+        <ul>
+          <li><span class="architecture-swatch architecture-agent" aria-hidden="true"></span><span><b>Agent 实体</b>Router 分派，Worker 接受委派并执行任务</span></li>
+          <li><span class="architecture-swatch architecture-program" aria-hidden="true"></span><span><b>程序处理</b>接入、调度、权限校验与适配器</span></li>
+          <li><span class="architecture-swatch architecture-state" aria-hidden="true"></span><span><b>状态与上下文</b>业务记录、会话历史与按需读取</span></li>
+          <li><span class="architecture-swatch architecture-endpoint" aria-hidden="true"></span><span><b>交互入口与工作资源</b>信源、工作台、交付平台与代码仓库</span></li>
+          <li><span class="architecture-swatch architecture-boundary" aria-hidden="true"></span><span><b>系统边界</b>后台、协调层、执行层与运行时容器</span></li>
+        </ul>
+        <p><span class="architecture-line" aria-hidden="true"></span>实线：已确认设计 <span class="architecture-line architecture-line-candidate" aria-hidden="true"></span>虚线：候选设计。颜色不表示实现进度；上下位置与容器嵌套表示层级。</p>
+      </div>
+      <p class="edge-hint">点击连线标签，查看发起方、传输方式、输入类型和返回去向。按 Esc 或点击空白处关闭。</p>
+      <svg id="architecture-diagram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1370" role="group" aria-labelledby="architecture-desc" width="1280" height="1370" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+<desc id="architecture-desc">LazyHz SuperAgent（SA）接收 CODING 的 @SA 指令。SourceAdapter 将信源输入转成 Trigger，SourcePipeline 核验并投递。TaskService 管理任务，Scheduler 安排执行。上层 Router 决定分派，下层 Worker 负责具体任务，通过 WorkerRuntime 使用 Codex App Server。Store 保存业务记录，Trace 可选。后续对外消息经 ChannelAdapter 回传，代码交付另走 Git 和 MR。右侧 Fast Path 是候选路径。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10z" fill="#62768a"/></marker></defs>
+      <rect class="architecture-boundary" x="210" y="210" width="1050" height="1075" rx="16" fill="#f7fafc" stroke="#c5d3df"/>
+      <rect class="architecture-state" x="20" y="210" width="165" height="790" rx="16" fill="#f1edfa" stroke="#ab94c8"/>
+      <text x="102" y="270" text-anchor="middle" font-size="22" font-weight="700" fill="#183c56">Store</text>
+      <text x="102" y="306" text-anchor="middle" font-size="16" fill="#183c56">SA 业务存储</text>
+      <text x="102" y="450" text-anchor="middle" font-size="17" fill="#183c56">任务与授权</text>
+      <text x="102" y="526" text-anchor="middle" font-size="17" fill="#183c56">Thread 与订阅</text>
+      <text x="102" y="602" text-anchor="middle" font-size="17" fill="#183c56">Router 历史</text>
+      <text x="102" y="678" text-anchor="middle" font-size="17" fill="#183c56">待答问题</text>
+      <text x="102" y="754" text-anchor="middle" font-size="17" fill="#183c56">回传记录</text>
+      <text x="102" y="830" text-anchor="middle" font-size="17" fill="#183c56">答复与投递状态</text>
+      <text x="102" y="947" text-anchor="middle" font-size="15" font-weight="700" fill="#183c56">业务事实归 SA</text>
+      <rect class="architecture-state" x="20" y="1040" width="165" height="185" rx="16" fill="#f1edfa" stroke="#ab94c8"/>
+      <path d="M210 1130 H185" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <text x="102" y="1096" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Trace · 执行轨迹</text>
+      <text x="102" y="1141" text-anchor="middle" font-size="16" fill="#183c56">可选 · 只读订阅</text>
+      <text x="102" y="1182" text-anchor="middle" font-size="16" fill="#183c56">本地采集与回看</text>
+      <text x="735" y="246" text-anchor="middle" font-size="23" font-weight="700" fill="#183c56">LazyHz SuperAgent（SA）本地后台 · Python</text>
+      <rect class="architecture-endpoint" x="240" y="20" width="300" height="85" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="390" y="55" text-anchor="middle" font-size="21" font-weight="700" fill="#183c56">CODING · 可选信源</text>
+      <text x="390" y="83" text-anchor="middle" font-size="16" fill="#183c56">CodingSource 读取 BUG 与 @SA 指令</text>
+      <path d="M390 105 V135" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-endpoint" x="590" y="20" width="300" height="85" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="740" y="55" text-anchor="middle" font-size="21" font-weight="700" fill="#183c56">Source · 其他信源</text>
+      <text x="740" y="83" text-anchor="middle" font-size="17" fill="#183c56">后续按需接入</text>
+      <path d="M740 105 V135" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-endpoint" x="940" y="20" width="300" height="85" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="1090" y="55" text-anchor="middle" font-size="21" font-weight="700" fill="#183c56">localhost 工作台</text>
+      <text x="1090" y="83" text-anchor="middle" font-size="15" fill="#183c56">通过 LocalTaskAPI 查看任务与回复</text>
+      <path d="M1090 105 V135" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-program" x="240" y="135" width="1000" height="48" rx="16" fill="#f4eafb" stroke="#a16bb4"/>
+      <text x="740" y="156" text-anchor="middle" font-size="17" font-weight="700" fill="#183c56">SourceAdapter · 信源适配器 → SourcePipeline · 统一接入管线</text>
+      <text x="740" y="176" text-anchor="middle" font-size="15" fill="#183c56">核验、过滤、去重 · Trigger 携带所属 Thread 的引用</text>
+      <path d="M790 183 V210 M790 254 V280" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-program" x="560" y="280" width="460" height="95" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="790" y="310" text-anchor="middle" font-size="20" font-weight="700" fill="#183c56">TaskService · 任务管理</text>
+      <text x="790" y="336" text-anchor="middle" font-size="20" font-weight="700" fill="#183c56">Scheduler · 执行调度</text>
+      <text x="790" y="361" text-anchor="middle" font-size="15" fill="#183c56">归属与授权 · 排队、等待与恢复</text>
+      <rect class="architecture-boundary" x="580" y="450" width="640" height="185" rx="16" fill="#f1faf3" stroke="#a7cbb1"/>
+      <text x="900" y="479" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">上层 · 协调层</text>
+      <rect class="architecture-agent" x="660" y="500" width="460" height="105" rx="16" fill="#e9f7ed" stroke="#88b999"/>
+      <text x="890" y="536" text-anchor="middle" font-size="23" font-weight="700" fill="#183c56">Router · 任务分派</text>
+      <text x="890" y="566" text-anchor="middle" font-size="18" fill="#183c56">分发 · 必要的重新分派</text>
+      <text x="890" y="591" text-anchor="middle" font-size="16" fill="#183c56">首版 DeepSeek API · 独立额度</text>
+      <path d="M790 375 V400 H690 V500" fill="none" stroke="#a16bb4" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+      <rect class="architecture-boundary" x="580" y="730" width="640" height="400" rx="16" fill="#f2f7fc" stroke="#bed2e4"/>
+      <text x="900" y="759" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">下层 · 执行层</text>
+      <rect class="architecture-agent" x="660" y="785" width="460" height="61" rx="16" fill="#e9f7ed" stroke="#88b999"/>
+      <text x="890" y="811" text-anchor="middle" font-size="22" font-weight="700" fill="#183c56">Worker（执行 Agent）</text>
+      <text x="890" y="836" text-anchor="middle" font-size="16" fill="#183c56">接受 Task 委派 · 提问、执行与返回结果</text>
+      <path d="M1020 327 H1240 V815 H1120" fill="none" stroke="#a16bb4" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+      <path d="M820 605 V785" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M970 785 V605" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M890 846 V871" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-program" x="680" y="871" width="420" height="39" rx="12" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="890" y="897" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">WorkerRuntime · 执行适配器</text>
+      <rect class="architecture-boundary" x="610" y="925" width="580" height="175" rx="16" fill="#edf5ff" stroke="#8cafd0"/>
+      <text x="900" y="958" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Codex 运行时 · 本地 App Server · 订阅额度</text>
+      <rect class="architecture-state" x="635" y="990" width="245" height="80" rx="16" fill="#fff" stroke="#bed2e4"/>
+      <rect class="architecture-state" x="925" y="990" width="240" height="80" rx="16" fill="#fff" stroke="#bed2e4"/>
+      <text x="757" y="1023" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Session · 执行会话</text>
+      <text x="757" y="1053" text-anchor="middle" font-size="16" fill="#183c56">Turn · 执行回合</text>
+      <text x="1045" y="1023" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Codex 会话历史</text>
+      <text x="1045" y="1053" text-anchor="middle" font-size="16" fill="#183c56">Session history · 执行上下文</text>
+      <path d="M890 910 V925" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M870 990 V978 H1045 V990" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-state" x="260" y="690" width="270" height="150" rx="16" fill="#fff" stroke="#a16bb4" stroke-dasharray="7 5"/>
+      <text x="395" y="724" text-anchor="middle" font-size="17" font-weight="700" fill="#183c56">Context reader · 上下文读取</text>
+      <text x="395" y="746" text-anchor="middle" font-size="14" fill="#183c56">候选能力</text>
+      <text x="395" y="772" text-anchor="middle" font-size="16" fill="#183c56">Inline 摘要 · Spill 正文</text>
+      <text x="395" y="795" text-anchor="middle" font-size="16" fill="#183c56">沿关联 ID 按需续读</text>
+      <path d="M530 735 H550 V553 H660" fill="none" stroke="#a16bb4" stroke-width="2" stroke-dasharray="7 5" marker-start="url(#arrow)"/>
+      <path d="M530 803 H550 V1030 H635" fill="none" stroke="#a16bb4" stroke-width="2" stroke-dasharray="7 5" marker-start="url(#arrow)"/>
+      <rect class="architecture-program" x="260" y="945" width="270" height="150" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="395" y="975" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">任务输出 · SA 校验</text>
+      <text x="395" y="1008" text-anchor="middle" font-size="17" fill="#183c56">ChannelAdapter · 信道适配器</text>
+      <text x="395" y="1033" text-anchor="middle" font-size="15" fill="#183c56">经 Outbox 向选定 Channel 发消息</text>
+      <text x="395" y="1071" text-anchor="middle" font-size="17" fill="#183c56">Git / MR · 代码交付</text>
+      <path d="M660 835 H575 V905 H395 V945" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-endpoint" x="260" y="1190" width="270" height="75" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="395" y="1221" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">原渠道 / 代码托管平台</text>
+      <text x="395" y="1250" text-anchor="middle" font-size="15" fill="#183c56">分别配置 · 首个为 CODING</text>
+      <path d="M395 1095 V1190" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <rect class="architecture-endpoint" x="650" y="1185" width="510" height="80" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
+      <text x="905" y="1218" text-anchor="middle" font-size="22" font-weight="700" fill="#183c56">BUG 专用 clone</text>
+      <text x="905" y="1248" text-anchor="middle" font-size="16" fill="#183c56">个人开发主分支 → BUG 分支与 worktree</text>
+      <path d="M757 1070 V1185" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
+      <text x="735" y="1320" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">Fast Path 绕过重复路由判断，不改变 Router → Worker 的协调与执行层级</text>
+      <text x="735" y="1351" text-anchor="middle" font-size="16" fill="#183c56">首轮已实现本地问答链路 · 虚线为候选路径 · 真实 BUG 待联调</text>
+      <foreignObject x="403" y="102" width="100" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-source" aria-label="事件接入：查看关系详情">事件接入<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="753" y="102" width="100" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-source" aria-label="事件接入：查看关系详情">事件接入<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="1103" y="102" width="100" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-source" aria-label="消息接入：查看关系详情">消息接入<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="801" y="250" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-event" aria-label="事件投递：查看关系详情">事件投递<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="705" y="384" width="120" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-slow" aria-label="路由判断：查看关系详情">路由判断<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="1125" y="646" width="112" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-fast" aria-label="直通补充：查看关系详情">直通补充<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="694" y="664" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-delegate" aria-label="委派任务：查看关系详情">委派任务<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="990" y="664" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-report" aria-label="重新分派：查看关系详情">重新分派<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="1110" y="875" width="106" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-control" aria-label="执行控制：查看关系详情">执行控制<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="900" y="963" width="113" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-history" aria-label="读写历史：查看关系详情">读写历史<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="455" y="625" width="110" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-router-context" aria-label="读取上下文：查看关系详情">读取上下文<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="531" y="1040" width="102" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-worker-context" aria-label="读取上下文：查看关系详情">读取上下文<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="335" y="870" width="120" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-delivery" aria-label="任务输出：查看关系详情">任务输出<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="408" y="1125" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-send" aria-label="发送交付：查看关系详情">发送交付<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      <foreignObject x="775" y="1138" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-workspace" aria-label="修改验证：查看关系详情">修改验证<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
+      </svg>
+      <figcaption>Task 记录要完成的目标，Assignment 记录谁负责，Worker 是接受委派的 Agent。执行适配器把工作交给首版 Codex 后端。App Server 提供本地运行服务，Session 保存执行上下文，Turn 是其中的一轮执行。</figcaption>
+    </figure>
+    <figure id="module-flow" class="architecture-figure module-flow" aria-labelledby="module-flow-title">
+      <h2 id="module-flow-title">模块流转图</h2>
+      <p class="flow-intro">SA 的 Python 目标架构以首轮 BUG 问答为例。每段从上往下读，列表示参与模块，箭头指向接收方。SA 进程内以方法调用和返回值交接数据，跨进程或平台的箭头标有协议。</p>
+      <section class="flow-phase" aria-labelledby="flow-intake">
+        <h3 id="flow-intake">从 BUG 评论到任务委派</h3>
+        <p>你在监听范围内的 CODING BUG 下发出 @SA。任务服务先把输入存入 SQLite，轮询即可继续。后台再按顺序请 Router 判断归属，校验后保存委派。</p>
+        <div class="flow-scroll" role="region" aria-labelledby="flow-intake" tabindex="0">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1062 379" width="1062" height="379" role="img" aria-labelledby="flow-intake-title flow-intake-desc">
+            <title id="flow-intake-title">SA 从 CODING 的 @SA 评论到任务委派</title>
+            <desc id="flow-intake-desc">SourceAdapter 向 CODING，HTTPS 轮询指定项目。CODING 向 SourceAdapter，BUG、处理人、含 @SA 指令的评论及作者。SourceAdapter 向 SourcePipeline，Trigger · 含来源 Thread ID。SourcePipeline 向 TaskService，身份、范围与去重检查后调用 accept(trigger)。TaskService 向 Store，按来源事件 ID 保存受理记录。TaskService 向 Router，route · 事件摘要、关联任务。Router 向 TaskService，返回 RoutingDecision。TaskService 向 Store，校验后保存 Task、Assignment 和待执行输入。</desc>
+            <defs><marker id="flow-intake-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#32645c"/></marker></defs>
+            <g class="flow-actor architecture-endpoint" transform="translate(88 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="370"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">CODING</text><text class="flow-role" y="44">BUG 与评论</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(265 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="370"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">SourceAdapter</text><text class="flow-role" y="44">信源适配器</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(442 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="370"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">SourcePipeline</text><text class="flow-role" y="44">统一接入管线</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(619 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="370"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">TaskService</text><text class="flow-role" y="44">任务服务</text>
+            </g>
+            <g class="flow-actor architecture-agent" transform="translate(796 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="370"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Router</text><text class="flow-role" y="44">分派 Agent</text>
+            </g>
+            <g class="flow-actor architecture-state" transform="translate(973 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="370"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Store</text><text class="flow-role" y="44">业务存储</text>
+            </g>
+            <g class="flow-exchange"><text x="176.5" y="91">HTTPS 轮询指定项目</text><line x1="265" x2="88" y1="99" y2="99" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="176.5" y="128">BUG、处理人、@SA 评论与作者</text><line x1="88" x2="265" y1="136" y2="136" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="353.5" y="165">Trigger · 含来源 Thread ID</text><line x1="265" x2="442" y1="173" y2="173" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="530.5" y="202">身份、范围与去重检查后调用 accept(trigger)</text><line x1="442" x2="619" y1="210" y2="210" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="796" y="239">按来源事件 ID 保存受理记录</text><line x1="619" x2="973" y1="247" y2="247" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="276">route · 事件摘要、关联任务</text><line x1="619" x2="796" y1="284" y2="284" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="313">返回 RoutingDecision</text><line x1="796" x2="619" y1="321" y2="321" marker-end="url(#flow-intake-arrow)"/></g>
+            <g class="flow-exchange"><text x="796" y="350">校验后保存 Task、Assignment 和待执行输入</text><line x1="619" x2="973" y1="358" y2="358" marker-end="url(#flow-intake-arrow)"/></g>
+          </svg>
+        </div>
+        <p class="flow-note">独立的路由线程在数据库事务外调用 DeepSeek API。后台重启后继续处理尚未分派的输入。Assignment 记录负责该 Task 的 Worker。</p>
+      </section>
+      <section class="flow-phase" aria-labelledby="flow-execute">
+        <h3 id="flow-execute">从领取任务到 Worker 提问</h3>
+        <p>Scheduler 有空位时领取一轮工作。Worker 在 Codex 会话中执行，提问或结果由 SA 关联回该任务。</p>
+        <div class="flow-scroll" role="region" aria-labelledby="flow-execute" tabindex="0">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1062 416" width="1062" height="416" role="img" aria-labelledby="flow-execute-title flow-execute-desc">
+            <title id="flow-execute-title">从领取任务到 Worker 提问</title>
+            <desc id="flow-execute-desc">Scheduler 向 TaskService，进程内调用 · 领取一个待执行轮次。TaskService 向 Store，读取委派、授权、待处理输入。TaskService 向 WorkerRuntime，run_turn · WorkerInput、SessionRef。WorkerRuntime 向 Codex App Server，stdio / JSON-RPC · 建立会话并启动 Turn。Codex App Server 向 WorkerRuntime，执行事件、会话标识、本轮输出。WorkerRuntime 向 TaskService，WorkerOutput · question 或 result。TaskService 向 Store，保存会话引用、问题或结果及状态。localhost 向 TaskService，本地 HTTP GET · 读取任务对话。TaskService 向 localhost，返回已保存的问题或结果。</desc>
+            <defs><marker id="flow-execute-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#32645c"/></marker></defs>
+            <g class="flow-actor architecture-program" transform="translate(88 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="407"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Scheduler</text><text class="flow-role" y="44">任务调度器</text>
+            </g>
+            <g class="flow-actor architecture-state" transform="translate(265 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="407"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Store</text><text class="flow-role" y="44">业务存储</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(442 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="407"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">TaskService</text><text class="flow-role" y="44">任务服务</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(619 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="407"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">WorkerRuntime</text><text class="flow-role" y="44">执行适配器</text>
+            </g>
+            <g class="flow-actor architecture-agent" transform="translate(796 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="407"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Codex App Server</text><text class="flow-role" y="44">运行 Worker 会话</text>
+            </g>
+            <g class="flow-actor architecture-endpoint" transform="translate(973 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="407"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">localhost</text><text class="flow-role" y="44">任务工作台</text>
+            </g>
+            <g class="flow-exchange"><text x="265" y="91">进程内调用 · 领取一个待执行轮次</text><line x1="88" x2="442" y1="99" y2="99" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="353.5" y="128">读取委派、授权、待处理输入</text><line x1="442" x2="265" y1="136" y2="136" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="530.5" y="165">run_turn · WorkerInput、SessionRef</text><line x1="442" x2="619" y1="173" y2="173" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="202">stdio / JSON-RPC · 建立会话并启动 Turn</text><line x1="619" x2="796" y1="210" y2="210" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="239">执行事件、会话标识、本轮输出</text><line x1="796" x2="619" y1="247" y2="247" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="530.5" y="276">WorkerOutput · question 或 result</text><line x1="619" x2="442" y1="284" y2="284" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="353.5" y="313">保存会话引用、问题或结果及状态</text><line x1="442" x2="265" y1="321" y2="321" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="350">本地 HTTP GET · 读取任务对话</text><line x1="973" x2="442" y1="358" y2="358" marker-end="url(#flow-execute-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="387">返回已保存的问题或结果</text><line x1="442" x2="973" y1="395" y2="395" marker-end="url(#flow-execute-arrow)"/></g>
+          </svg>
+        </div>
+        <p class="flow-note">首轮由独立的 Codex CLI 启动 App Server，使用个人订阅额度。Worker 提问后释放执行名额，原任务进入等待状态。</p>
+      </section>
+      <section class="flow-phase" aria-labelledby="flow-resume">
+        <h3 id="flow-resume">从 localhost 答复到原任务续办</h3>
+        <p>你直接回复任务里的问题。SA 用原问题和当前委派确定接收者，无需再次调用 Router。</p>
+        <div class="flow-scroll" role="region" aria-labelledby="flow-resume" tabindex="0">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1062 305" width="1062" height="305" role="img" aria-labelledby="flow-resume-title flow-resume-desc">
+            <title id="flow-resume-title">从 localhost 答复到原任务续办</title>
+            <desc id="flow-resume-desc">localhost 向 SourceAdapter，HTTP POST · 答复、原问题引用。SourceAdapter 向 SourcePipeline，Trigger · 本地 Thread 与 replyTo。SourcePipeline 向 TaskService，accept(trigger) · 已核验的答复。TaskService 向 Store，核对待答问题、作者、Task 与当前委派。TaskService 向 Store，关联答复、标记原 Task 可继续。Scheduler 向 TaskService，有名额时领取原 Task 的下一轮。</desc>
+            <defs><marker id="flow-resume-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#32645c"/></marker></defs>
+            <g class="flow-actor architecture-endpoint" transform="translate(88 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="296"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">localhost</text><text class="flow-role" y="44">任务工作台</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(265 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="296"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">SourceAdapter</text><text class="flow-role" y="44">本地答复入口</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(442 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="296"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">SourcePipeline</text><text class="flow-role" y="44">统一接入管线</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(619 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="296"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">TaskService</text><text class="flow-role" y="44">任务服务</text>
+            </g>
+            <g class="flow-actor architecture-state" transform="translate(796 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="296"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Store</text><text class="flow-role" y="44">业务存储</text>
+            </g>
+            <g class="flow-actor architecture-program" transform="translate(973 0)">
+              <line class="flow-lifeline" x1="0" y1="52" x2="0" y2="296"/>
+              <rect x="-80" y="4" width="160" height="50" rx="8"/>
+              <text y="25">Scheduler</text><text class="flow-role" y="44">任务调度器</text>
+            </g>
+            <g class="flow-exchange"><text x="176.5" y="91">HTTP POST · 答复、原问题引用</text><line x1="88" x2="265" y1="99" y2="99" marker-end="url(#flow-resume-arrow)"/></g>
+            <g class="flow-exchange"><text x="353.5" y="128">Trigger · 本地 Thread 与 replyTo</text><line x1="265" x2="442" y1="136" y2="136" marker-end="url(#flow-resume-arrow)"/></g>
+            <g class="flow-exchange"><text x="530.5" y="165">accept(trigger) · 已核验的答复</text><line x1="442" x2="619" y1="173" y2="173" marker-end="url(#flow-resume-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="202">核对待答问题、作者、Task 与当前委派</text><line x1="619" x2="796" y1="210" y2="210" marker-end="url(#flow-resume-arrow)"/></g>
+            <g class="flow-exchange"><text x="707.5" y="239">关联答复、标记原 Task 可继续</text><line x1="619" x2="796" y1="247" y2="247" marker-end="url(#flow-resume-arrow)"/></g>
+            <g class="flow-exchange"><text x="796" y="276">有名额时领取原 Task 的下一轮</text><line x1="973" x2="619" y1="284" y2="284" marker-end="url(#flow-resume-arrow)"/></g>
+          </svg>
+        </div>
+        <p class="flow-note">接回上一段的 run_turn。WorkerRuntime 使用保存的 SessionRef 继续原 Worker 会话，需要恢复时先调用 thread/resume，再用 turn/start 送入答复。</p>
+      </section>
+      <section class="flow-branches" aria-labelledby="channel-flow">
+        <h3 id="channel-flow">向源信道回传消息</h3>
+        <p>后续验证 CODING 回评时，待发消息、平台发送和投递回执依次经过以下模块。</p>
+        <ol class="channel-flow">
+          <li><strong>TaskService</strong><span>校验任务、授权与目标信道</span></li>
+          <li><strong>Outbox</strong><span>保存待发消息及目标 Thread</span></li>
+          <li><strong>ChannelAdapter</strong><span>通过 HTTPS 向 CODING 发送评论</span></li>
+          <li><strong>CODING</strong><span>返回评论 ID，作为投递回执</span></li>
+        </ol>
+        <p class="flow-note">ChannelAdapter 将发送结果交回 SA，SA 更新 Outbox。结果不明时保留记录，等待核对。</p>
+      </section>
+      <section class="flow-branches" aria-labelledby="flow-branch-title">
+        <h3 id="flow-branch-title">其他模块在何时参与</h3>
+        <dl>
+          <dt>任务需要重新分派</dt>
+          <dd>Worker → WorkerRuntime → TaskService → Router。Router 返回新决定，TaskService 校验并更新 Assignment。</dd>
+          <dt>代码修复与交付阶段</dt>
+          <dd>Worker → 运行时工具 → BUG 专用 worktree → Artifact。需要交付时，TaskService 校验授权和验证结果，Git / MR 适配器推送分支、创建 MR 并记录回执。</dd>
+          <dt>启用 Trace 时</dt>
+          <dd>TaskService、Router、WorkerRuntime → 异步发送 TraceEvent 副本 → Trace。任务恢复独立读取 Store 中的业务状态。</dd>
+          <dt>按需读取上下文（候选）</dt>
+          <dd>Router 或 Worker → 受控读取接口 → 返回摘要、正文片段与关联 ID。普通跨信源补充材料直达已委派 Worker 的 Fast Path 也属于候选设计。</dd>
+        </dl>
+      </section>
+    </figure>
+    <section id="implementation" class="architecture-note" aria-labelledby="implementation-title">
+      <h2 id="implementation-title">实现语言与模块流转</h2>
+      <p>SA 本地后台选用 <strong>Python</strong>，工作台使用 <strong>HTML、CSS 和 JavaScript</strong>。同一后台内通过方法参数和返回值传递数据。工作台用本地 HTTP，CODING 与 DeepSeek API 用 HTTPS，WorkerRuntime 与独立的 Codex App Server 用标准输入输出上的 JSON-RPC。</p>
+      <h3 id="worker-harness">谁控制 Worker 的 Agent 循环</h3>
+      <p>首版 Python 后台管理任务和授权，通过 WorkerRuntime 提交每个 Turn 的输入、接收结果和恢复会话。使用个人 Codex 订阅的 Worker 由 Codex 在 Turn 内组织模型上下文、驱动工具调用并决定何时结束本轮。</p>
+      <p>后续需要直接调整上述步骤时，可通过同一 WorkerRuntime 接入自研 Python Harness，在其中编排模型调用、执行工具、将结果带入下一步并判断停止条件。该后端使用的模型接口、认证和额度在接入时单独确定。</p>
+      <h3 id="trigger-type">统一输入类型 Trigger</h3>
+      <p><code>SourceAdapter</code>（信源适配器）把本平台的一条评论或答复转换为 <code>Trigger</code>，附上所属讨论串的 <code>threadId</code>。统一管线核验身份、范围并去重，再把事件交给 <code>TaskService.accept(trigger)</code>。</p>
+      <ul>
+        <li><code>sourceInstanceId</code>、<code>eventId</code> 标识来源实例和该来源中的一次事件，共同用于去重。</li>
+        <li><code>threadId</code> 标识来源中的讨论串，<code>actorId</code> 来自已核验的平台身份或本地请求身份。</li>
+        <li><code>kind</code> 表示指令、答复或状态变化等事件类别。<code>content</code> 保存正文或摘要及受控正文引用。</li>
+        <li><code>occurredAt</code> 和 <code>receivedAt</code> 分别表示事件发生和 SA 收到的时间。</li>
+        <li><code>replyTo</code> 可指向被回复的消息，<code>taskId</code> 可提供已有任务线索。SA 在投递前核对目标与当前授权。</li>
+      </ul>
+      <p>例如 BUG 123 的评论串构成一个 Thread，SA 只读到其中两条评论，也能为两个 Trigger 记录同一来源讨论串。你在 localhost 回答同一任务时，这条答复属于另一个 Thread，SA 通过原问题关联回同一 Task。反过来，一个 BUG 评论串也可以讨论多个 Task。以上字段和下列接口名称为实现建议。</p>
+      <h3>存储、调度与工作台</h3>
+      <ul>
+        <li><strong>任务服务 → Store。</strong>进程内读写本地业务记录。分派通过校验后，持久化 Task、Assignment 和待执行输入。原问题与用户答复也在本地关联保存。</li>
+        <li><strong>Scheduler → 任务服务。</strong>Scheduler 持有任务服务引用，有名额时用方法调用领取并执行待处理的一轮。任务服务从当前 Assignment、输入与授权构造 WorkerInput，交给 WorkerRuntime。收到问题或结果后保存状态并释放名额，等待答复期间保留任务。</li>
+        <li><strong>工作台 → 后台。</strong>浏览器用本地 HTTP GET 读取已保存的任务、问题、结果和状态。提交答复走 HTTP POST，经统一接入生成 Trigger。刷新页面只走查询。</li>
+        <li><strong>各模块 → Trace。</strong>启用时，观察模块异步消费 <code>TraceEvent</code> 事件副本，在本地按 Task 关联和展示。主流程独立保存业务状态，照常推进和恢复任务。</li>
+      </ul>
+      <p>首版装配时，任务服务接收 Store、Router 和 WorkerRuntime。Router 首版通过 DeepSeek API 返回分派决定；WorkerRuntime 首版通过 Codex CLI 启动 App Server 并驱动 Worker 会话。现有原型则在 <code>server.ts</code> 中将 Store 和 Engine 注入 Scheduler，<code>CodexEngine.run()</code> 按 <code>task.stage</code> 顺序运行两个角色。</p>
+    </section>
+    <section class="architecture-note" aria-label="原文借鉴与范围">
+      <h2>从 SAD 借鉴什么</h2>
+      <p>采用 SAD 的事件、Thread 和订阅建模思路；SA 的职责边界按已确认方案调整：Worker 准备任务内提问、结果和交付请求，SA 校验后经 Git / MR 与 Outbox / Channel 执行。已归属且获准的输出不因 Router 不可用而等待；需要重新分派的部分才等待 Router。</p>
+      <p>建议对已明确归属且符合权限的后续材料使用 Fast Path，直接进入原 Worker 队列；新任务、归属不明和必要重新分派交 Router。已明确目标的授权指令在任务内处理并经 SA 校验。Router 可读取全局摘要，不必对每条直通事件都调用模型。</p>
+      <p>建议使用 Inline / Spill：当前指令与权限约束直接提供，长正文保存于受控存储，以 ID 和续读入口按需读取。Chain of Recall 沿 Trigger、Thread、任务与 Worker 的关联逐步展开。这些路径尚待确认实现；读取入口必须真实可用，不能只提供无法访问的引用。</p>
+      <p>来源：用户提供的第 3.2、3.3 节和附图；<a href="https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg" target="_blank" rel="noopener">《Super-agent 设计探索》原文</a>；<a href="https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md" target="_blank" rel="noopener">SAD 领域模型</a>。原文描述与公开原型实现分别核对。</p>
+    </section>
+    <section id="edge-source" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-source">
+      <button type="button" class="edge-close" popovertarget="edge-source" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">输入事件 · 已确认设计</p>
+      <h2 id="edge-title-source">事件接入</h2>
+      <p class="edge-direction">信源 / localhost → SourceAdapter（信源适配器）</p>
+      <p>CODING 入口由 SA 定时发起 HTTPS 查询，取得项目中的 BUG、处理人、评论与作者。localhost 入口由浏览器发起 HTTP POST，提交答复和关联信息。其他平台接入时选用该平台支持的传输方式。</p>
+      <p>各入口把原始输入转换成统一的 <code>Trigger</code>，经身份、范围和重复检查后进入任务管理。身份以平台数据或已认证的本地请求为准。</p>
+    </section>
+    <section id="edge-event" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-event">
+      <button type="button" class="edge-close" popovertarget="edge-event" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">标准化事件 · 已确认设计</p>
+      <h2 id="edge-title-event">事件投递</h2>
+      <p class="edge-direction">SourcePipeline（统一接入管线）→ TaskService（任务管理）</p>
+      <p>统一管线在后台进程内调用 <code>TaskService.accept(trigger)</code>，输入类型是 <code>Trigger</code>，包含来源事件 ID、来源 Thread、作者、类别、时间和内容。任务服务按来源和事件 ID 保存受理结果；需分派的进入路由判断，指向已有问题的答复进入对应任务。</p>
+      <small>事件及 Thread 语义已确认，完整建议字段见图下的“统一输入类型 Trigger”。</small>
+    </section>
+    <section id="edge-slow" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-slow">
+      <button type="button" class="edge-close" popovertarget="edge-slow" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">分派职责已确认 · Fast / Slow Path 分流为候选</p>
+      <h2 id="edge-title-slow">路由判断</h2>
+      <p class="edge-direction">任务管理与调度 → Router</p>
+      <p>任务服务调用 <code>Router.route(...)</code>，传入 Trigger 摘要、关联任务及允许读取的上下文。首版 Router 通过 HTTPS 调用 DeepSeek API，将模型响应解析为 <code>RoutingDecision</code>，把分派、重新分派或需要澄清的建议返回任务服务。</p>
+      <small>业务授权和委派由 SA 在检查决定后写入。</small>
+    </section>
+    <section id="edge-fast" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-fast">
+      <button type="button" class="edge-close" popovertarget="edge-fast" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">后续事件 · 候选设计</p>
+      <h2 id="edge-title-fast">直通补充</h2>
+      <p class="edge-direction">任务管理与调度 → 已接受委派的 Worker</p>
+      <p>对原问题的明确答复已确认按原 Task 续办。任务服务核对 Trigger 的作者、任务、回复对象与状态，保存答复和待执行标记。轮到它时，将输入作为 <code>WorkerInput</code> 交给当前委派对应的 WorkerRuntime。</p>
+      <small>把同一机制推广到普通跨信源补充材料属于候选设计。</small>
+    </section>
+    <section id="edge-delegate" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-delegate">
+      <button type="button" class="edge-close" popovertarget="edge-delegate" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">任务委派 · 已确认设计</p>
+      <h2 id="edge-title-delegate">委派任务</h2>
+      <p class="edge-direction">Router → Worker</p>
+      <p>Router 把 <code>RoutingDecision</code> 返回任务服务。任务服务核对目标、状态与授权，保存 Task、记录受派 Worker 的 <code>Assignment</code> 及待执行输入。Scheduler 取得名额后，任务服务才调用 WorkerRuntime 驱动该 Worker。</p>
+      <small>图上是职责关系。实现建议采用进程内方法调用与持久化队列交接。</small>
+    </section>
+    <section id="edge-report" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-report">
+      <button type="button" class="edge-close" popovertarget="edge-report" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">重新分派请求 · 已确认职责</p>
+      <h2 id="edge-title-report">重新分派</h2>
+      <p class="edge-direction">Worker → SA → Router</p>
+      <p>Worker 遇到需要改派的情形时，经 WorkerRuntime 将任务、当前委派与原因交给任务服务。任务服务按需调用 Router，收到新的 <code>RoutingDecision</code> 后重新核对。获准后更新 Assignment，后续输入按新委派投递。</p>
+      <small>职责已确认。何时触发、怎样表示和重试这类请求待设计。</small>
+    </section>
+    <section id="edge-control" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-control">
+      <button type="button" class="edge-close" popovertarget="edge-control" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">运行时调用 · 已确认设计</p>
+      <h2 id="edge-title-control">执行控制</h2>
+      <p class="edge-direction">Worker → 执行适配器 → Codex 运行时</p>
+      <p>任务服务通过 <code>WorkerRuntime.run_turn(...)</code> 交入当前委派、<code>WorkerInput</code> 和已有的 <code>SessionRef</code>。首版运行时经专用 CLI 启动 <code>codex app-server</code>，在本地 stdio 上传递 JSON-RPC 消息。先执行 <code>thread/start</code> 或 <code>thread/resume</code>，再执行 <code>turn/start</code>。</p>
+      <p>运行时将会话引用和该轮可观察事件交回 SA，完成后返回 <code>WorkerOutput</code>。首轮问答用问题或结果两种输出。</p>
+    </section>
+    <section id="edge-history" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-history">
+      <button type="button" class="edge-close" popovertarget="edge-history" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">会话持久化 · 已确认设计</p>
+      <h2 id="edge-title-history">读写历史</h2>
+      <p class="edge-direction">Codex 执行会话 → Codex 会话历史</p>
+      <p>App Server 在执行中读写 Codex 自己的会话历史。SA 通过受支持的协议获得原生会话标识，保存为该 Worker 处理此 Task 的 <code>SessionRef</code>。续办时 WorkerRuntime 用它请求 <code>thread/resume</code>，成功后继续新 Turn。</p>
+      <small>Task 授权、待答问题和回传记录保存在 SA 的业务存储中。</small>
+    </section>
+    <section id="edge-router-context" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-router-context">
+      <button type="button" class="edge-close" popovertarget="edge-router-context" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">按需读取 · 候选设计</p>
+      <h2 id="edge-title-router-context">读取上下文</h2>
+      <p class="edge-direction">Router → 上下文读取</p>
+      <p>候选方案为 Router 的上下文组装逻辑调用本地只读接口，传入获准任务范围与 Trigger、Thread 或 Task 引用。读取模块校验范围，返回摘要、关联 ID 或按需请求的正文片段，再用于此次模型调用。</p>
+      <small>读取接口和预算仍待确定。</small>
+    </section>
+    <section id="edge-worker-context" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-worker-context">
+      <button type="button" class="edge-close" popovertarget="edge-worker-context" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">按需读取 · 候选设计</p>
+      <h2 id="edge-title-worker-context">读取上下文</h2>
+      <p class="edge-direction">Worker → 上下文读取</p>
+      <p>候选方案由 Worker 通过运行时可用的只读工具传入材料引用。SA 核对当前委派和读取范围，返回相关片段及可续读引用，作为工具结果进入当前 Session。</p>
+      <small>Worker 工具接入方式与实现时机仍待确定。</small>
+    </section>
+    <section id="edge-delivery" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-delivery">
+      <button type="button" class="edge-close" popovertarget="edge-delivery" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">任务输出 · 已确认设计</p>
+      <h2 id="edge-title-delivery">任务输出</h2>
+      <p class="edge-direction">Worker → WorkerRuntime → TaskService 校验 → 任务对话、回传或代码交付</p>
+      <p>WorkerRuntime 将本轮公开输出转换成 <code>WorkerOutput</code> 返回任务服务。首轮的 <code>question</code> 进入待答问题，<code>result</code> 进入任务对话。SA 校验所属 Task、状态与渠道，保存后由 localhost 读取展示。</p>
+      <small>后续的交付动作仍经独立权限和状态校验；请求工具及协议暂缓。</small>
+    </section>
+    <section id="edge-send" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-send">
+      <button type="button" class="edge-close" popovertarget="edge-send" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">外部操作 · 后续交付阶段</p>
+      <h2 id="edge-title-send">发送交付</h2>
+      <p class="edge-direction">ChannelAdapter → 选定信道　｜　Git / MR → 代码托管平台</p>
+      <p>需回传消息时，SA 将消息写入 Outbox，ChannelAdapter（信道适配器）向选定的 Channel 发送，并将平台消息 ID 或待核对状态写回发送记录。代码交付阶段由 Git / MR 适配器在授权和验证通过后推送分支、调用代码平台 MR 接口，再将分支版本、MR 引用或失败结果写回任务。</p>
+      <small>第一轮问答使用 localhost，源渠道问答关联和 MR 操作另行验收。</small>
+    </section>
+    <section id="edge-workspace" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-workspace">
+      <button type="button" class="edge-close" popovertarget="edge-workspace" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
+      <p class="edge-detail-meta">工作区操作 · 后续修复阶段</p>
+      <h2 id="edge-title-workspace">修改验证</h2>
+      <p class="edge-direction">Worker → BUG 专用 clone / worktree</p>
+      <p>SA 从 BUG 专用 clone 的个人开发主分支准备任务分支和 worktree，将目录与权限作为执行环境传给 WorkerRuntime。Worker 通过运行时文件和命令工具修改、验证，获得可引用的补丁、提交或报告等 Artifact。SA 将产物关联回 Task。</p>
+      <small>修复阶段采用此边界。首轮只验收信源、问答和原任务续办。</small>
+    </section>
+  </main>
+</body>
+</html>

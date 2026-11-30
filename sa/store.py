@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     stage TEXT NOT NULL, status TEXT NOT NULL, worker_id TEXT, assignment_id TEXT,
     session_id TEXT, question_id TEXT, run_id TEXT, error TEXT, hold_reason TEXT
 );
+CREATE INDEX IF NOT EXISTS tasks_awaiting_router ON tasks(stage,status)
+WHERE stage='route' AND status='queued';
 CREATE TABLE IF NOT EXISTS events (
     source_instance TEXT NOT NULL, event_id TEXT NOT NULL,
     task_id TEXT NOT NULL REFERENCES tasks(id), data TEXT NOT NULL,

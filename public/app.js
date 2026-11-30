@@ -19,38 +19,80 @@ function renderDetail(task) {
   title.append(node('small', `${task.source.toUpperCase()} / ${task.issue}`), node('h2', task.title), node('span', labels[task.status], 'badge'));
   detail.append(title);
   if (task.error) detail.append(node('p', task.error, 'error'));
+  if (task.status === 'uncertain' && task.pendingInputs > 0) {
+    detail.append(node('p', `${task.pendingInputs} 条后续输入已保存，核对原回合后继续。`));
+  }
   for (const message of task.messages) {
     const item = node('div', '', `message ${message.role}`);
-    item.append(node('small', `${{ user: '你', assistant: 'SAC', system: '系统' }[message.role]} · ${new Date(message.at).toLocaleString()}`), node('div', message.text));
+    item.append(node('small', `${{ user: '你', assistant: 'SA', system: '系统' }[message.role]} · ${new Date(message.at).toLocaleString()}`), node('div', message.text));
     detail.append(item);
   }
   if (task.threadId) detail.append(node('p', `会话 ${task.threadId}`, 'thread'));
-  if (task.status === 'waiting') {
+  const pausedQuestion = task.status === 'paused' && task.questionId;
+  if (task.status === 'waiting' || pausedQuestion) {
     const form = node('form', '');
-    const input = document.createElement('textarea'); input.required = true; input.maxLength = 12000; input.placeholder = '补充材料，继续这张任务…'; input.setAttribute('aria-label', '回复 SAC');
-    input.value = sessionStorage.getItem(`draft-${task.id}`) ?? '';
-    input.oninput = () => sessionStorage.setItem(`draft-${task.id}`, input.value);
-    const actions = node('div', '', 'actions'); const submit = node('button', '发送并继续'); actions.append(submit); form.append(input, actions);
+    const input = document.createElement('textarea'); input.required = true; input.maxLength = 12000; input.placeholder = pausedQuestion ? '答复将在任务恢复后送给 Worker…' : '补充材料，继续这张任务…'; input.setAttribute('aria-label', '回复 SA');
+    const draft = `draft-${task.id}-${task.questionId ?? 'legacy'}`;
+    input.value = sessionStorage.getItem(draft) ?? '';
+    input.oninput = () => sessionStorage.setItem(draft, input.value);
+    const actions = node('div', '', 'actions'); const submit = node('button', pausedQuestion ? '保存答复' : '发送并继续'); actions.append(submit); form.append(input, actions);
     form.onsubmit = async event => {
       event.preventDefault(); submit.disabled = true;
-      try { await api(`/api/tasks/${task.id}/reply`, { text: input.value }); sessionStorage.removeItem(`draft-${task.id}`); snapshot = ''; await refresh(); }
+      try {
+        const result = await api(`/api/tasks/${task.id}/reply`, { text: input.value, questionId: task.questionId });
+        if (selected === task.id && result.taskId) selected = result.taskId;
+        sessionStorage.removeItem(draft);
+        snapshot = '';
+        await refresh();
+      }
       catch (error) { $('notice').textContent = error.message; submit.disabled = false; }
     };
     detail.append(form);
+  }
+  if (task.status === 'failed' && task.retryable) {
+    const retry = node('button', '重新执行');
+    retry.onclick = async () => {
+      retry.disabled = true;
+      try {
+        const result = await api(`/api/tasks/${task.id}/retry`, {});
+        if (selected === task.id && result.taskId) selected = result.taskId;
+        await refresh();
+      }
+      catch (error) { $('notice').textContent = error.message; retry.disabled = false; }
+    };
+    detail.append(retry);
+  }
+  if (task.status === 'uncertain' && task.reconcilable) {
+    const check = node('button', '核对原会话');
+    const feedback = node('p', '');
+    feedback.setAttribute('role', 'status');
+    check.onclick = async () => {
+      check.disabled = true;
+      try {
+        const outcome = await api(`/api/tasks/${task.id}/reconcile`, {});
+        if (outcome.confirmed) await refresh();
+        else feedback.textContent = '暂时没有可确认的结果，已保留待核对状态。';
+      } catch (error) { feedback.textContent = error.message; }
+      finally { check.disabled = false; }
+    };
+    detail.append(check, feedback);
   }
 }
 async function refresh() {
   try {
     const data = await api('/api/state');
-    $('mode').textContent = data.mode === 'demo' ? '演示模式 · 模拟 Agent' : 'Codex 模式';
+    $('mode').textContent = { demo: '演示模式 · 模拟 Agent', live: 'DeepSeek Router · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
     $('new-task').hidden = data.mode !== 'demo';
-    $('notice').textContent = data.sourceError || (data.mode === 'demo' ? '演示模式使用本地模拟问答。切换 Codex 模式后，可连接真实账号与 CODING。' : '首轮信道版本 · 本地问答');
+    const demoHint = data.runtime === 'python' ? '同一 BUG 下，以「另建任务：」开头可演示第二项任务。' : '演示模式使用本地模拟问答。';
+    $('notice').textContent = data.sourceError || (data.mode === 'demo' ? demoHint : '首轮信道版本 · 本地问答');
     $('total').textContent = data.tasks.length;
     $('running').textContent = data.tasks.filter(t => t.status === 'running').length;
     $('waiting').textContent = data.tasks.filter(t => t.status === 'waiting').length;
     $('source').textContent = data.source;
     if (data.lastScan) $('scan').textContent = `最近成功扫描 ${new Date(data.lastScan).toLocaleString()}`;
-    selected ??= data.tasks[0]?.id;
+    if (!data.tasks.some(t => t.id === selected)) {
+      selected = data.tasks.find(t => t.mergedTaskIds?.includes(selected))?.id ?? data.tasks[0]?.id;
+    }
     const current = JSON.stringify(data.tasks) + selected;
     if (current === snapshot) return;
     snapshot = current;
@@ -68,7 +110,11 @@ $('new-task').onclick = () => $('create').showModal();
 $('cancel').onclick = () => $('create').close();
 $('create-form').onsubmit = async event => {
   event.preventDefault(); const submit = event.target.querySelector('[type=submit]'); submit.disabled = true;
-  try { await api('/api/demo', { ...Object.fromEntries(new FormData(event.target)), eventId: crypto.randomUUID() }); $('create').close(); await refresh(); }
+  try {
+    const result = await api('/api/demo', { ...Object.fromEntries(new FormData(event.target)), eventId: crypto.randomUUID() });
+    if (result.taskId) selected = result.taskId;
+    $('create').close(); await refresh();
+  }
   catch (error) { $('notice').textContent = error.message; }
   finally { submit.disabled = false; }
 };

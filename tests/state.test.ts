@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.js';
 import { DemoEngine } from '../src/codex.js';
-import { command, rows } from '../src/coding.js';
+import { command, issueRows, rows } from '../src/coding.js';
 
 test('评论去重、待答状态重启恢复和同一会话续办', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sac-test-'));
@@ -35,10 +35,13 @@ test('执行中断后不自动重发，显示待核对', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test('独立口令和严格响应匹配', () => {
-  assert.equal(command('@SAC 请排查'), '请排查');
+  assert.equal(command('@SA 请排查'), '请排查');
+  assert.equal(command('@SA'), undefined);
+  assert.equal(command('@SAC 请排查'), undefined);
   assert.equal(command('@SAC'), undefined);
-  assert.equal(command('别人说 @SAC 请排查'), undefined);
-  assert.equal(command('@SACfoo'), undefined);
+  assert.equal(command('别人说 @SA 请排查'), undefined);
+  assert.equal(command('@SAfoo 请排查'), undefined);
+  assert.deepEqual(issueRows({ Data: { List: [{ Code: 123, IssueStatusId: 1 }], TotalPage: 1 } }), [{ Code: 123, IssueStatusId: 1 }]);
   assert.deepEqual(rows({ Response: { Data: [{ IssueCode: 123 }] } }, 'IssueCode'), [{ IssueCode: 123 }]);
   assert.throws(() => rows({ unexpected: 'bad' }, 'IssueCode'));
 });

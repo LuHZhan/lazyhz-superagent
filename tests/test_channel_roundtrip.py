@@ -1,0 +1,102 @@
+"""The live application assembly, with only the three external peers substituted."""
+
+import io
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from sa.__main__ import Application
+from sa.codex_runtime import CodexWorker
+from sa.web import Workbench
+from tests.test_backends import PEER
+from tests.test_coding import comment, issue
+from tests.test_workbench import await_task, request
+
+
+@contextmanager
+def live_workbench(directory, env):
+    app = Application("live", directory, env)
+    try:
+        with Workbench(app, 0) as server:
+            app.start()
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+            thread.start()
+            try:
+                yield server
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        app.close()
+
+
+class ChannelRoundtrip(unittest.TestCase):
+    def test_coding_to_local_answer_across_restart(self):
+        first_comment = None
+        route_requests = []
+        comment_reads = []
+
+        def https_peer(host, timeout):
+            connection = Mock()
+
+            def respond():
+                nonlocal first_comment
+                method, path, raw, _ = connection.request.call_args.args
+                payload = json.loads(raw)
+                self.assertEqual(method, "POST")
+                if host == "api.deepseek.com":
+                    self.assertEqual(path, "/chat/completions")
+                    route_requests.append(json.loads(payload["messages"][1]["content"]))
+                    decision = {"action": "new", "task_id": None, "summary": "分派当前 BUG"}
+                    body = {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(decision)}}]}
+                else:
+                    self.assertEqual((host, path, payload["ProjectName"]), ("example.coding.net", "/open-api", "novel"))
+                    if payload["Action"] == "DescribeIssueListWithPage":
+                        body = {"Response": {"Data": {"PageNumber": 1, "TotalPage": 1, "List": [issue(21)]}}}
+                    else:
+                        self.assertEqual((payload["Action"], payload["IssueCode"]), ("DescribeIssueCommentList", 21))
+                        if first_comment is None:
+                            first_comment = comment(321, time.time_ns() // 1_000_000 + 1, "@SA 排查读档")
+                        comment_reads.append(first_comment["CommentId"])
+                        body = {"Response": {"CommentList": [first_comment]}}
+                response = io.BytesIO(json.dumps(body).encode())
+                response.status = 200
+                return response
+
+            connection.getresponse.side_effect = respond
+            return connection
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            env = {
+                "SA_CODEX_BIN": sys.executable, "SA_CODEX_HOME": str(root / "codex-home"),
+                "DEEPSEEK_API_KEY": "test-router", "CODING_TOKEN": "test-coding",
+                "CODING_ENDPOINT": "https://example.coding.net/open-api", "CODING_PROJECT": "novel",
+                "CODING_AUTHOR_ID": "7", "CODING_ASSIGNEE_IDS": "7,8", "CODING_CLOSED_STATUS_IDS": "3",
+            }
+            with (patch("http.client.HTTPSConnection", side_effect=https_peer),
+                  patch.object(CodexWorker, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok"]) as turns):
+                with live_workbench(root / "data", env) as server:
+                    before = await_task(server, "waiting")
+                    self.assertEqual((before["source"], before["instruction"]), ("coding", "排查读档"))
+                    self.assertEqual(before["messages"][-1]["text"], issue(21)["Description"])
+                with live_workbench(root / "data", env) as server:
+                    waiting = await_task(server, "waiting")
+                    for key in ("id", "assignmentId", "workerId", "threadId", "questionId"):
+                        self.assertTrue(before[key], key)
+                        self.assertEqual(waiting[key], before[key], key)
+                    answer = {"text": "进入第二章后重新读档", "questionId": waiting["questionId"]}
+                    self.assertEqual(request(server, f"/api/tasks/{waiting['id']}/reply", answer)[0], 200)
+                    done = await_task(server, "completed")
+                    self.assertEqual((done["id"], done["threadId"]), (before["id"], before["threadId"]))
+                    self.assertEqual([m["text"] for m in done["messages"] if m["role"] == "assistant"],
+                                     [issue(21)["Description"], answer["text"]])
+                self.assertEqual(turns.call_count, 2)
+        self.assertEqual(comment_reads, [321, 321])
+        self.assertEqual([route["instruction"] for route in route_requests], ["排查读档"])

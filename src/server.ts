@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, openSync, closeSync, unlinkSync, readFileSync } from 'node:fs';
+import { mkdirSync, openSync, closeSync, unlinkSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { Store } from './store.js';
 import { CodexEngine, DemoEngine } from './codex.js';
@@ -10,7 +10,12 @@ import { Scheduler } from './scheduler.js';
 const mode = process.env.SAC_MODE ?? 'demo';
 if (!['demo', 'codex'].includes(mode)) throw new Error('SAC_MODE 仅支持 demo 或 codex');
 const port = Number(process.env.SAC_PORT ?? 4310);
-const directory = resolve(process.env.SAC_DATA_DIR ?? `.sac/${mode}`);
+function localDirectory(name: string) {
+  const current = resolve('.sa', name);
+  const legacy = resolve('.sac', name);
+  return !existsSync(current) && existsSync(legacy) ? legacy : current;
+}
+const directory = process.env.SAC_DATA_DIR ? resolve(process.env.SAC_DATA_DIR) : localDirectory(mode);
 mkdirSync(directory, { recursive: true });
 const lockFile = join(directory, 'server.lock');
 try { closeSync(openSync(lockFile, 'wx')); }
@@ -18,7 +23,7 @@ catch { throw new Error(`任务目录已加锁。确认旧后台退出后，删�
 process.on('exit', () => { try { unlinkSync(lockFile); } catch {} });
 const store = new Store(directory);
 const engine = mode === 'demo' ? new DemoEngine() : new CodexEngine(
-  process.env.SAC_CODEX_BIN ?? 'codex', resolve('.sac/codex-home'), resolve('.sac/worker'));
+  process.env.SAC_CODEX_BIN ?? 'codex', localDirectory('codex-home'), localDirectory('worker'));
 const scheduler = new Scheduler(store, engine);
 const token = randomBytes(32).toString('hex');
 const origin = `http://127.0.0.1:${port}`;
@@ -60,7 +65,13 @@ const server = createServer(async (request, response) => {
   try {
     if (request.headers.host !== `127.0.0.1:${port}`) { response.writeHead(403).end(); return; }
     const path = new URL(request.url ?? '/', origin).pathname;
-    const assets: Record<string, [string, string]> = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+    const assets: Record<string, [string, string]> = {
+      '/': ['index.html', 'text/html; charset=utf-8'],
+      '/architecture': ['architecture.html', 'text/html; charset=utf-8'],
+      '/architecture.png': ['architecture.png', 'image/png'],
+      '/app.js': ['app.js', 'text/javascript'],
+      '/style.css': ['style.css', 'text/css'],
+    };
     if (request.method === 'GET' && assets[path]) {
       const [file, type] = assets[path];
       response.setHeader('Content-Type', type);

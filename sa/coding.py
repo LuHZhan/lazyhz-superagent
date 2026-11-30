@@ -1,0 +1,256 @@
+"""Read CODING defect comments through the project's Open API."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import threading
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .coding_token import load_coding_token
+from .inputs import SourcePipeline
+from .service import Trigger
+from .store import Store
+
+
+def command(raw: str) -> str | None:
+    parts = raw.strip().split(maxsplit=1)
+    if len(parts) == 2 and parts[0].lower() == "@sa":
+        return parts[1]
+    return None
+
+
+def _identifier(value: object, name: str) -> str:
+    if type(value) is int or (isinstance(value, str) and value.strip()):
+        return str(value).strip()
+    raise ValueError(f"CODING 缺少有效的 {name}")
+
+
+def _created_at(value: object) -> float:
+    if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
+        timestamp = int(value)
+        return timestamp / 1000 if timestamp >= 10**12 else float(timestamp)
+    if isinstance(value, str):
+        try:
+            date = datetime.fromisoformat(value)
+            if date.tzinfo is not None:
+                return date.timestamp()
+        except ValueError:
+            pass
+    raise ValueError("CODING CreatedAt 需要 Unix 时间或含时区的 ISO 时间")
+
+
+def _rows(value: object, name: str) -> list[dict]:
+    if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+        raise ValueError(f"CODING 的 {name} 不是列表，请核对 API 返回结构")
+    return value
+
+
+@dataclass(frozen=True)
+class CodingConfig:
+    endpoint: str
+    project: str
+    author: str
+    assignees: frozenset[str]
+    closed_statuses: frozenset[str]
+    token: str = field(repr=False)
+    username: str = ""
+
+    def __post_init__(self) -> None:
+        url = urlsplit(self.endpoint)
+        if (url.scheme != "https" or not (url.hostname or "").endswith(".coding.net")
+                or url.username is not None or url.password is not None or url.fragment
+                or url.query or url.port not in (None, 443)):
+            raise ValueError("CODING_ENDPOINT 需要 CODING 的 HTTPS 接口地址")
+        if not (self.project and self.author and self.token and len(self.assignees) == 2
+                and self.author in self.assignees and self.closed_statuses):
+            raise ValueError("请配置 CODING 项目、两位不同的处理人 ID（含本人）、关闭状态 ID 和令牌")
+
+    @property
+    def source_instance(self) -> str:
+        return f"coding:{urlsplit(self.endpoint).hostname}/{self.project}"
+
+
+class CodingSource:
+    PAGE_SIZE = 100
+
+    def __init__(self, config: CodingConfig, store: Store, service: SourcePipeline):
+        self.config = config
+        self.store = store
+        self.service = service
+        self._stopped = threading.Event()
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str], store: Store, service: SourcePipeline) -> CodingSource | None:
+        project = env.get("CODING_PROJECT", "").strip()
+        if not project:
+            return None
+
+        def ids(name: str) -> frozenset[str]:
+            return frozenset(s.strip() for s in env.get(name, "").split(",") if s.strip())
+
+        username = env.get("CODING_USERNAME", "").strip()
+        if username:
+            token = env.get("CODING_TOKEN", "").strip()
+            if not token:
+                raise ValueError("使用 CODING 项目令牌时，请同时设置 CODING_USERNAME 和 CODING_TOKEN。")
+        else:
+            token = load_coding_token(env, Path.cwd())
+            if not token:
+                raise ValueError("请在项目根目录的 .env.local 填写 CODING_TOKEN，或在启动环境中提供个人令牌。")
+        config = CodingConfig(
+            endpoint=env.get("CODING_ENDPOINT", "https://e.coding.net/open-api").strip(),
+            project=project, author=env.get("CODING_AUTHOR_ID", "").strip(),
+            assignees=ids("CODING_ASSIGNEE_IDS"), closed_statuses=ids("CODING_CLOSED_STATUS_IDS"),
+            token=token, username=username,
+        )
+        return cls(config, store, service)
+
+    def close(self) -> None:
+        self._stopped.set()
+
+    def _call(self, action: str, **params: object) -> dict:
+        url = urlsplit(self.config.endpoint)
+        authorization = f"token {self.config.token}"
+        if self.config.username:
+            credentials = f"{self.config.username}:{self.config.token}".encode()
+            authorization = "Basic " + base64.b64encode(credentials).decode("ascii")
+        body = json.dumps({"Action": action, "ProjectName": self.config.project, **params}).encode()
+        connection = http.client.HTTPSConnection(url.hostname, timeout=15)
+        try:
+            connection.request("POST", url.path or "/", body, {
+                "Authorization": authorization, "Content-Type": "application/json",
+            })
+            response = connection.getresponse()
+            if response.status != 200:
+                raise RuntimeError(f"CODING {action} HTTP {response.status}")
+            result = json.load(response)
+        except (http.client.HTTPException, OSError) as error:
+            raise RuntimeError(f"CODING {action} 连接中断，等待下次轮询") from error
+        finally:
+            connection.close()
+        payload = result.get("Response", result) if isinstance(result, dict) else None
+        if not isinstance(payload, dict) or payload.get("Error"):
+            raise RuntimeError(f"CODING {action} 返回错误，请核对访问权限和项目")
+        return payload
+
+    def poll(self) -> None:
+        if self._stopped.is_set():
+            return
+        instance = self.config.source_instance
+        since = self.store.listening_since(instance)
+        outstanding = self.store.tracked_issue_codes(instance)
+        first_error = None
+        for code, issue in self._list_issues():
+            outstanding.discard(code)
+            try:
+                self._scan_issue(instance, code, issue, since)
+            except (RuntimeError, ValueError) as error:
+                first_error = first_error or error
+        # Missing from a filtered page is not proof of reassignment.
+        for code in sorted(outstanding):
+            if self._stopped.is_set():
+                return
+            try:
+                self._refresh_tracked_issue(instance, code)
+            except (RuntimeError, ValueError) as error:
+                first_error = first_error or error
+        if first_error:
+            raise first_error
+
+    def _list_issues(self) -> Iterator[tuple[str, dict]]:
+        page = 1
+        seen_codes: set[str] = set()
+        conditions = [{"Key": "ASSIGNEE", "Value": ",".join(sorted(self.config.assignees))}]
+        while not self._stopped.is_set():
+            payload = self._call("DescribeIssueListWithPage", IssueType="DEFECT", PageNumber=page,
+                                 PageSize=self.PAGE_SIZE, SortKey="CODE", SortValue="ASC", Conditions=conditions)
+            data = payload.get("Data")
+            if not isinstance(data, dict):
+                raise ValueError("CODING 工单列表缺少分页对象 Data")
+            issues = _rows(data.get("List"), "Data.List")
+            total_pages = int(_identifier(data["TotalPage"], "TotalPage")) if "TotalPage" in data else None
+            if total_pages is not None and (total_pages < 0 or total_pages == 0 and issues):
+                raise ValueError("CODING TotalPage 与返回的工单列表不符")
+            if "PageNumber" in data and int(_identifier(data["PageNumber"], "PageNumber")) != page:
+                if issues or page != 1 or total_pages != 0:
+                    raise ValueError("CODING 返回的页码与请求不符")
+            previous_count = len(seen_codes)
+            for issue in issues:
+                if self._stopped.is_set():
+                    return
+                code = _identifier(issue.get("Code", issue.get("IssueCode")), "Code")
+                if code not in seen_codes:
+                    seen_codes.add(code)
+                    yield code, issue
+            if total_pages is not None:
+                last_page = page >= total_pages
+            else:
+                last_page = len(issues) < self.PAGE_SIZE
+            if (issues and len(seen_codes) == previous_count) or (not issues and not last_page):
+                raise ValueError("CODING 返回重复或缺失的分页，请核对 PageNumber 和 TotalPage")
+            if last_page:
+                return
+            page += 1
+
+    def _refresh_tracked_issue(self, instance: str, code: str) -> None:
+        detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
+        if not isinstance(detail, dict) or _identifier(detail.get("Code"), "Code") != code:
+            raise ValueError(f"CODING 工单详情与请求的 BUG {code} 不符")
+        if "Assignee" not in detail:
+            raise ValueError("CODING 工单详情缺少 Assignee")
+        assignee = detail["Assignee"]
+        if assignee is not None:
+            if not isinstance(assignee, dict):
+                raise ValueError("CODING 工单详情 Assignee 格式有误")
+            assignee = _identifier(assignee.get("Id"), "Assignee.Id")
+        self._observe_issue(instance, code, {**detail, "AssigneeId": assignee})
+
+    def _observe_issue(self, instance: str, code: str, issue: dict) -> bool:
+        if not code.isascii() or not code.isdigit():
+            raise ValueError("CODING 工单编号 Code 应为数字")
+        if "AssigneeId" not in issue:
+            raise ValueError("CODING 工单缺少 AssigneeId")
+        assignee = issue["AssigneeId"]
+        in_scope = assignee is not None and _identifier(assignee, "AssigneeId") in self.config.assignees
+        status = _identifier(issue.get("IssueStatusId", issue.get("StatusId")), "IssueStatusId")
+        self.service.observe_issue(instance, code, in_scope, status in self.config.closed_statuses)
+        return in_scope
+
+    def _scan_issue(self, instance: str, code: str, issue: dict, since: float) -> None:
+        if not self._observe_issue(instance, code, issue):
+            return
+        payload = self._call("DescribeIssueCommentList", IssueCode=int(code))
+        events = []
+        for comment in _rows(payload.get("CommentList"), "CommentList"):
+            if _identifier(comment.get("CreatorId"), "CreatorId") != self.config.author:
+                continue
+            created = _created_at(comment.get("CreatedAt"))
+            if created <= since:
+                continue
+            raw = comment.get("RawContent")
+            if not isinstance(raw, str):
+                raise ValueError("CODING 评论缺少可核对口令的 RawContent")
+            instruction = command(raw)
+            if instruction:
+                event_id = _identifier(comment.get("CommentId"), "CommentId")
+                events.append((created, event_id, instruction))
+        if not events:
+            return
+        recorded = self.store.recorded_event_ids(instance, [event_id for _, event_id, _ in events])
+        for _, event_id, instruction in sorted(events, key=lambda event: event[0]):
+            if self._stopped.is_set():
+                return
+            if event_id in recorded:
+                continue
+            self.service.accept(Trigger(
+                source="coding", source_instance=instance, event_id=event_id,
+                thread_id=f"{instance}/bugs/{code}", issue=code, title=str(issue.get("Name") or issue.get("Title") or f"BUG {code}"),
+                actor_id=self.config.author, content=instruction, description=str(issue.get("Description") or ""),
+            ))
+            recorded.add(event_id)

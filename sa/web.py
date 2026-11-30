@@ -1,0 +1,151 @@
+"""Loopback-only HTTP interface used by the existing workbench."""
+
+import hmac
+import json
+import logging
+import re
+import secrets
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .backends import BackendError
+from .service import Trigger
+
+
+ASSETS = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/architecture": ("architecture.html", "text/html; charset=utf-8"),
+    "/architecture.png": ("architecture.png", "image/png"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+
+
+def required(data: dict, field: str, limit: int = 12_000) -> str:
+    value = data.get(field)
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError(f"{field} 需要 1 至 {limit} 个字符")
+    return value.strip()
+
+
+class Workbench(ThreadingHTTPServer):
+    daemon_threads = False
+    allow_reuse_address = False
+
+    def __init__(self, app, port: int):
+        self.app = app
+        self.access_token = secrets.token_hex(32)
+        package = Path(__file__).resolve().parent
+        self.assets = package / "web_assets"
+        if not self.assets.is_dir():
+            self.assets = package.parent / "public"
+        super().__init__(("127.0.0.1", port), WorkbenchRequest)
+        self.origin = f"http://127.0.0.1:{self.server_port}"
+
+    @property
+    def access_url(self) -> str:
+        return f"{self.origin}/#{self.access_token}"
+
+
+class WorkbenchRequest(BaseHTTPRequestHandler):
+    server: Workbench
+    timeout = 10
+
+    def log_message(self, format, *args):
+        # Query strings and headers can contain private task data.
+        pass
+
+    def _response(self, status: int, data: bytes, mime: str) -> None:
+        self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, status: int, obj: dict) -> None:
+        self._response(status, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def _body(self) -> dict:
+        if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
+            raise ValueError("请提交 application/json 格式的请求")
+        size = int(self.headers.get("Content-Length") or "0")
+        if not 0 < size <= 100_000:
+            raise ValueError("请求正文大小无效")
+        data = json.loads(self.rfile.read(size).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("请求正文应为 JSON 对象")
+        return data
+
+    def _handle(self) -> None:
+        if self.headers.get("Host") != self.server.origin.removeprefix("http://"):
+            self._json(403, {"error": "需要本地访问"})
+            return
+        path = urlsplit(self.path).path
+        app = self.server.app
+        if self.command == "GET" and path in ASSETS:
+            name, mime = ASSETS[path]
+            self._response(200, (self.server.assets / name).read_bytes(), mime)
+            return
+        token = self.headers.get("Authorization", "").encode("utf-8")
+        if (self.headers.get("Origin", self.server.origin) != self.server.origin
+                or not hmac.compare_digest(token, f"Bearer {self.server.access_token}".encode())):
+            self._json(403, {"error": "请使用后台启动时的本地访问链接"})
+            return
+        if self.command == "GET" and path == "/api/state":
+            self._json(200, app.snapshot())
+            return
+        if self.command == "POST" and path == "/api/demo" and app.mode == "demo":
+            data = self._body()
+            issue = required(data, "issue", 80)
+            task_id = app.inputs.accept(Trigger(
+                source="demo", source_instance="demo", event_id=required(data, "eventId", 100),
+                thread_id=f"demo:{issue}", issue=issue, title=required(data, "title", 200),
+                actor_id="owner", content=required(data, "instruction"),
+            ))
+            app.scheduler.wake()
+            self._json(200, {"taskId": task_id})
+            return
+        match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/(reply|retry|reconcile)", path)
+        if self.command == "POST" and match:
+            task_id, action = match.groups()
+            data = self._body()
+            if action == "reconcile":
+                confirmed = app.service.reconcile(task_id)
+                app.scheduler.wake()
+                self._json(200, {"taskId": task_id, "confirmed": confirmed})
+                return
+            if action == "retry":
+                task_id = app.service.retry(task_id)
+            else:
+                question_id = required(data, "questionId", 128)
+                task_id = app.inputs.accept(Trigger(
+                    source="localhost", source_instance="localhost", event_id=question_id,
+                    thread_id=f"localhost:{task_id}", issue="", title="", actor_id="owner",
+                    content=required(data, "text"), task_id=task_id, reply_to=question_id,
+                ))
+            app.scheduler.wake()
+            self._json(200, {"taskId": task_id})
+            return
+        self._json(404, {"error": "没有这个入口"})
+
+    def _dispatch(self) -> None:
+        try:
+            self._handle()
+        except (ValueError, KeyError) as exc:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+        except BackendError as exc:
+            self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+        except Exception:
+            logging.getLogger(__name__).exception("本地工作台处理请求时发生异常")
+            self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "本地后台处理失败，请核对任务状态"})
+
+    do_GET = _dispatch
+    do_POST = _dispatch

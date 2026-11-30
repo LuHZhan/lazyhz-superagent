@@ -1,0 +1,153 @@
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from sa.backends import DemoRouter, DemoWorker
+from sa.coding import CodingConfig, CodingSource, command
+from sa.inputs import SourcePipeline
+from sa.service import TaskService
+from sa.store import Store
+
+
+def issue(code, assignee=7, status=1):
+    return {"Code": code, "IssueStatusId": status, "AssigneeId": assignee,
+            "Name": f"BUG {code}", "Description": "重新载入后退出"}
+
+
+def comment(identifier, created, text, author=7):
+    return {"CommentId": identifier, "CreatedAt": created, "RawContent": text, "CreatorId": author}
+
+
+class CodingTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.config = CodingConfig("https://example.coding.net/open-api", "novel", "7",
+                                   frozenset({"7", "8"}), frozenset({"3"}), "local-test")
+        self.open_source()
+
+    def open_source(self):
+        self.store = Store(self.directory)
+        self.addCleanup(self.store.close)
+        self.service = TaskService(self.store, DemoRouter(), DemoWorker())
+        self.source = CodingSource(self.config, self.store, SourcePipeline(self.service))
+
+    def scan(self, pages, comments, details=None):
+        def call(action, **params):
+            if action == "DescribeIssueListWithPage":
+                page = params["PageNumber"]
+                self.assertEqual(params["IssueType"], "DEFECT")
+                self.assertEqual(params["Conditions"], [{"Key": "ASSIGNEE", "Value": "7,8"}])
+                return {"Data": {"List": pages[page - 1], "TotalPage": len(pages), "PageNumber": page}}
+            if action == "DescribeIssue":
+                result = details[params["IssueCode"]]
+                if isinstance(result, Exception):
+                    raise result
+                return {"Issue": result}
+            self.assertEqual(action, "DescribeIssueCommentList")
+            self.assertEqual(type(params["IssueCode"]), int)
+            return {"CommentList": comments[params["IssueCode"]]}
+        with patch.object(self.source, "_call", side_effect=call) as request:
+            self.source.poll()
+        return request
+
+    def test_listen_boundary_identity_paging_dedup_and_offline_replay(self):
+        since = self.store.listening_since(self.config.source_instance)
+        now = int(since * 1000) + 5000
+        pages = [[issue(11)], [issue(12, 8), issue(13, 9)]]
+        comments = {
+            11: [comment(3, now, "@SA 排查新指令"), comment(2, now, "@SA 别人的要求", 8),
+                 comment(1, now-6000, "@SA 历史指令")],
+            12: [comment(4, now, "普通文字提及 @SA"), comment(5, now, "@SAC 旧口令")],
+        }
+        self.scan(pages, comments)
+        first, = self.service.tasks()
+        self.assertEqual((first["issue"], first["instruction"]), ("11", "排查新指令"))
+        self.store.close()
+        self.open_source()
+        self.assertEqual(since, self.store.listening_since(self.config.source_instance))
+        comments[11][0]["RawContent"] = "@SA 编辑旧指令"
+        comments[12].append(comment(6, now, "@SA 离线时的新指令"))
+        with patch.object(self.source.service, "accept", wraps=self.source.service.accept) as accept:
+            self.scan(pages, comments)
+            self.scan(pages, comments)
+            accept.assert_called_once()
+        tasks = {t["issue"]: t for t in self.service.tasks()}
+        self.assertEqual(set(tasks), {"11", "12"})
+        self.assertEqual(tasks["11"]["id"], first["id"])
+        self.assertEqual(tasks["11"]["instruction"], "排查新指令")
+        self.assertEqual(tasks["12"]["instruction"], "离线时的新指令")
+
+    def test_closed_and_reassigned_issue(self):
+        since = self.store.listening_since(self.config.source_instance)
+        comments = {11: [comment(1, int(since * 1000) + 3000, "@SA 排查关闭的单")],
+                    12: [comment(2, int(since * 1000) + 3000, "@SA 排查开放的单")]}
+        self.scan([[issue(11, status=3), issue(12)]], comments)
+        changed = {"Code": 12, "Assignee": {"Id": 9}, "IssueStatusId": 1}
+        self.scan([[issue(11, status=3)]], comments, details={12: changed})
+        tasks = {t["issue"]: t for t in self.service.tasks()}
+        self.assertEqual(tasks["11"]["error"], "受理前 BUG 已关闭")
+        self.assertEqual(tasks["12"]["status"], "paused")
+        requests = self.scan([[issue(11, status=3)]], comments)
+        self.assertNotIn("DescribeIssue", [call.args[0] for call in requests.call_args_list])
+
+    def test_missing_or_unreadable_details_leave_task_intact_and_can_be_retried(self):
+        now = int(self.store.listening_since(self.config.source_instance) * 1000) + 5000
+        self.scan([[issue(12)]], {12: [comment(1, now, "@SA 排查")]})
+        status = self.service.tasks()[0]["status"]
+        for invalid in (RuntimeError("CODING DescribeIssue HTTP 404"),
+                        RuntimeError("CODING DescribeIssue HTTP 403"),
+                        {"Code": 13, "IssueStatusId": 1, "Assignee": None},
+                        {"Code": 12, "IssueStatusId": 1}, {"Code": 12, "IssueStatusId": 1, "Assignee": {}}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises((RuntimeError, ValueError)):
+                    self.scan([[]], {}, details={12: invalid})
+                self.assertEqual(self.service.tasks()[0]["status"], status)
+        with self.assertRaisesRegex(ValueError, "缺失"):
+            self.scan([[], [issue(12)]], {})
+        self.assertEqual(self.service.tasks()[0]["status"], status)
+        still_eligible = {"Code": 12, "Assignee": {"Id": 7}, "IssueStatusId": 1}
+        request = self.scan([[]], {}, details={12: still_eligible})
+        self.assertEqual([call.args[0] for call in request.call_args_list],
+                         ["DescribeIssueListWithPage", "DescribeIssue"])
+        self.assertEqual(self.service.tasks()[0]["status"], status)
+        self.scan([[]], {}, details={12: {"Code": 12, "Assignee": None, "IssueStatusId": 1}})
+        self.assertTrue(all(task["status"] == "paused" for task in self.service.tasks()))
+
+    def test_documented_raw_content_and_failed_pages(self):
+        self.assertEqual(command(" \n@SA\t排查\n复现步骤"), "排查\n复现步骤")
+        for raw in ("@SA", "@SA  ", "@SAC 排查", "@SAagent 排查", "> @SA 排查", "<p>@SA 排查</p>"):
+            self.assertIsNone(command(raw), raw)
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.scan([[issue(11)], [issue(11)]], {11: []})
+        with self.assertRaisesRegex(ValueError, "缺失"):
+            self.scan([[], [issue(11)]], {11: []})
+
+    def test_open_api_request_and_error_response(self):
+        connection = Mock()
+        response = io.BytesIO(b'{"Response":{"CommentList":[],"RequestId":"sample"}}')
+        response.status = 200
+        connection.getresponse.return_value = response
+        with patch("sa.coding.http.client.HTTPSConnection", return_value=connection) as connect:
+            payload = self.source._call("DescribeIssueCommentList", IssueCode=123)
+        connect.assert_called_once_with("example.coding.net", timeout=15)
+        method, path, body, headers = connection.request.call_args.args
+        self.assertEqual((method, path), ("POST", "/open-api"))
+        self.assertEqual(json.loads(body), {"Action": "DescribeIssueCommentList", "ProjectName": "novel", "IssueCode": 123})
+        self.assertEqual(headers["Authorization"], "token local-test")
+        self.assertEqual(payload["CommentList"], [])
+        connection.close.assert_called_once()
+        denied = io.BytesIO(b'{"Response":{"Error":{"Code":"UnauthorizedOperation"}}}')
+        denied.status = 200
+        connection.getresponse.return_value = denied
+        with patch("sa.coding.http.client.HTTPSConnection", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "DescribeIssueCommentList"):
+                self.source._call("DescribeIssueCommentList", IssueCode=123)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -20,7 +20,18 @@ export function rows(value: unknown, field: string): Row[] {
   return candidates[0];
 }
 export function command(content: string): string | undefined {
-  return /^@SAC\s+([\s\S]*\S)\s*$/i.exec(content.trim())?.[1];
+  return /^@SA\s+([\s\S]*\S)\s*$/i.exec(content.trim())?.[1];
+}
+export function issueRows(payload: Row): Row[] {
+  const data = payload.Data;
+  if (data && typeof data === 'object' && 'List' in data) {
+    if (!Array.isArray(data.List) || !data.List.every(row =>
+      row && typeof row === 'object' && (row.Code !== undefined || row.IssueCode !== undefined))) {
+      throw new Error('CODING Data.List 缺少工单编号 Code');
+    }
+    return data.List as Row[];
+  }
+  return rows(payload, 'IssueCode');
 }
 export class CodingSource {
   constructor(private config: CodingConfig, private store: Store) {
@@ -50,23 +61,26 @@ export class CodingSource {
     }
     const seenPages = new Set<string>();
     for (let page = 1; page <= 100; page++) {
-      const issues = rows(await this.call('DescribeIssueListWithPage', { IssueType: 'DEFECT', PageNumber: page, PageSize: 100 }), 'IssueCode');
-      const signature = issues.map(i => i.IssueCode).join(',');
+      const list = await this.call('DescribeIssueListWithPage', { IssueType: 'DEFECT', PageNumber: page, PageSize: 100 });
+      const issues = issueRows(list);
+      const signature = issues.map(i => i.Code ?? i.IssueCode).join(',');
       if (seenPages.has(signature)) throw new Error('CODING 返回重复分页，请核对分页参数');
       seenPages.add(signature);
       for (const issue of issues) {
-        if (issue.AssigneeId === undefined || issue.StatusId === undefined) throw new Error('BUG 缺少 AssigneeId/StatusId，需核对接口字段');
-        const code = String(issue.IssueCode);
+        const status = issue.IssueStatusId ?? issue.StatusId;
+        if (issue.AssigneeId === undefined || status === undefined) throw new Error('BUG 缺少 AssigneeId/IssueStatusId，需核对接口字段');
+        const issueCode = issue.Code ?? issue.IssueCode;
+        const code = String(issueCode);
         const existing = this.store.state.tasks.find(t => t.source === 'coding' && t.issue === code);
         const inScope = this.config.assignees.includes(String(issue.AssigneeId));
-        const closed = this.config.closedStatuses.includes(String(issue.StatusId));
+        const closed = this.config.closedStatuses.includes(String(status));
         if (existing && (!inScope || closed) && existing.status !== 'running') {
           existing.status = 'paused';
           existing.error = closed ? 'BUG 已关闭，任务已保留' : '处理人已转出范围，等待本人决定';
           this.store.save();
         }
         if (!inScope) continue;
-        const comments = rows(await this.call('DescribeIssueCommentList', { IssueCode: issue.IssueCode }), 'CommentId');
+        const comments = rows(await this.call('DescribeIssueCommentList', { IssueCode: issueCode }), 'CommentId');
         comments.sort((a, b) => this.timestamp(a.CreatedAt) - this.timestamp(b.CreatedAt));
         for (const comment of comments) {
           if (String(comment.CreatorId) !== this.config.author) continue;
