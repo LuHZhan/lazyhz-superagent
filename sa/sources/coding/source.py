@@ -12,10 +12,11 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .coding_token import load_coding_token
-from .inputs import SourcePipeline
-from .service import Trigger
-from .store import Store
+from sa.sources.pipeline import SourcePipeline
+from sa.sources.trigger import Trigger
+from sa.tasks.store import Store
+
+from .token import load_coding_token
 
 
 def command(raw: str) -> str | None:

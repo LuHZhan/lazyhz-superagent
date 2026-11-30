@@ -5,9 +5,13 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
-from sa.backends import BackendError, DeliveryUncertain, RoutingDecision, WorkerOutput
-from sa.service import Scheduler, TaskService, Trigger
-from sa.store import Store
+from sa.errors import BackendError
+from sa.routing.router import RoutingDecision
+from sa.sources.trigger import Trigger
+from sa.tasks.scheduler import Scheduler
+from sa.tasks.service import TaskService
+from sa.tasks.store import Store
+from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 
 
 def command(event="1", issue="123", text="排查读档崩溃"):
@@ -196,7 +200,7 @@ class ServiceTest(unittest.TestCase):
         self.run_turn("question", "哪个平台？")
         self.service.accept(reply(self.store.tasks()[0], "Windows"))
         self.worker.run_turn.side_effect = TypeError("private test message")
-        with self.assertLogs("sa.service", level="ERROR") as logs:
+        with self.assertLogs("sa.tasks.service", level="ERROR") as logs:
             self.service.execute(self.service.claim(True))
         task = self.store.tasks()[0]
         self.assertTrue(task["retryable"])
@@ -209,7 +213,7 @@ class ServiceTest(unittest.TestCase):
             raise TypeError("private test message")
 
         self.worker.run_turn.side_effect = interrupted
-        with self.assertLogs("sa.service", level="ERROR"):
+        with self.assertLogs("sa.tasks.service", level="ERROR"):
             self.service.execute(self.service.claim(True))
         self.router.route.return_value = RoutingDecision("existing", tid, "新补充")
         self.route(command("new", text="补充版本号 2.0"))

@@ -5,11 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from sa.backends import DemoRouter, DemoWorker
-from sa.coding import CodingConfig, CodingSource, command
-from sa.inputs import SourcePipeline
-from sa.service import TaskService
-from sa.store import Store
+from sa.routing.demo import DemoRouter
+from sa.sources.coding.source import CodingConfig, CodingSource, command
+from sa.sources.pipeline import SourcePipeline
+from sa.tasks.service import TaskService
+from sa.tasks.store import Store
+from sa.workers.demo import DemoWorker
 
 
 def issue(code, assignee=7, status=1):
@@ -132,7 +133,7 @@ class CodingTests(unittest.TestCase):
         response = io.BytesIO(b'{"Response":{"CommentList":[],"RequestId":"sample"}}')
         response.status = 200
         connection.getresponse.return_value = response
-        with patch("sa.coding.http.client.HTTPSConnection", return_value=connection) as connect:
+        with patch("sa.sources.coding.source.http.client.HTTPSConnection", return_value=connection) as connect:
             payload = self.source._call("DescribeIssueCommentList", IssueCode=123)
         connect.assert_called_once_with("example.coding.net", timeout=15)
         method, path, body, headers = connection.request.call_args.args
@@ -144,7 +145,7 @@ class CodingTests(unittest.TestCase):
         denied = io.BytesIO(b'{"Response":{"Error":{"Code":"UnauthorizedOperation"}}}')
         denied.status = 200
         connection.getresponse.return_value = denied
-        with patch("sa.coding.http.client.HTTPSConnection", return_value=connection):
+        with patch("sa.sources.coding.source.http.client.HTTPSConnection", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "DescribeIssueCommentList"):
                 self.source._call("DescribeIssueCommentList", IssueCode=123)
 

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sa.coding_token import load_coding_token, project_token_path, prompt_project_token, save_project_token
+from sa.sources.coding.token import load_coding_token, project_token_path, prompt_project_token, save_project_token
 
 
 class ProjectTokenTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class ProjectTokenTests(unittest.TestCase):
         self.assertEqual(path, self.root / ".sa" / "coding-token.dpapi")
         self.assertNotIn(first.encode(), path.read_bytes())
         # Independent interpreter; the result is a boolean, not the decrypted token.
-        script = ("from sa.coding_token import load_coding_token; from pathlib import Path; "
+        script = ("from sa.sources.coding.token import load_coding_token; from pathlib import Path; "
                   "import sys; sys.exit(load_coding_token({}, Path(sys.argv[1])) != 'synthetic-test-token-one')")
         subprocess.run([sys.executable, "-c", script, str(self.root)], check=True)
         save_project_token(self.root, "replacement-test-token")
@@ -63,7 +63,7 @@ class ProjectTokenTests(unittest.TestCase):
         path = save_project_token(self.root, original)
         with self.assertRaises(ValueError):
             save_project_token(self.root, bad_input)
-        with patch("sa.coding_token.os.replace", side_effect=PermissionError("busy")):
+        with patch("sa.sources.coding.token.os.replace", side_effect=PermissionError("busy")):
             with self.assertRaises(PermissionError):
                 save_project_token(self.root, "new-test-token")
         self.assertEqual(list(path.parent.iterdir()), [path])
@@ -74,21 +74,21 @@ class ProjectTokenTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "needs Windows DPAPI")
     def test_interactive_prompt_masks_input_and_preserves_previous_on_cancel(self):
-        with patch("sa.coding_token.sys.stdin.isatty", return_value=True), \
-             patch("sa.coding_token.getpass.getpass", return_value="synthetic-input"), \
+        with patch("sa.sources.coding.token.sys.stdin.isatty", return_value=True), \
+             patch("sa.sources.coding.token.getpass.getpass", return_value="synthetic-input"), \
              contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(prompt_project_token(self.root), "synthetic-input")
         self.assertIn(str(project_token_path(self.root)), out.getvalue())
         self.assertNotIn("synthetic-input", out.getvalue())
-        with patch("sa.coding_token.sys.stdin.isatty", return_value=True), \
-             patch("sa.coding_token.getpass.getpass", side_effect=EOFError):
+        with patch("sa.sources.coding.token.sys.stdin.isatty", return_value=True), \
+             patch("sa.sources.coding.token.getpass.getpass", side_effect=EOFError):
             with self.assertRaisesRegex(ValueError, "取消"):
                 prompt_project_token(self.root)
         self.assertEqual(load_coding_token({}, self.root), "synthetic-input")
 
     def test_noninteractive_input_preserves_files(self):
-        with patch("sa.coding_token.sys.stdin.isatty", return_value=False), \
-             patch("sa.coding_token.getpass.getpass") as read:
+        with patch("sa.sources.coding.token.sys.stdin.isatty", return_value=False), \
+             patch("sa.sources.coding.token.getpass.getpass") as read:
             with self.assertRaises(ValueError):
                 prompt_project_token(self.root)
         read.assert_not_called()

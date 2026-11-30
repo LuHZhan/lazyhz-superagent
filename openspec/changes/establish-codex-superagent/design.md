@@ -4,11 +4,13 @@ LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 Type
 
 ### 首轮实现入口
 
-Python 入口 [sa/__main__.py](../../../sa/__main__.py) 装配两个可独立替换的后端。CODING 轮询和 localhost 写入经 SourcePipeline 进入 [TaskService](../../../sa/service.py)。SQLite 记录事件、Task、Thread 关联、Assignment、问题、答复和运行引用。事件重读按来源实例和事件 ID 去重，答复须匹配原任务和问题。重启时，等待中的任务保留问题，可继续原 Worker 会话。投递结果不明时，仅凭已保存的原生会话及回合 ID 向 App Server 只读核对；缺少证据时保留待核对状态。
+`python -m sa` 进入命令行入口，由 Application 组装信源、任务服务、Router 和 Worker。接口分别定义在 `sa/routing/router.py` 和 `sa/workers/runtime.py`。真实模式选用 DeepSeek Router 与 Codex Worker，演示模式选用对应的本地模拟实现。[命令行入口](../../../sa/__main__.py) · [Application](../../../sa/app.py)
+
+CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/tasks/store.py)
 
 真实模式使用 DeepSeek HTTPS 和独立 Codex CLI 的托管登录。无账号即可运行本地演示和模拟平台协议的回归测试。真实 CODING 评论、DeepSeek 推理、个人订阅和授权续期待真实环境验收。完整的外部交付、自有 OAuth 和可选 Trace 仍在后续范围。
 
-**App Server 的生命周期。** Python 后台长驻。Worker 每执行一个 Turn 就启动一个 `codex app-server` 子进程，通过 stdio 初始化、核对账号、启动或恢复原生线程，再提交本轮输入。收到结果或发生异常时，适配器结束并回收该子进程。SA 保存 `threadId` 和已确认的 `turnId`，同一任务的下一轮通过 `thread/resume` 延续会话。只读核对另开短时进程，使用 `thread/read` 查询原回合。[适配器实现](../../../sa/codex_runtime.py)
+**App Server 的生命周期。** Python 后台长驻。Worker 每执行一个 Turn 就启动一个 `codex app-server` 子进程，通过 stdio 初始化、核对账号、启动或恢复原生线程，再提交本轮输入。收到结果或发生异常时，适配器结束并回收该子进程。SA 保存 `threadId` 和已确认的 `turnId`，同一任务的下一轮通过 `thread/resume` 延续会话。只读核对另开短时进程，使用 `thread/read` 查询原回合。[适配器实现](../../../sa/workers/codex.py)
 
 按回合隔离让并发 Worker 分别拥有自己的 stdio 连接，便于关闭单个子进程和定位故障。代价是每轮都要启动 CLI、初始化和核对账号。未来若真实负载显示启动成本显著，可评估长驻进程复用，并验证跨任务事件归属、断线恢复和认证续期。已有测试覆盖模拟协议通信与同会话续办，真实项目的吞吐和启动开销仍待测量。
 

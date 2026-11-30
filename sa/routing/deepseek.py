@@ -1,39 +1,12 @@
-"""Routing decisions and per-task Worker backends for the first channel milestone."""
+"""DeepSeek API implementation of the Router."""
 
 import http.client
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
-from uuid import uuid4
 
-if TYPE_CHECKING:
-    from .service import Trigger
-
-
-class BackendError(RuntimeError):
-    """A request was not delivered, or the backend returned a definite failure."""
-
-
-class DeliveryUncertain(BackendError):
-    """A Worker turn may already have run. Do not retry the input automatically."""
-
-
-@dataclass(frozen=True)
-class RoutingDecision:
-    action: Literal["new", "existing", "clarify"]
-    task_id: str | None
-    summary: str
-
-
-@dataclass(frozen=True)
-class WorkerOutput:
-    kind: Literal["question", "result"]
-    text: str
-
-
-class SessionRecorder(Protocol):
-    def __call__(self, session_id: str, turn_id: str | None = None, /) -> None: ...
+from ..errors import BackendError
+from ..sources.trigger import Trigger
+from .router import RoutingDecision
 
 
 ROUTER_INSTRUCTIONS = """你是 LazyHz SuperAgent 的 Router，只判断输入属于哪项任务。
@@ -51,7 +24,7 @@ class DeepSeekRouter:
         self.api_key = api_key
         self.model = model
 
-    def route(self, trigger: "Trigger", candidates: Sequence[dict]) -> RoutingDecision:
+    def route(self, trigger: Trigger, candidates: Sequence[dict]) -> RoutingDecision:
         context = {
             "title": trigger.title,
             "instruction": trigger.content,
@@ -101,37 +74,3 @@ class DeepSeekRouter:
             raise BackendError("DeepSeek 返回的分派决定无效，请核对模型或输入范围") from error
         finally:
             connection.close()
-
-
-class DemoRouter:
-    def route(self, trigger: "Trigger", candidates: Sequence[dict]) -> RoutingDecision:
-        instruction = trigger.content.rsplit("\nuser：", 1)[-1].strip()
-        for prefix in ("另建任务：", "另建任务:"):
-            if instruction.startswith(prefix) and instruction[len(prefix):].strip():
-                return RoutingDecision("new", None, "为独立目标建立演示任务")
-        if len(candidates) == 1:
-            return RoutingDecision("existing", candidates[0]["id"], "演示模式沿用当前任务")
-        if candidates:
-            for task in candidates:
-                if instruction == task["id"]:
-                    return RoutingDecision("existing", task["id"], "按所选 Task ID 归入原任务")
-            options = [f"{task['id']} · {task['instruction'][:40]}" for task in candidates]
-            return RoutingDecision("clarify", None, "请回复本次要补充的 Task ID。\n" + "\n".join(options))
-        return RoutingDecision("new", None, "为演示指令建立任务")
-
-
-class DemoWorker:
-    def run_turn(self, task: dict, text: str, session_id: str | None,
-                 save_session: SessionRecorder) -> WorkerOutput:
-        native_id = session_id or f"demo-{task['id']}"
-        save_session(native_id)
-        save_session(native_id, f"demo-{uuid4().hex}")
-        if session_id:
-            return WorkerOutput("result", f"已在原任务中收到你的答复「{text}」。（演示结果）")
-        return WorkerOutput("question", "请补充这张 BUG 的复现步骤。（演示问题）")
-
-    def close(self) -> None:
-        pass
-
-    def read_turn(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None:
-        return None

@@ -11,9 +11,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from sa.__main__ import Application
-from sa.codex_runtime import CodexWorker
+from sa.app import Application
 from sa.web import Workbench
+from sa.workers.codex import CodexWorker
 from tests.test_backends import PEER
 from tests.test_coding import comment, issue
 from tests.test_workbench import await_task, request

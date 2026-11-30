@@ -1,4 +1,4 @@
-"""Task ownership, durable input delivery and the local Worker scheduler."""
+"""Task ownership and durable input delivery."""
 
 from __future__ import annotations
 
@@ -7,40 +7,13 @@ import logging
 import sqlite3
 import threading
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
-from typing import Protocol
 
-from .backends import BackendError, DeliveryUncertain, RoutingDecision, SessionRecorder, WorkerOutput
+from ..errors import BackendError
+from ..routing.router import Router
+from ..sources.trigger import Trigger
+from ..workers.runtime import DeliveryUncertain, WorkerOutput, WorkerRuntime
 from .store import Store, identifier
-
-
-@dataclass(frozen=True)
-class Trigger:
-    source: str
-    source_instance: str
-    event_id: str
-    thread_id: str
-    issue: str
-    title: str
-    actor_id: str
-    content: str
-    task_id: str | None = None
-    reply_to: str | None = None
-    description: str = ""
-
-
-class Router(Protocol):
-    def route(self, trigger: Trigger, candidates: list[dict]) -> RoutingDecision: ...
-
-
-class WorkerRuntime(Protocol):
-    """Persist each attempt's session before sending; record the native turn ID on acknowledgement."""
-
-    def run_turn(self, task: dict, text: str, session_id: str | None,
-                 save_session: SessionRecorder) -> WorkerOutput: ...
-
-    def read_turn(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None: ...
 
 
 @dataclass(frozen=True)
@@ -365,59 +338,3 @@ class TaskService:
         status = "waiting" if waiting else ("queued" if more else "completed")
         db.execute("UPDATE tasks SET status=?,question_id=?,run_id=NULL,error=NULL WHERE id=?",
                    (status, message_id if waiting else None, task_id))
-
-
-class Scheduler:
-    def __init__(self, service: TaskService, slots: int = 3):
-        if slots < 1:
-            raise ValueError("普通执行名额至少为 1")
-        self.service = service
-        self.slots = slots
-        self._wake = threading.Event()
-        self._stopping = threading.Event()
-        self._pool = ThreadPoolExecutor(max_workers=slots + 1, thread_name_prefix="sa-worker")
-        self._thread = threading.Thread(target=self._run, name="sa-scheduler", daemon=True)
-        self._router = threading.Thread(target=self._run_router, name="sa-router", daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-        self._router.start()
-        self.service.route_ready.set()
-        self.wake()
-
-    def wake(self) -> None:
-        self._wake.set()
-
-    def _run_router(self) -> None:
-        while not self._stopping.is_set():
-            self.service.route_ready.wait()
-            self.service.route_ready.clear()
-            while not self._stopping.is_set() and self.service.route_next():
-                self.wake()
-
-    def _run(self) -> None:
-        running = set()
-        while not self._stopping.is_set():
-            self._wake.wait()
-            self._wake.clear()
-            running = {future for future in running if not future.done()}
-            while len(running) <= self.slots and not self._stopping.is_set():
-                work = self.service.claim(allow_new=len(running) < self.slots)
-                if work is None:
-                    break
-                future = self._pool.submit(self.service.execute, work)
-                running.add(future)
-                future.add_done_callback(lambda _: self.wake())
-
-    def stop(self) -> None:
-        self._stopping.set()
-        self.service.route_ready.set()
-        self.wake()
-
-    def close(self) -> None:
-        self.stop()
-        if self._thread.ident is not None:
-            self._thread.join()
-        if self._router.ident is not None:
-            self._router.join()
-        self._pool.shutdown(wait=True)

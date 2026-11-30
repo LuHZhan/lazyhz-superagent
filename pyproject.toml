@@ -13,7 +13,15 @@ dependencies = []
 lazyhz-superagent = "sa.__main__:main"
 
 [tool.setuptools]
-packages = ["sa", "sa.web_assets"]
+packages = [
+    "sa",
+    "sa.routing",
+    "sa.sources",
+    "sa.sources.coding",
+    "sa.tasks",
+    "sa.workers",
+    "sa.web_assets",
+]
 package-dir = {"sa.web_assets" = "public"}
 
 [tool.setuptools.package-data]

@@ -7,12 +7,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sa.backends import BackendError, DeepSeekRouter, DeliveryUncertain, RoutingDecision
-from sa.codex_runtime import CodexWorker
+from sa.errors import BackendError
+from sa.routing.deepseek import DeepSeekRouter
+from sa.routing.router import RoutingDecision
+from sa.workers.codex import CodexWorker
+from sa.workers.runtime import DeliveryUncertain
 
 
 class RouterTests(unittest.TestCase):
-    @patch("sa.backends.http.client.HTTPSConnection")
+    @patch("sa.routing.deepseek.http.client.HTTPSConnection")
     def test_validates_target_and_sends_only_routing_fields(self, connect):
         response = connect.return_value.getresponse.return_value
         response.status = 200

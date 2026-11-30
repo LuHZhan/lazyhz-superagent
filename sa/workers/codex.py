@@ -10,7 +10,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from .backends import BackendError, DeliveryUncertain, SessionRecorder, WorkerOutput
+from ..errors import BackendError
+from .runtime import DeliveryUncertain, SessionRecorder, WorkerOutput
 
 
 WORKER_INSTRUCTIONS = """你是 LazyHz SuperAgent 的 Worker，负责当前 Task 的只读 BUG 排查。

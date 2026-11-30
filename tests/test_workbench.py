@@ -8,8 +8,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from sa.__main__ import Application
-from sa.backends import BackendError, RoutingDecision
+from sa.app import Application
+from sa.errors import BackendError
+from sa.routing.router import RoutingDecision
 from sa.web import Workbench
 
 

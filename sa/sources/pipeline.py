@@ -1,6 +1,7 @@
 """Shared ingress for normalized source events."""
 
-from .service import TaskService, Trigger
+from ..tasks.service import TaskService
+from .trigger import Trigger
 
 
 class SourcePipeline:

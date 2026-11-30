@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .backends import BackendError
-from .service import Trigger
+from .errors import BackendError
+from .sources.trigger import Trigger
 
 
 ASSETS = {

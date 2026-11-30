@@ -20,7 +20,7 @@ SourceAdapter（信源适配器）把 CODING、其他平台或 localhost 的消�
 
 Assignment 记录任务由谁执行。Router 判断分发目标和必要的重新分派，Worker 处理任务、准备提问与结果、提出交付请求。SA 校验身份、目标、授权、状态和交付条件后，经适配器执行并保存回执。业务状态归 SA，Codex 保存原生会话，代码托管和消息来源独立配置。
 
-图中 Router → Worker 表示分派职责。实现上建议由同一个任务服务分别调用 Router 和 Worker 执行接口，校验分派决定后保存委派。新指令和 localhost 答复都进入受理流程，Scheduler 负责执行时机。具体对象依赖和两条调用链见[工程设计中的对象组合与调用](design.md#object-composition)。
+图中 Router → Worker 表示分派职责。Python 代码按这条任务流组织。信源包 `sa/sources/` 把输入交给 `sa/tasks/`。任务服务调用 `sa/routing/` 判断归属，校验决定并保存委派。Scheduler 安排执行时机，任务服务通过 `sa/workers/` 的执行接口启动或恢复 Worker。你在 localhost 回答原问题时，任务服务按原委派续办。具体对象依赖和两条调用链见[工程设计中的对象组合与调用](design.md#object-composition)。
 
 **语言与通信（2026-11-30 已选定）。** SA 目标后台采用 Python，后续自研 Worker Harness 也采用 Python，方便用同一套工具反复调整和验证 Agent 循环。工作台使用 HTML、CSS 和 JavaScript。任务管理调用 `Router` 和 `WorkerRuntime`，需要等待或跨重启的工作先保存，再由 Scheduler 领取。工作台走本地 HTTP，CODING 和 DeepSeek 走 HTTPS，执行适配器通过本地 stdio 驱动 Codex App Server。现有 Python 工作台复用原型页面，TypeScript / Node.js 版本保留供对照。
 

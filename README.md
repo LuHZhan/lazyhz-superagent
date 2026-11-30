@@ -71,6 +71,17 @@ $env:CODING_CLOSED_STATUS_IDS = 'closed-status-id'
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+### Python 源码导航
+
+`python -m sa` 从 [命令行入口](sa/__main__.py) 启动，[Application](sa/app.py) 根据 `demo` 或 `live` 模式组装后台。浏览器通过 [本地 HTTP 接口](sa/web.py) 读取任务并提交答复。
+
+| 想改的行为 | 代码位置 |
+| --- | --- |
+| 从 CODING 读取评论、把外部输入转成 Trigger | [信源与接入管线](sa/sources/) |
+| 保存任务、安排执行名额、重启后续办 | [任务服务、调度与存储](sa/tasks/) |
+| 判断新指令归入哪项 Task | [Router 接口与 DeepSeek 实现](sa/routing/) |
+| 启动或恢复 Codex 会话，接入另一种 Worker 实现 | [WorkerRuntime 接口与执行适配器](sa/workers/) |
+
 ## TypeScript 原型
 
 旧原型沿用 `SAC_*` 环境变量，JSON 状态保存在项目的 `.sa/` 目录。Python 工作台单独使用 SQLite。以下 Node.js 命令用于旧原型。
