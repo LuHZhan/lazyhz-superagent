@@ -3,13 +3,14 @@
 import ctypes
 import getpass
 import os
-import re
 import sys
 import tempfile
 import warnings
 from collections.abc import Mapping
 from ctypes import wintypes
 from pathlib import Path
+
+from .env import project_values
 
 
 def project_token_path(project_root: Path) -> Path:
@@ -74,32 +75,8 @@ def save_project_token(project_root: Path, token: str) -> Path:
     return path
 
 
-def _token_from_env_file(path: Path) -> str:
-    try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-    except FileNotFoundError:
-        return ""
-    except UnicodeDecodeError:
-        raise ValueError(".env.local 需要使用 UTF-8 编码。") from None
-
-    token = ""
-    for number, line in enumerate(lines, start=1):
-        key, separator, value = line.partition("=")
-        if not separator or key.split() not in (["CODING_TOKEN"], ["export", "CODING_TOKEN"]):
-            continue
-        # dotenv permits quoted values and a trailing comment outside quotes.
-        match = re.fullmatch(r"""[ \t]*(?:"([^"]*)"|'([^']*)'|([^#\s'"]*))[ \t]*(?:#.*)?""", value)
-        if not match or "\x00" in value:
-            raise ValueError(f".env.local 第 {number} 行需要使用 CODING_TOKEN=令牌 的格式。")
-        token = next(part.strip() for part in match.groups() if part is not None)
-    return token
-
-
 def load_coding_token(env: Mapping[str, str], project_root: Path) -> str:
-    token = env.get("CODING_TOKEN", "").strip()
-    if token:
-        return token
-    token = _token_from_env_file(project_root / ".env.local")
+    token = project_values(env, project_root, "CODING_TOKEN")["CODING_TOKEN"]
     if token:
         return token
     try:

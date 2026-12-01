@@ -6,7 +6,7 @@ import base64
 import http.client
 import json
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +16,12 @@ from sa.sources.pipeline import SourcePipeline
 from sa.sources.trigger import Trigger
 from sa.tasks.store import Store
 
+from .env import project_values
 from .token import load_coding_token
+
+
+def _ids(value: str) -> frozenset[str]:
+    return frozenset(part.strip() for part in value.split(",") if part.strip())
 
 
 def command(raw: str) -> str | None:
@@ -68,9 +73,12 @@ class CodingConfig:
                 or url.username is not None or url.password is not None or url.fragment
                 or url.query or url.port not in (None, 443)):
             raise ValueError("CODING_ENDPOINT 需要 CODING 的 HTTPS 接口地址")
-        if not (self.project and self.author and self.token and len(self.assignees) == 2
-                and self.author in self.assignees and self.closed_statuses):
-            raise ValueError("请配置 CODING 项目、两位不同的处理人 ID（含本人）、关闭状态 ID 和令牌")
+        if not (1 <= len(self.assignees) <= 2 and self.author and self.author in self.assignees):
+            raise ValueError("CODING_ASSIGNEE_IDS 需要 1～2 个不同的处理人 ID，且包含 CODING_AUTHOR_ID 指定的本人")
+        if any(not user_id.isascii() or not user_id.isdecimal() for user_id in self.assignees):
+            raise ValueError("CODING_AUTHOR_ID 和 CODING_ASSIGNEE_IDS 需要填写 CODING 的数字用户 ID")
+        if not (self.project and self.token and self.closed_statuses):
+            raise ValueError("请配置 CODING 项目、关闭状态 ID 和令牌")
 
     @property
     def source_instance(self) -> str:
@@ -80,20 +88,22 @@ class CodingConfig:
 class CodingSource:
     PAGE_SIZE = 100
 
-    def __init__(self, config: CodingConfig, store: Store, service: SourcePipeline):
+    def __init__(self, config: CodingConfig, store: Store, service: SourcePipeline,
+                 *, reload_accounts: Callable[[], CodingConfig] | None = None):
         self.config = config
         self.store = store
         self.service = service
+        self._reload_accounts = reload_accounts
         self._stopped = threading.Event()
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str], store: Store, service: SourcePipeline) -> CodingSource | None:
-        project = env.get("CODING_PROJECT", "").strip()
+    def from_env(cls, env: Mapping[str, str], store: Store, service: SourcePipeline,
+                 *, project_root: Path | None = None) -> CodingSource | None:
+        root = (project_root or Path.cwd()).resolve()
+        settings = project_values(env, root, "CODING_PROJECT", "CODING_ENDPOINT", "CODING_CLOSED_STATUS_IDS")
+        project = settings["CODING_PROJECT"]
         if not project:
             return None
-
-        def ids(name: str) -> frozenset[str]:
-            return frozenset(s.strip() for s in env.get(name, "").split(",") if s.strip())
 
         username = env.get("CODING_USERNAME", "").strip()
         if username:
@@ -101,16 +111,22 @@ class CodingSource:
             if not token:
                 raise ValueError("使用 CODING 项目令牌时，请同时设置 CODING_USERNAME 和 CODING_TOKEN。")
         else:
-            token = load_coding_token(env, Path.cwd())
+            token = load_coding_token(env, root)
             if not token:
                 raise ValueError("请在项目根目录的 .env.local 填写 CODING_TOKEN，或在启动环境中提供个人令牌。")
-        config = CodingConfig(
-            endpoint=env.get("CODING_ENDPOINT", "https://e.coding.net/open-api").strip(),
-            project=project, author=env.get("CODING_AUTHOR_ID", "").strip(),
-            assignees=ids("CODING_ASSIGNEE_IDS"), closed_statuses=ids("CODING_CLOSED_STATUS_IDS"),
-            token=token, username=username,
-        )
-        return cls(config, store, service)
+
+        closed_statuses = _ids(settings["CODING_CLOSED_STATUS_IDS"])
+
+        def load_accounts() -> CodingConfig:
+            accounts = project_values(env, root, "CODING_AUTHOR_ID", "CODING_ASSIGNEE_IDS")
+            return CodingConfig(
+                endpoint=settings["CODING_ENDPOINT"] or "https://e.coding.net/open-api",
+                project=project, author=accounts["CODING_AUTHOR_ID"],
+                assignees=_ids(accounts["CODING_ASSIGNEE_IDS"]), closed_statuses=closed_statuses,
+                token=token, username=username,
+            )
+
+        return cls(load_accounts(), store, service, reload_accounts=load_accounts)
 
     def close(self) -> None:
         self._stopped.set()
@@ -143,14 +159,17 @@ class CodingSource:
     def poll(self) -> None:
         if self._stopped.is_set():
             return
-        instance = self.config.source_instance
+        # One validated account policy covers every page and comment in this scan.
+        config = self._reload_accounts() if self._reload_accounts else self.config
+        self.config = config
+        instance = config.source_instance
         since = self.store.listening_since(instance)
         outstanding = self.store.tracked_issue_codes(instance)
         first_error = None
-        for code, issue in self._list_issues():
+        for code, issue in self._list_issues(config):
             outstanding.discard(code)
             try:
-                self._scan_issue(instance, code, issue, since)
+                self._scan_issue(config, code, issue, since)
             except (RuntimeError, ValueError) as error:
                 first_error = first_error or error
         # Missing from a filtered page is not proof of reassignment.
@@ -158,16 +177,16 @@ class CodingSource:
             if self._stopped.is_set():
                 return
             try:
-                self._refresh_tracked_issue(instance, code)
+                self._refresh_tracked_issue(config, code)
             except (RuntimeError, ValueError) as error:
                 first_error = first_error or error
         if first_error:
             raise first_error
 
-    def _list_issues(self) -> Iterator[tuple[str, dict]]:
+    def _list_issues(self, config: CodingConfig) -> Iterator[tuple[str, dict]]:
         page = 1
         seen_codes: set[str] = set()
-        conditions = [{"Key": "ASSIGNEE", "Value": ",".join(sorted(self.config.assignees))}]
+        conditions = [{"Key": "ASSIGNEE", "Value": ",".join(sorted(config.assignees))}]
         while not self._stopped.is_set():
             payload = self._call("DescribeIssueListWithPage", IssueType="DEFECT", PageNumber=page,
                                  PageSize=self.PAGE_SIZE, SortKey="CODE", SortValue="ASC", Conditions=conditions)
@@ -199,7 +218,7 @@ class CodingSource:
                 return
             page += 1
 
-    def _refresh_tracked_issue(self, instance: str, code: str) -> None:
+    def _refresh_tracked_issue(self, config: CodingConfig, code: str) -> None:
         detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
         if not isinstance(detail, dict) or _identifier(detail.get("Code"), "Code") != code:
             raise ValueError(f"CODING 工单详情与请求的 BUG {code} 不符")
@@ -210,26 +229,27 @@ class CodingSource:
             if not isinstance(assignee, dict):
                 raise ValueError("CODING 工单详情 Assignee 格式有误")
             assignee = _identifier(assignee.get("Id"), "Assignee.Id")
-        self._observe_issue(instance, code, {**detail, "AssigneeId": assignee})
+        self._observe_issue(config, code, {**detail, "AssigneeId": assignee})
 
-    def _observe_issue(self, instance: str, code: str, issue: dict) -> bool:
+    def _observe_issue(self, config: CodingConfig, code: str, issue: dict) -> bool:
         if not code.isascii() or not code.isdigit():
             raise ValueError("CODING 工单编号 Code 应为数字")
         if "AssigneeId" not in issue:
             raise ValueError("CODING 工单缺少 AssigneeId")
         assignee = issue["AssigneeId"]
-        in_scope = assignee is not None and _identifier(assignee, "AssigneeId") in self.config.assignees
+        in_scope = assignee is not None and _identifier(assignee, "AssigneeId") in config.assignees
         status = _identifier(issue.get("IssueStatusId", issue.get("StatusId")), "IssueStatusId")
-        self.service.observe_issue(instance, code, in_scope, status in self.config.closed_statuses)
+        self.service.observe_issue(config.source_instance, code, in_scope, status in config.closed_statuses)
         return in_scope
 
-    def _scan_issue(self, instance: str, code: str, issue: dict, since: float) -> None:
-        if not self._observe_issue(instance, code, issue):
+    def _scan_issue(self, config: CodingConfig, code: str, issue: dict, since: float) -> None:
+        instance = config.source_instance
+        if not self._observe_issue(config, code, issue):
             return
         payload = self._call("DescribeIssueCommentList", IssueCode=int(code))
         events = []
         for comment in _rows(payload.get("CommentList"), "CommentList"):
-            if _identifier(comment.get("CreatorId"), "CreatorId") != self.config.author:
+            if _identifier(comment.get("CreatorId"), "CreatorId") != config.author:
                 continue
             created = _created_at(comment.get("CreatedAt"))
             if created <= since:
@@ -252,6 +272,6 @@ class CodingSource:
             self.service.accept(Trigger(
                 source="coding", source_instance=instance, event_id=event_id,
                 thread_id=f"{instance}/bugs/{code}", issue=code, title=str(issue.get("Name") or issue.get("Title") or f"BUG {code}"),
-                actor_id=self.config.author, content=instruction, description=str(issue.get("Description") or ""),
+                actor_id=config.author, content=instruction, description=str(issue.get("Description") or ""),
             ))
             recorded.add(event_id)

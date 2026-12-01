@@ -150,5 +150,79 @@ class CodingTests(unittest.TestCase):
                 self.source._call("DescribeIssueCommentList", IssueCode=123)
 
 
+class AccountSettingsTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name)
+        self.store = Store(self.project / "state")
+        self.addCleanup(self.store.close)
+        self.pipeline = SourcePipeline(TaskService(self.store, DemoRouter(), DemoWorker()))
+
+    def write_settings(self, author, assignees):
+        (self.project / ".env.local").write_text(
+            f"CODING_PROJECT=novel\nCODING_AUTHOR_ID={author}\nCODING_ASSIGNEE_IDS={assignees}\n"
+            "CODING_ENDPOINT=https://example.coding.net/open-api\nCODING_CLOSED_STATUS_IDS=3\n"
+            "CODING_TOKEN=fixture-personal\n", encoding="utf-8")
+
+    def source(self, env=None):
+        return CodingSource.from_env(env or {}, self.store, self.pipeline, project_root=self.project)
+
+    def test_one_or_two_distinct_assignees_including_author(self):
+        for value, expected in [("7", {"7"}), ("7,7", {"7"}), ('"7, 8, 7"', {"7", "8"})]:
+            with self.subTest(value=value):
+                self.write_settings("7", value)
+                self.assertEqual(self.source().config.assignees, expected)
+        for author, value in [("7", ""), ("7", "8"), ("7", "7,8,9"), ("", "7"),
+                              ("self@example.org", "self@example.org"), ("7", "7,colleague")]:
+            with self.subTest(author=author, value=value):
+                self.write_settings(author, value)
+                with self.assertRaises(ValueError):
+                    self.source()
+
+    def test_nonempty_environment_overrides_file_per_setting(self):
+        self.write_settings("7", "7,8")
+        source = self.source({"CODING_AUTHOR_ID": "8", "CODING_ASSIGNEE_IDS": " ",
+                              "CODING_PROJECT": "another-project", "CODING_TOKEN": "process-token"})
+        self.assertEqual((source.config.project, source.config.author), ("another-project", "8"))
+        self.assertEqual(source.config.assignees, {"7", "8"})
+        self.assertEqual(source.config.token, "process-token")
+        with self.assertRaises(ValueError):
+            self.source({"CODING_USERNAME": "fixture-project-account"})
+
+    def test_account_changes_apply_together_at_next_scan_and_invalid_settings_recover(self):
+        self.write_settings("7", "7,7")
+        source = self.source()
+        since = self.store.listening_since(source.config.source_instance)
+        created = int(since * 1000) + 1000
+        filters = []
+
+        def platform(action, **params):
+            if action == "DescribeIssueListWithPage":
+                filters.append(params["Conditions"][0]["Value"])
+                if len(filters) == 1:
+                    self.write_settings("8", "7,8")  # Change the file during an active scan.
+                return {"Data": {"List": [issue(17, assignee=7)], "TotalPage": 1}}
+            self.assertEqual(action, "DescribeIssueCommentList")
+            if len(filters) == 1:
+                return {"CommentList": [comment(1, created, "@SA first", 7),
+                                        comment(2, created, "@SA ignore", 8)]}
+            return {"CommentList": [comment(3, created + 1, "@SA ignore", 7),
+                                    comment(4, created + 1, "@SA second", 8)]}
+
+        with patch.object(source, "_call", side_effect=platform) as api:
+            source.poll()
+            self.assertEqual([t["instruction"] for t in self.store.tasks()], ["first"])
+            self.write_settings("8", "7,8,9")
+            calls_before_error = api.call_count
+            with self.assertRaises(ValueError):
+                source.poll()
+            self.assertEqual(api.call_count, calls_before_error)
+            self.write_settings("8", "7,8")
+            source.poll()
+        self.assertEqual(filters, ["7", "7,8"])
+        self.assertEqual([t["instruction"] for t in self.store.tasks()], ["first", "second"])
+
+
 if __name__ == "__main__":
     unittest.main()
