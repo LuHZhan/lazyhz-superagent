@@ -102,25 +102,38 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             return
         if self.command == "POST" and path == "/api/demo" and app.mode == "demo":
             data = self._body()
+            description = data.get("description", "")
+            if not isinstance(description, str) or len(description) > 12_000:
+                raise ValueError("BUG 描述最多 12000 个字符")
             issue = required(data, "issue", 80)
             task_id = app.inputs.accept(Trigger(
                 source="demo", source_instance="demo", event_id=required(data, "eventId", 100),
                 thread_id=f"demo:{issue}", issue=issue, title=required(data, "title", 200),
-                actor_id="owner", content=required(data, "instruction"),
+                actor_id="owner", content=required(data, "instruction"), description=description,
             ))
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})
             return
-        match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/(reply|retry|reconcile)", path)
+        match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/(reply|retry|reconcile|repository-decision|workspace-stop)", path)
         if self.command == "POST" and match:
             task_id, action = match.groups()
             data = self._body()
+            if action == "workspace-stop":
+                if not app.workspace_tools:
+                    raise ValueError("此后台未启用 Docker 工作区")
+                if not any(task["id"] == task_id for task in app.store.tasks()):
+                    raise ValueError("找不到这张任务")
+                self._json(200, app.workspace_tools.stop_task(task_id))
+                return
             if action == "reconcile":
                 confirmed = app.service.reconcile(task_id)
                 app.scheduler.wake()
                 self._json(200, {"taskId": task_id, "confirmed": confirmed})
                 return
-            if action == "retry":
+            if action == "repository-decision":
+                app.service.repository_decision(task_id, required(data, "questionId", 128),
+                                                required(data, "decision", 16))
+            elif action == "retry":
                 task_id = app.service.retry(task_id)
             else:
                 question_id = required(data, "questionId", 128)

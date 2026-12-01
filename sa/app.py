@@ -6,9 +6,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
 
+from .repositories import RepositoryCatalog
 from .routing.deepseek import DeepSeekRouter
 from .routing.demo import DemoRouter
 from .sources.coding.source import CodingSource
+from .sources.coding.env import project_values
 from .sources.pipeline import SourcePipeline
 from .tasks.scheduler import Scheduler
 from .tasks.service import TaskService
@@ -27,7 +29,14 @@ def codex_settings(env) -> tuple[Path, Path]:
     binary = Path(env.get("SA_CODEX_BIN") or "")
     if not binary.is_absolute() or not binary.is_file() or (os.name == "nt" and binary.suffix.lower() != ".exe"):
         raise ValueError("SA_CODEX_BIN 需要指向独立安装的 Codex CLI 可执行文件")
-    home = Path(env.get("SA_CODEX_HOME") or state_root() / "codex-home").resolve()
+    mode = auth_mode(env)
+    if env.get("SA_CODEX_HOME"):
+        home = Path(env["SA_CODEX_HOME"]).resolve()
+        if mode == "siwc":
+            home = home / "siwc"
+    else:
+        home = state_root() / ("codex-home-siwc" if mode == "siwc" else "codex-home")
+    home = home.resolve()
     desktop_homes = {(Path.home() / ".codex").resolve()}
     if env.get("CODEX_HOME"):
         desktop_homes.add(Path(env["CODEX_HOME"]).resolve())
@@ -36,26 +45,78 @@ def codex_settings(env) -> tuple[Path, Path]:
     return binary, home
 
 
+def auth_mode(env) -> str:
+    mode = env.get("SA_CODEX_AUTH_MODE") or "siwc"
+    if mode not in ("siwc", "cli"):
+        raise ValueError("SA_CODEX_AUTH_MODE 可选 siwc 或 cli；不会自动切换认证或付费方式")
+    return mode
+
+
+def runtime_settings(env, project_root: Path) -> dict[str, str]:
+    """Read only documented keys; OAuth credentials never come from project env files."""
+    names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL")
+    settings = dict(env)
+    settings.update({key: value for key, value in project_values(env, project_root, *names).items() if value})
+    return settings
+
+
+def siwc_auth():
+    from .auth import SiwcAuth
+    return SiwcAuth(state_root() / "auth-siwc")
+
+
 class Application:
-    def __init__(self, mode: str, directory: Path, env):
+    def __init__(self, mode: str, directory: Path, env, *, project_root: Path | None = None):
         self.mode = mode
+        project_root = (project_root or Path.cwd()).resolve()
+        env = runtime_settings(env, project_root)
+        self.auth = None
+        self.auth_mode = "disabled"
+        catalog = RepositoryCatalog.load(project_root / ".sa" / "repositories.toml")
+        environment_file = project_root / ".sa" / "environments.toml"
+        execution = env.get("SA_WORKSPACE_EXECUTION") or ("docker" if environment_file.is_file() else "disabled")
+        if execution not in ("docker", "disabled"):
+            raise ValueError("SA_WORKSPACE_EXECUTION 可选 docker 或 disabled")
+        self.workspace_tools = None
+        self.workspace_executor = None
         if mode == "demo":
             router, worker = DemoRouter(), DemoWorker()
         elif mode == "live":
             if not env.get("DEEPSEEK_API_KEY") or not env.get("SA_CODEX_BIN"):
                 raise ValueError("live 模式需要 DEEPSEEK_API_KEY 和 SA_CODEX_BIN")
             binary, home = codex_settings(env)
+            self.auth_mode = auth_mode(env)
+            self.auth = siwc_auth() if self.auth_mode == "siwc" else None
             router = DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash")
-            worker = CodexWorker(str(binary), home, directory / "worker")
+            worker = CodexWorker(str(binary), home, directory / "worker", auth=self.auth,
+                                 model=env.get("SA_CODEX_MODEL") or None)
         else:
             raise ValueError("SA_MODE 可选 demo 或 live")
         self.store = Store(directory)
         try:
-            self.service = TaskService(self.store, router, worker)
+            self.service = TaskService(self.store, router, worker, catalog)
+            if execution == "docker":
+                from .workers.environments import EnvironmentCatalog
+                from .workers.docker import DockerExecutor
+                from .tasks.workspace_tools import WorkspaceTools
+                environments = EnvironmentCatalog.load(environment_file)
+                self.workspace_executor = DockerExecutor(directory / "containers", environments,
+                                                          docker_bin=env.get("SA_DOCKER_BIN") or "docker")
+                self.service.workspaces.clone_root = directory / "workspaces"
+                self.workspace_tools = WorkspaceTools(self.service.workspaces, self.workspace_executor)
+                if hasattr(worker, "set_tools"):
+                    worker.set_tools(self.workspace_tools)
             self.scheduler = Scheduler(self.service, slots=int(env.get("SA_WORKERS", "3")))
             self.inputs = SourcePipeline(self.service)
-            self.source = CodingSource.from_env(env, self.store, self.inputs) if mode == "live" else None
+            self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root)
+                           if mode == "live" else None)
+            if self.source:
+                self.service.workspaces.source_projects[self.source.config.source_instance] = self.source.config.project
+            elif mode == "demo":
+                self.service.workspaces.source_projects["demo"] = "demo"
         except BaseException:
+            if self.workspace_executor:
+                self.workspace_executor.close()
             self.store.close()
             raise
         self.worker = worker
@@ -91,8 +152,20 @@ class Application:
             self._stop.wait(delay)
 
     def snapshot(self) -> dict:
+        authentication = {"mode": self.auth_mode}
+        if self.auth:
+            try:
+                status = self.auth.status()
+                # Never serialize the credential store or raw provider responses to the browser.
+                authentication.update({key: status[key] for key in
+                    ("authenticated", "planAuthorized", "suspended", "reason", "email") if key in status})
+            except (RuntimeError, OSError, ValueError):
+                authentication.update(authenticated=False, suspended=True, reason="credential_store_error")
+            authentication["restartRequired"] = getattr(self.worker, "auth_restart_required", False) is True
         return {"runtime": "python", "mode": self.mode, "source": "CODING" if self.source else "未配置",
-                "sourceError": self.source_error, "lastScan": self.last_scan, "tasks": self.store.tasks()}
+                "sourceError": self.source_error, "lastScan": self.last_scan,
+                "authentication": authentication,
+                "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": self.store.tasks()}
 
     def close(self) -> None:
         self._stop.set()
@@ -102,5 +175,11 @@ class Application:
         if self._poller:
             self._poller.join()
         self.worker.close()
-        self.scheduler.close()
-        self.store.close()
+        try:
+            if self.workspace_executor:
+                self.workspace_executor.close()
+        finally:
+            try:
+                self.scheduler.close()
+            finally:
+                self.store.close()

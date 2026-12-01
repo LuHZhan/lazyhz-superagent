@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from sa.errors import BackendError
+from sa.repositories import Repository, RepositoryCatalog
 from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.scheduler import Scheduler
@@ -55,6 +56,27 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNotNone(run)
         self.service.execute(run)
         return run
+
+    def test_task_reply_can_narrow_repository_scope_before_backend_request(self):
+        backend = Repository("api", "生成服务", "backend", self.directory / "api",
+                             str(self.directory / "api.git"), "dev", True)
+        catalog = RepositoryCatalog({"project": {backend.id: backend}})
+        self.service = TaskService(self.store, self.router, self.worker, catalog)
+        instruction = command(text="修这张 BUG")
+        self.service.workspaces.source_projects[instruction.source_instance] = "project"
+        self.route(instruction)
+        self.run_turn("question", "请补充复现情况和修改范围")
+        self.route(reply(self.store.tasks()[0], "只改前端"))
+
+        self.worker.run_turn.side_effect = None
+        self.worker.run_turn.return_value = WorkerOutput("repository_request", "生成服务遗漏结果", backend.id)
+        self.service.execute(self.service.claim(True))
+
+        task = self.store.tasks()[0]
+        self.assertEqual((task["status"], task["questionKind"]), ("waiting", "repository"))
+        self.assertEqual(task["repositories"][0]["status"], "pending")
+        self.assertIsNone(task["repositories"][0]["worktreePath"])
+        self.assertIsNone(self.service.claim(True))
 
     def test_same_task_and_native_session_after_restart(self):
         start = self.store.listening_since("coding")

@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from sa.app import Application
+from sa.auth import AccessGrant
 from sa.web import Workbench
 from sa.workers.codex import CodexWorker
 from tests.test_backends import PEER
@@ -38,6 +39,11 @@ def live_workbench(directory, env):
 
 class ChannelRoundtrip(unittest.TestCase):
     def test_coding_to_local_answer_across_restart(self):
+        for auth_mode in ('siwc', 'cli'):
+            with self.subTest(auth_mode=auth_mode):
+                self._roundtrip(auth_mode)
+
+    def _roundtrip(self, auth_mode):
         first_comment = None
         route_requests = []
         comment_reads = []
@@ -76,12 +82,18 @@ class ChannelRoundtrip(unittest.TestCase):
             root = Path(temp)
             env = {
                 "SA_CODEX_BIN": sys.executable, "SA_CODEX_HOME": str(root / "codex-home"),
+                "SA_CODEX_AUTH_MODE": auth_mode,
                 "DEEPSEEK_API_KEY": "test-router", "CODING_TOKEN": "test-coding",
                 "CODING_ENDPOINT": "https://example.coding.net/open-api", "CODING_PROJECT": "novel",
                 "CODING_AUTHOR_ID": "7", "CODING_ASSIGNEE_IDS": "7,8", "CODING_CLOSED_STATUS_IDS": "3",
             }
+            auth = Mock()
+            auth.access.return_value = AccessGrant('test-access', 'oaiapp_test', 'test-owner', 1)
+            auth.status.return_value = {'authenticated': True, 'planAuthorized': True, 'authEpoch': 1}
+            provider = 'openai_chatgpt_plan' if auth_mode == 'siwc' else 'openai'
             with (patch("http.client.HTTPSConnection", side_effect=https_peer),
-                  patch.object(CodexWorker, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok"]) as turns):
+                  patch("sa.app.siwc_auth", return_value=auth),
+                  patch.object(CodexWorker, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok", provider]) as turns):
                 with live_workbench(root / "data", env) as server:
                     before = await_task(server, "waiting")
                     self.assertEqual((before["source"], before["instruction"]), ("coding", "排查读档"))

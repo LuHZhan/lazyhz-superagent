@@ -1,0 +1,301 @@
+"""Exercise the real stdio boundary without using a real account or model."""
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from sa.errors import BackendError
+from sa.workers.codex import CodexWorker, _auth_problem
+from sa.workers.runtime import DeliveryUncertain
+
+
+class FakeAuth:
+    def __init__(self):
+        self.token = "test-access-token-1"
+        self.registration = "test-client-1"
+        self.subject = "test-subject-1"
+        self.blocked = None
+        self.calls = 0
+        self.epoch = 1
+
+    def access(self):
+        self.calls += 1
+        if self.blocked:
+            raise BackendError("授权已暂停")
+        return SimpleNamespace(access_token=self.token, registration_id=self.registration, subject=self.subject,
+                               authorization_epoch=self.epoch)
+
+    def suspend(self, reason):
+        self.blocked = reason
+
+    def check_active(self, registration, subject, epoch):
+        if self.blocked or (registration, subject, epoch) != (self.registration, self.subject, self.epoch):
+            raise BackendError("授权已暂停或变化")
+
+
+PEER = r'''
+import json, os, sys
+mode, log = sys.argv[1:3]
+provider = 'openai_chatgpt_plan'
+def write(value):
+    print(json.dumps(value), flush=True)
+def reply(value):
+    write({'id': msg['id'], 'result': value})
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, params = msg.get('method'), msg.get('params', {})
+    with open(log, 'a', encoding='utf-8') as stream:
+        stream.write(method + '\n')
+    if method == 'initialize':
+        assert params['clientInfo']['name'] == 'lazyhz-superagent'
+        assert os.environ['ACCESS_TOKEN'].startswith('test-access-token-')
+        assert not any(k in os.environ for k in ['REFRESH_TOKEN', 'OPENAI_API_KEY', 'CODING_TOKEN', 'DEEPSEEK_API_KEY'])
+        reply({})
+    elif method == 'initialized':
+        continue
+    elif method == 'account/read':
+        raise AssertionError('SIWC must not use CLI managed authentication')
+    elif method in ('thread/start', 'thread/resume'):
+        assert params['modelProvider'] == provider
+        assert params['approvalPolicy'] == 'never'
+        assert params['sandbox'] == 'read-only'
+        assert params['model'] == 'test-model'
+        assert 'test-access-token' not in json.dumps(params)
+        if mode == 'rpc403':
+            write({'id': msg['id'], 'error': {'code': -32000, 'message': 'SENSITIVE BODY',
+                  'data': {'httpStatusCode':403}}})
+            continue
+        reply({'thread': {'id':'native-siwc'}, 'modelProvider': 'openai' if mode == 'wrong-provider' else provider})
+    elif method == 'mcpServerStatus/list':
+        reply({'data':[]})
+    elif method == 'thread/read':
+        reply({'thread': {'id':'native-siwc', 'modelProvider':provider, 'turns':[
+            {'id':'turn-siwc','status':'completed','items':[
+                {'type':'agentMessage','text':'{"kind":"result","text":"history"}'}]}]}})
+    elif method == 'turn/start':
+        assert 'test-access-token' not in json.dumps(params)
+        reply({'turn': {'id':'turn-siwc'}})
+        if mode == 'hold':
+            continue
+        if mode in ('401', '403', '429'):
+            write({'method':'error', 'params': {'threadId':'native-siwc','turnId':'turn-siwc',
+                'willRetry': True, 'error': {'message':'SENSITIVE BODY',
+                'codexErrorInfo': {'httpConnectionFailed': {'httpStatusCode':int(mode)}}}}})
+            continue
+        if mode == 'terminal-limit':
+            write({'method':'turn/completed','params':{'threadId':'native-siwc','turn':{
+                'id':'turn-siwc','status':'failed','error':{'message':'SENSITIVE BODY',
+                'codexErrorInfo':'usageLimitExceeded'}}}})
+            continue
+        write({'method':'item/completed','params':{'threadId':'native-siwc','turnId':'turn-siwc',
+            'item':{'type':'agentMessage','text':'{"kind":"result","text":"success"}'}}})
+        write({'method':'turn/completed','params':{'threadId':'native-siwc','turn':{
+            'id':'turn-siwc','status':'completed'}}})
+'''
+
+
+class SiwcRuntimeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.auth = FakeAuth()
+        self.worker = CodexWorker(sys.executable, self.root / "home", self.root / "work",
+                                  auth=self.auth, model="test-model")
+        self.addCleanup(self.worker.close)
+        self.task = {"id":"task-a", "issue":"123", "title":"test", "description":"sample"}
+        self.log = self.root / "methods.log"
+
+    def run_peer(self, mode="ok", session=None, save=lambda *ids: None):
+        with patch.object(self.worker, "_argv", return_value=[sys.executable, "-u", "-c", PEER, mode, str(self.log)]):
+            return self.worker.run_turn(self.task, "continue", session, save)
+
+    def methods(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    @patch.dict(os.environ, {"REFRESH_TOKEN":"never-pass", "OPENAI_API_KEY":"never-pass",
+                            "CODING_TOKEN":"never-pass", "DEEPSEEK_API_KEY":"never-pass"})
+    def test_siwc_runs_without_cli_auth_and_rotates_token_on_resume(self):
+        self.assertEqual(self.run_peer().text, "success")
+        self.auth.token = "test-access-token-2"
+        self.assertEqual(self.run_peer(session="native-siwc").text, "success")
+        self.assertNotIn("account/read", self.methods())
+        self.assertEqual(self.methods().count("thread/resume"), 1)
+        self.assertEqual(self.auth.calls, 2)
+        for path in self.worker.home.rglob("*.json"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("test-access-token", text)
+            self.assertNotIn("test-subject", text)
+
+    def test_provider_is_official_and_disables_retries(self):
+        args = self.worker._argv()
+        self.assertEqual(args[1:4], ["app-server", "--listen", "stdio://"])
+        provider = next(value for value in args if value.startswith("model_providers.openai_chatgpt_plan="))
+        for expected in ('base_url="https://api.openai.com/v1"', 'env_key="ACCESS_TOKEN"',
+                         'wire_api="responses"', "requires_openai_auth=false", "supports_websockets=false",
+                         "request_max_retries=0", "stream_max_retries=0"):
+            self.assertIn(expected, provider)
+        self.assertNotIn("test-access-token", " ".join(args))
+        self.assertNotIn("ACCESS_TOKEN", self.worker._environment())
+
+    def test_unknown_or_wrong_provider_fails_without_turn(self):
+        with self.assertRaisesRegex(BackendError, "provider"):
+            self.run_peer("wrong-provider")
+        self.assertNotIn("turn/start", self.methods())
+
+    def test_account_switch_cannot_resume_an_existing_session(self):
+        self.run_peer()
+        self.auth.subject = "different-subject"
+        with self.assertRaisesRegex(BackendError, "账号或任务不匹配"):
+            self.run_peer(session="native-siwc")
+        self.assertEqual(self.methods().count("turn/start"), 1)
+        self.assertNotIn("thread/resume", self.methods())
+
+    def test_missing_binding_cannot_migrate_legacy_session(self):
+        with self.assertRaisesRegex(BackendError, "缺少 SIWC 账号绑定"):
+            self.run_peer(session="unregistered")
+        self.assertNotIn("thread/resume", self.methods())
+
+    def test_history_is_available_only_for_the_bound_account(self):
+        self.run_peer()
+        args = [sys.executable, "-u", "-c", PEER, "ok", str(self.log)]
+        with patch.object(self.worker, "_argv", return_value=args):
+            self.assertEqual(self.worker.read_turn(self.task,"native-siwc","turn-siwc").text, "history")
+            self.auth.registration = "different-client"
+            with self.assertRaisesRegex(BackendError, "账号或任务不匹配"):
+                self.worker.read_turn(self.task,"native-siwc","turn-siwc")
+        self.assertEqual(self.methods().count("thread/read"), 1)
+
+    def test_provider_auth_and_limit_errors_block_future_requests_without_replay(self):
+        for mode, reason in (("401","auth_required"), ("403","access_denied"),
+                             ("429","rate_limited"), ("terminal-limit","rate_limited")):
+            with self.subTest(mode=mode):
+                # New Worker represents a fresh app lifetime; no test clears a real gate.
+                self.worker.close()
+                self.auth = FakeAuth()
+                self.worker = CodexWorker(sys.executable, self.root / mode / "home", self.root / mode / "work",
+                                          auth=self.auth, model="test-model")
+                self.addCleanup(self.worker.close)
+                previous = self.methods().count("turn/start")
+                with self.assertRaises(DeliveryUncertain) as error:
+                    self.run_peer(mode)
+                self.assertNotIn("SENSITIVE", str(error.exception))
+                self.assertEqual(self.auth.blocked, reason)
+                with patch("sa.workers.codex.asyncio.create_subprocess_exec") as spawn:
+                    with self.assertRaises(BackendError):
+                        self.worker.run_turn(self.task, "retry", "native-siwc", lambda *ids: None)
+                    spawn.assert_not_called()
+                self.assertEqual(self.methods().count("turn/start"), previous + 1)
+
+    def test_rpc_forbidden_is_blocked_before_turn_delivery(self):
+        with self.assertRaises(BackendError) as error:
+            self.run_peer("rpc403")
+        self.assertNotIsInstance(error.exception, DeliveryUncertain)
+        self.assertNotIn("SENSITIVE", str(error.exception))
+        self.assertEqual(self.auth.blocked, "access_denied")
+        self.assertNotIn("turn/start", self.methods())
+
+    def test_error_classification_ignores_model_and_tool_text(self):
+        misleading = {"method":"item/completed", "params": {"item": {
+            "type":"agentMessage", "text":"HTTP 429 unauthorized", "httpStatusCode":429}}}
+        self.assertIsNone(_auth_problem(misleading))
+        self.assertIsNone(_auth_problem({"method":"error", "params":{"error":{"message":"HTTP 403"}}}))
+        self.assertIsNone(_auth_problem({"method":"error", "params":{"error":{
+            "codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":500}}}}}))
+
+    def test_official_subscription_error_codes_block_without_http_status(self):
+        codes = {"subscription_sharing_usage_limit_exceeded":"rate_limited",
+                 "subscription_sharing_invalid_user":"auth_required",
+                 "subscription_sharing_route_not_supported":"access_denied",
+                 "chatpass_v2_scope_not_authorized":"access_denied",
+                 "chatpass_v2_invalid_authorization_context":"access_denied"}
+        for code, reason in codes.items():
+            with self.subTest(code=code):
+                self.assertEqual(_auth_problem({"method":"error", "params":{"error":{"code":code}}}), reason)
+                self.assertIsNone(_auth_problem({"method":"item/completed", "params":{"item":{
+                    "type":"agentMessage", "text":code}}}))
+
+    def test_suspension_stops_another_running_turn(self):
+        acknowledged = threading.Event()
+        original = self.worker._argv
+        def command():
+            mode = "hold" if threading.current_thread().name.startswith("other-turn") else "429"
+            return [sys.executable, "-u", "-c", PEER, mode, str(self.log)]
+        self.worker._argv = command
+        self.addCleanup(setattr, self.worker, "_argv", original)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="other-turn") as pool:
+            def saved(*ids):
+                if len(ids) == 2:
+                    acknowledged.set()
+            first = pool.submit(self.worker.run_turn, self.task, "first", None, saved)
+            self.assertTrue(acknowledged.wait(10), "fake peer did not acknowledge the first turn")
+            with self.assertRaises(DeliveryUncertain):
+                self.worker.run_turn(self.task, "second", None, lambda *ids: None)
+            with self.assertRaises(DeliveryUncertain):
+                first.result(timeout=10)
+        self.assertEqual(self.auth.blocked, "rate_limited")
+
+    def test_external_logout_or_new_login_stops_in_flight_turn(self):
+        for change in ("logout", "login"):
+            with self.subTest(change=change):
+                self.worker.close()
+                self.auth = FakeAuth()
+                self.worker = CodexWorker(sys.executable, self.root / change / "home", self.root / change / "work",
+                                          auth=self.auth, model="test-model")
+                self.addCleanup(self.worker.close)
+                acknowledged = threading.Event()
+                def saved(*ids):
+                    if len(ids) == 2:
+                        acknowledged.set()
+                args = [sys.executable, "-u", "-c", PEER, "hold", str(self.log)]
+                with patch.object(self.worker, "_argv", return_value=args), ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(self.worker.run_turn, self.task, "work", None, saved)
+                    self.assertTrue(acknowledged.wait(10))
+                    if change == "logout":
+                        self.auth.blocked = "signed_out"
+                    else:
+                        self.auth.epoch += 1
+                    with self.assertRaises(DeliveryUncertain):
+                        pending.result(timeout=10)
+                self.assertEqual(self.worker._blocked_reason, "auth_changed")
+
+    def test_slow_or_failed_suspension_storage_does_not_delay_stopping_processes(self):
+        entered, release = threading.Event(), threading.Event()
+        process, loop = object(), Mock()
+        self.worker._processes[process] = loop
+        self.assertFalse(self.worker.auth_restart_required)
+
+        def blocked_storage(reason):
+            entered.set()
+            release.wait(5)
+            raise BackendError("测试凭据存储暂不可写")
+
+        try:
+            with patch.object(self.auth, "suspend", side_effect=blocked_storage), ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(self.worker._suspend_auth, "rate_limited")
+                try:
+                    self.assertTrue(entered.wait(5))
+                    # The durable write is still waiting, but process termination
+                    # is already scheduled and future turns cannot be started.
+                    loop.call_soon_threadsafe.assert_called_once_with(self.worker._kill, process)
+                    self.assertTrue(self.worker.auth_restart_required)
+                    with self.assertRaises(BackendError):
+                        self.worker._check_running()
+                finally:
+                    release.set()
+                with self.assertRaisesRegex(BackendError, "不可写"):
+                    pending.result(timeout=5)
+                self.assertTrue(self.worker.auth_restart_required)
+        finally:
+            self.worker._processes.pop(process, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

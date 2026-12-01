@@ -1,0 +1,29 @@
+# 将本文件复制到 SA 项目根目录的 .sa/repositories.toml，替换为实际路径、远端和分支。
+# 项目名对应 CODING 项目标识。auto_repair 按仓库 ID 指定本项目的自动修复范围。
+[projects.xnarrator-online]
+auto_repair = ["editor-web", "novel-agent"]
+# 允许自动读取源码的仓库。省略时沿用 auto_repair；显式 [] 表示读取也需申请。
+# 仓库条目存在只代表可发现，不会自动授予读取/写入权限。
+auto_read = ["editor-web", "novel-agent"]
+
+[projects.xnarrator-online.repositories.editor-web]
+description = "Novel Editor 前端，编辑器界面与生成请求"
+# Worker 根据用途选仓，SA 使用 role 核对「只改前端」等任务范围。
+role = "frontend"
+# Windows 路径使用单引号，反斜杠按原样读取。这里指定 BUG 修复专用 clone。
+# Docker 工作区使用它作为可信对象缓存，每 Task 另建独立 clone；不挂载本目录。
+clone_path = 'E:\SA-Repos\editor-web'
+# 填写该 clone 的 origin，不含令牌。也支持本机测试用裸仓库的绝对路径。
+remote_url = "https://example.coding.net/p/novel/d/editor-web/git"
+# 填远端已推送的个人开发分支名，不加 origin/。
+base_branch = "dev/personal"
+# 对应 .sa/environments.toml 中的环境 ID；工具链版本由环境配置决定。
+environment = "default"
+
+[projects.xnarrator-online.repositories.novel-agent]
+description = "Novel 生成服务，Python Agent 和任务处理"
+role = "backend"
+clone_path = 'E:\SA-Repos\novel-agent'
+remote_url = "https://example.coding.net/p/novel/d/novel-agent/git"
+base_branch = "dev/personal"
+environment = "default"

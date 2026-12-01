@@ -12,8 +12,29 @@ class DeliveryUncertain(BackendError):
 
 @dataclass(frozen=True)
 class WorkerOutput:
-    kind: Literal["question", "result"]
+    kind: Literal["question", "result", "repository_request"]
     text: str
+    repository_id: str | None = None
+    access: str = "write"
+
+
+class WorkerToolDeferred(Exception):
+    """Stop the native Turn before publishing a workspace request to the task service."""
+
+    def __init__(self, output: WorkerOutput):
+        super().__init__(output.text)
+        self.output = output
+
+
+class WorkerTools(Protocol):
+    """Task-bound host tools; implementations enforce their own resource permissions.
+
+    Optional hooks: finish_turn(task) stops active operations; recover_deferred(task,
+    session_id, turn_id) returns a persisted request only for that native Turn.
+    """
+
+    def definitions(self, task: dict) -> list[dict]: ...
+    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict: ...
 
 
 class SessionRecorder(Protocol):

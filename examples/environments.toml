@@ -1,0 +1,15 @@
+# 复制到项目的 .sa/environments.toml。此文件不保存 API Key、Token 或个人凭据。
+# 首版容器执行要求镜像内有 Python 3，用于受控文件工具。
+# 请先手动拉取/构建镜像。SA 不在工具调用时自动下载镜像。
+# 运行时将此名称解析为本机固定 image ID，记录并核对实际使用版本。
+[environments.default]
+image = "python:3.13-slim"
+python = "python3"
+user = "1000:1000"
+cpus = 1.0
+memory_mb = 512
+pids_limit = 128
+tmpfs_mb = 128
+timeout_seconds = 120
+# 首版仅支持离线项目容器；需要的依赖须预先放入工具链镜像。
+network = "none"

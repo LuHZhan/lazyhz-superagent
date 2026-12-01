@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 import sqlite3
 import threading
 import time
@@ -60,6 +61,19 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_messages ON messages(task_id);
+CREATE TABLE IF NOT EXISTS repository_requests (
+    task_id TEXT NOT NULL REFERENCES tasks(id), repo_id TEXT NOT NULL,
+    reason TEXT NOT NULL, status TEXT NOT NULL, config TEXT NOT NULL,
+    question_id TEXT UNIQUE, decision TEXT, decision_cursor INTEGER,
+    branch TEXT, base_sha TEXT, worktree_path TEXT, error TEXT,
+    PRIMARY KEY(task_id,repo_id)
+);
+CREATE TABLE IF NOT EXISTS workspace_operations (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+    run_id TEXT NOT NULL, tool TEXT NOT NULL, arguments TEXT NOT NULL,
+    state TEXT NOT NULL, result TEXT, started_at TEXT NOT NULL, finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS workspace_operations_by_task ON workspace_operations(task_id);
 """
 
 
@@ -90,11 +104,22 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1):
+            if version not in (0, 1, 2, 3):
                 raise ValueError("无法识别此 SA 数据库版本")
             self._db.executescript(SCHEMA)
             with self.transaction() as db:
-                db.execute("PRAGMA user_version=1")
+                columns = {r[1] for r in db.execute("PRAGMA table_info(repository_requests)")}
+                for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
+                                         ("granted_access", "TEXT"),
+                                         ("granted_decision", "TEXT"), ("granted_cursor", "INTEGER"),
+                                         ("request_cursor", "INTEGER NOT NULL DEFAULT 0"),
+                                         ("workspace_kind", "TEXT NOT NULL DEFAULT 'worktree'")):
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE repository_requests ADD COLUMN {name} {definition}")
+                db.execute("UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL")
+                db.execute("UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL")
+                db.execute("UPDATE workspace_operations SET state='uncertain' WHERE state='running'")
+                db.execute("PRAGMA user_version=3")
                 self._recover_claims(db)
         except BaseException:
             self.close()
@@ -166,6 +191,13 @@ class Store:
         )
         aliases = db.execute("SELECT draft_id FROM task_aliases WHERE task_id=? ORDER BY rowid", (row["id"],))
         pending = db.execute("SELECT count(*) FROM events WHERE task_id=? AND state='ready'", (row["id"],)).fetchone()[0]
+        repositories = [dict(entry) for entry in db.execute(
+            """SELECT repo_id AS repoId, reason, status, question_id AS questionId, branch,
+                      base_sha AS baseSha, worktree_path AS worktreePath, error,
+                      access, granted_access AS grantedAccess, workspace_kind AS workspaceKind
+               FROM repository_requests WHERE task_id=? ORDER BY rowid""", (row["id"],))]
+        repository_question = any(item["status"] == "pending" and item["questionId"] == row["question_id"]
+                                  for item in repositories)
         return {
             "id": row["id"], "source": row["source"], "issue": row["issue"],
             "title": row["title"], "instruction": row["instruction"], "description": row["description"],
@@ -174,6 +206,10 @@ class Store:
             "reconcilable": row["status"] == "uncertain" and bool(evidence),
             "workerId": row["worker_id"], "assignmentId": row["assignment_id"],
             "threadId": row["session_id"], "questionId": row["question_id"],
+            "repositories": repositories, "questionKind": "repository" if repository_question else None,
+            "workspaceOperations": [dict(op) | {"result": json.loads(op["result"]) if op["result"] else None}
+                for op in db.execute("""SELECT id,tool,state,result,started_at AS startedAt,finished_at AS finishedAt
+                                      FROM workspace_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 30""", (row["id"],))],
             "mergedTaskIds": [a["draft_id"] for a in aliases], "pendingInputs": pending,
             "messages": [dict(message) for message in messages],
         }

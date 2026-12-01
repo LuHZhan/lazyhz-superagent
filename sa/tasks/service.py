@@ -10,10 +10,12 @@ import traceback
 from dataclasses import asdict, dataclass, replace
 
 from ..errors import BackendError
+from ..repositories import RepositoryCatalog
 from ..routing.router import Router
 from ..sources.trigger import Trigger
 from ..workers.runtime import DeliveryUncertain, WorkerOutput, WorkerRuntime
-from .store import Store, identifier
+from .store import Store, identifier, now
+from .workspaces import PREPARE, TaskWorkspaces
 
 
 @dataclass(frozen=True)
@@ -37,10 +39,12 @@ def _block_reason(db: sqlite3.Connection, instance: str, issue: str, initial: bo
 
 
 class TaskService:
-    def __init__(self, store: Store, router: Router, worker: WorkerRuntime):
+    def __init__(self, store: Store, router: Router, worker: WorkerRuntime,
+                 repositories: RepositoryCatalog | None = None):
         self.store = store
         self.router = router
         self.worker = worker
+        self.workspaces = TaskWorkspaces(store, repositories)
         # The routing thread owns dispatch order; producers only persist inputs and signal it.
         self.route_ready = threading.Event()
 
@@ -60,6 +64,10 @@ class TaskService:
 
     def tasks(self) -> list[dict]:
         return self.store.tasks()
+
+    def repository_decision(self, task_id: str, question: str, decision: str) -> None:
+        with self.store.transaction() as db:
+            self.workspaces.decide(db, task_id, question, decision)
 
     def accept(self, trigger: Trigger) -> str:
         if not all(isinstance(v, str) and v.strip() for v in
@@ -108,6 +116,9 @@ class TaskService:
         row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         if not row or row["status"] not in ("waiting", "paused") or row["question_id"] != trigger.reply_to:
             raise ValueError("该任务当前没有此待答问题")
+        if db.execute("SELECT 1 FROM repository_requests WHERE task_id=? AND question_id=? AND status='pending'",
+                      (task_id, trigger.reply_to)).fetchone():
+            raise ValueError("请在仓库授权问题上为本任务选择允许或拒绝")
         stage = "route" if row["stage"] == "clarify" else "work"
         db.execute("""UPDATE tasks SET question_id=NULL,stage=?,
                    status=CASE WHEN status='paused' THEN 'paused' ELSE 'queued' END,
@@ -180,11 +191,12 @@ class TaskService:
         task = db.execute("SELECT * FROM tasks WHERE id=?", (target,)).fetchone()
         if task["status"] in ("paused", "failed"):
             # Keep undelivered context together with the instruction that resumes this task.
-            pending = db.execute("SELECT worker_input FROM events WHERE task_id=? AND state='ready' ORDER BY rowid",
-                                 (target,)).fetchall()
+            pending = db.execute("""SELECT worker_input FROM events WHERE task_id=? AND state='ready'
+                                 AND source_instance!=? ORDER BY rowid""", (target, PREPARE)).fetchall()
             if pending:
                 history = "\n".join(row["worker_input"] for row in pending)
-                db.execute("UPDATE events SET state='superseded' WHERE task_id=? AND state='ready'", (target,))
+                db.execute("""UPDATE events SET state='superseded' WHERE task_id=? AND state='ready'
+                           AND source_instance!=?""", (target, PREPARE))
                 db.execute("""UPDATE events SET worker_input=? || worker_input WHERE rowid=(
                            SELECT max(rowid) FROM events WHERE task_id=? AND state='ready')""",
                            ("此前待处理输入：\n" + history + "\n本次指令：\n", draft))
@@ -199,6 +211,12 @@ class TaskService:
         if _block_reason(db, task["source_instance"], task["issue"]):
             return
         db.execute("UPDATE tasks SET hold_reason=NULL WHERE id=?", (target,))
+        question = db.execute("SELECT question_id FROM repository_requests WHERE task_id=? AND status='pending'",
+                              (target,)).fetchone()
+        if question:
+            db.execute("UPDATE tasks SET status='waiting',question_id=?,error=NULL WHERE id=?",
+                       (question["question_id"], target))
+            return
         # An earlier uncertain send must be reconciled before any later input can run.
         db.execute("""UPDATE tasks SET status='queued',stage=CASE WHEN worker_id IS NULL THEN 'route' ELSE stage END,
                    error=NULL,question_id=NULL WHERE id=? AND status IN ('completed','paused','failed')""", (target,))
@@ -225,6 +243,7 @@ class TaskService:
             if not event:
                 return False
             snapshot = self.store.task_view(db, task)
+            self.workspaces.worker_context(task, snapshot)
         output = self.worker.read_turn(snapshot, event["native_session"], event["native_turn"])
         if output is None:
             return False
@@ -255,8 +274,10 @@ class TaskService:
                 return None
             row = db.execute("SELECT * FROM tasks WHERE id=?", (event["task_id"],)).fetchone()
             task = self.store.task_view(db, row)
+            self.workspaces.worker_context(row, task)
             task["continuation"] = bool(event["priority"])
             run_id = identifier()
+            task["runId"] = run_id
             db.execute("UPDATE tasks SET status='running',run_id=? WHERE id=?", (run_id, task["id"]))
             db.execute("""UPDATE events SET state='running',run_id=?,native_session=NULL,native_turn=NULL
                        WHERE source_instance=? AND event_id=?""",
@@ -264,6 +285,9 @@ class TaskService:
             return Run(run_id, task, Trigger(**json.loads(event["data"])), event["worker_input"])
 
     def execute(self, run: Run) -> None:
+        if run.event.source_instance == PREPARE:
+            self.workspaces.prepare(run)
+            return
         task_id = run.task["id"]
 
         def save_session(session_id: str, native_turn_id: str | None = None) -> None:
@@ -327,11 +351,20 @@ class TaskService:
 
     @staticmethod
     def _validate_output(output: WorkerOutput) -> None:
-        if (not isinstance(output, WorkerOutput) or output.kind not in ("question", "result")
+        if (not isinstance(output, WorkerOutput) or output.kind not in ("question", "result", "repository_request")
                 or not isinstance(output.text, str) or not output.text.strip()):
             raise DeliveryUncertain("Worker 已执行，但返回内容无法确认为问题或结果")
+        if output.kind == "repository_request" and (
+                not isinstance(output.repository_id, str) or not 0 < len(output.repository_id) <= 128
+                or len(output.text) > 4000 or output.access not in ("read", "write")):
+            raise DeliveryUncertain("Worker 的仓库请求缺少有效仓库标识或原因过长")
 
     def _publish_output(self, db: sqlite3.Connection, task_id: str, answer: WorkerOutput) -> None:
+        if answer.kind == "repository_request":
+            self.workspaces.request(db, task_id, answer.repository_id, answer.text, answer.access)
+            db.execute("""UPDATE workspace_operations SET state='completed',finished_at=?
+                          WHERE task_id=? AND tool='workspace_request' AND state='pending'""", (now(), task_id))
+            return
         message_id = self.store.add_message(db, task_id, "assistant", answer.text)
         waiting = answer.kind == "question"
         more = db.execute("SELECT 1 FROM events WHERE task_id=? AND state='ready' LIMIT 1", (task_id,)).fetchone()

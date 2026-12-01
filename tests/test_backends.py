@@ -11,7 +11,7 @@ from sa.errors import BackendError
 from sa.routing.deepseek import DeepSeekRouter
 from sa.routing.router import RoutingDecision
 from sa.workers.codex import CodexWorker
-from sa.workers.runtime import DeliveryUncertain
+from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 
 
 class RouterTests(unittest.TestCase):
@@ -42,6 +42,7 @@ class RouterTests(unittest.TestCase):
 PEER = r"""
 import json, os, sys
 mode = sys.argv[1]
+provider = sys.argv[2] if len(sys.argv) > 2 else 'openai'
 def write(obj):
     print(json.dumps(obj), flush=True)
 def reply(obj):
@@ -60,17 +61,19 @@ for line in sys.stdin:
     elif method == 'thread/read':
         assert params == {'threadId': 'native-1', 'includeTurns': True}
         content = 'bad' if mode == 'history_invalid' else '{"kind":"result","text":"confirmed"}'
+        if mode == 'history_repository':
+            content = json.dumps({'kind': 'repository_request', 'text': 'server returns no result', 'repository_id': 'api'})
         turn = {'id':'turn-1', 'items':[{'type':'agentMessage','text':content,'phase':'final_answer'}],
                 'status': 'inProgress' if mode == 'history_running' else 'completed',
                 'itemsView': 'summary' if mode == 'history_summary' else 'full'}
-        reply({'thread': {'id': 'wrong' if mode == 'history_wrong' else 'native-1', 'modelProvider':'openai', 'turns':[turn]}})
+        reply({'thread': {'id': 'wrong' if mode == 'history_wrong' else 'native-1', 'modelProvider':provider, 'turns':[turn]}})
     elif method in ('thread/start', 'thread/resume'):
         assert not mode.startswith('history')
         assert params['approvalPolicy'] == 'never' and params['sandbox'] == 'read-only'
-        assert params['modelProvider'] == 'openai'
+        assert params['modelProvider'] == provider
         resumed = method.endswith('resume')
         session = 'wrong' if mode == 'mismatch' else params.get('threadId', 'native-1')
-        reply({'thread': {'id': session}, 'modelProvider': 'openai'})
+        reply({'thread': {'id': session}, 'modelProvider': provider})
     elif method == 'mcpServerStatus/list':
         reply({'data': [{'name': 'unexpected'}] if mode == 'mcp' else []})
     elif method == 'turn/start':
@@ -80,6 +83,13 @@ for line in sys.stdin:
             sys.exit(0)
         answer = {'kind': 'result' if resumed else 'question',
                   'text': text if resumed else json.loads(text)['description']}
+        if mode == 'repository':
+            snapshot = json.loads(text)
+            assert snapshot['repositoryCatalog'] == [{'id': 'web', 'description': 'browser'}, {'id': 'api', 'description': 'server'}]
+            assert snapshot['repositoryRequests'] == [{'repositoryId': 'web', 'status': 'ready'}]
+            assert params['outputSchema']['properties']['repository_id']['enum'] == [None, 'web', 'api']
+            assert 'PRIVATE_PATH' not in text
+            answer = {'kind': 'repository_request', 'text': 'server returns no result', 'repository_id': 'api'}
         def item(turn, text):
             write({'method':'item/completed','params':{'threadId':session,'turnId':turn,
                    'item':{'type':'agentMessage','text':text}}})
@@ -114,6 +124,18 @@ class CodexTests(unittest.TestCase):
         second = self.run_peer("ok", sessions[0][0], record)
         self.assertEqual((second.kind, second.text), ("result", "新材料"))
         self.assertEqual(sessions, [("native-1",), ("native-1", "turn-1")] * 2)
+
+    def test_registered_repository_request_and_history_use_same_contract(self):
+        self.task.update({
+            "repositoryCatalog": [{"id": "web", "description": "browser", "clone": "PRIVATE_PATH"},
+                                  {"id": "api", "description": "server"}],
+            "repositoryRequests": [{"repositoryId": "web", "status": "ready", "path": "PRIVATE_PATH"}],
+        })
+        expected = WorkerOutput("repository_request", "server returns no result", "api")
+        self.assertEqual(self.run_peer("repository", "native-1", lambda *ids: None), expected)
+        command = [sys.executable, "-u", "-c", PEER, "history_repository"]
+        with patch.object(self.worker, "_argv", return_value=command):
+            self.assertEqual(self.worker.read_turn(self.task, "native-1", "turn-1"), expected)
 
     def test_failed_preflight_never_delivers(self):
         for mode, session in [("unsigned", None), ("mismatch", "native-1"), ("mcp", None)]:
