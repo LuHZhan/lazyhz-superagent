@@ -11,3 +11,4 @@ build/
 .venv/
 /references/*.html
 /references/*_files/
+/.agents/

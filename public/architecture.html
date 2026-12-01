@@ -7,27 +7,29 @@
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <aside>
-    <a class="brand" href="/">SA<span>LazyHz SuperAgent</span></a>
-    <nav class="sidebar-nav" aria-label="主导航">
-      <a href="/">任务工作台</a>
-      <a href="/architecture" aria-current="page">系统架构</a>
-    </nav>
-    <div class="side-bottom">个人本地工作空间</div>
-  </aside>
-  <main>
-    <header>
+  <header class="topbar">
+    <div class="frame topbar-inner">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>LazyHz SuperAgent</a>
+      <nav class="site-nav" aria-label="主导航">
+        <a href="/">任务工作台</a>
+        <a href="/architecture" aria-current="page">系统架构</a>
+      </nav>
+    </div>
+  </header>
+  <main class="frame architecture">
+    <header class="architecture-head">
       <div>
         <h1>系统架构</h1>
-        <p class="muted">可插拔信源 · 独立 Router · Worker 执行层 · 2026-11-30</p>
+        <p class="muted">可插拔信源 · 独立 Router · Worker 执行与工作区 · 2026-12-01</p>
       </div>
       <nav class="architecture-links" aria-label="本页视图">
         <a class="image-link" href="#architecture-diagram">模块职责图</a>
+        <a class="image-link" href="#worker-workspace">Worker 工作区与输出</a>
         <a class="image-link" href="#module-flow">模块流转图</a>
         <a class="image-link" href="#implementation">实现语言与数据类型</a>
       </nav>
     </header>
-    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server。演示模式使用模拟 Agent。外部交付、可选 Trace 和通用订阅仍待实现。</p>
+    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server；默认 SIWC 由 SA 自己管理本人订阅授权，桌面 Codex 不参与认证。SIWC 实现与本地模拟回归已完成，真实本人授权推理尚未验收。外部交付、可选 Trace 和通用订阅仍待实现。</p>
     <figure class="architecture-figure" aria-labelledby="responsibility-title">
       <h2 id="responsibility-title">模块职责图</h2>
       <div class="architecture-legend" aria-label="架构图图例">
@@ -101,7 +103,7 @@
       <rect class="architecture-program" x="680" y="871" width="420" height="39" rx="12" fill="#e8f3ff" stroke="#bed2e4"/>
       <text x="890" y="897" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">WorkerRuntime · 执行适配器</text>
       <rect class="architecture-boundary" x="610" y="925" width="580" height="175" rx="16" fill="#edf5ff" stroke="#8cafd0"/>
-      <text x="900" y="958" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Codex 运行时 · 本地 App Server · 订阅额度</text>
+      <text x="900" y="958" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Codex App Server · SIWC 订阅授权</text>
       <rect class="architecture-state" x="635" y="990" width="245" height="80" rx="16" fill="#fff" stroke="#bed2e4"/>
       <rect class="architecture-state" x="925" y="990" width="240" height="80" rx="16" fill="#fff" stroke="#bed2e4"/>
       <text x="757" y="1023" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Session · 执行会话</text>
@@ -128,8 +130,8 @@
       <text x="395" y="1250" text-anchor="middle" font-size="15" fill="#183c56">分别配置 · 首个为 CODING</text>
       <path d="M395 1095 V1190" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
       <rect class="architecture-endpoint" x="650" y="1185" width="510" height="80" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
-      <text x="905" y="1218" text-anchor="middle" font-size="22" font-weight="700" fill="#183c56">BUG 专用 clone</text>
-      <text x="905" y="1248" text-anchor="middle" font-size="16" fill="#183c56">个人开发主分支 → BUG 分支与 worktree</text>
+      <text x="905" y="1218" text-anchor="middle" font-size="22" font-weight="700" fill="#183c56">Task 专用代码工作区</text>
+      <text x="905" y="1248" text-anchor="middle" font-size="16" fill="#183c56">远端开发分支 → 独立 clone / 旧 worktree</text>
       <path d="M757 1070 V1185" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
       <text x="735" y="1320" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">Fast Path 绕过重复路由判断，不改变 Router → Worker 的协调与执行层级</text>
       <text x="735" y="1351" text-anchor="middle" font-size="16" fill="#183c56">首轮已实现本地问答链路 · 虚线为候选路径 · 真实 BUG 待联调</text>
@@ -150,6 +152,171 @@
       <foreignObject x="775" y="1138" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-workspace" aria-label="修改验证：查看关系详情">修改验证<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
       </svg>
       <figcaption>Task 记录要完成的目标，Assignment 记录谁负责，Worker 是接受委派的 Agent。执行适配器把工作交给首版 Codex 后端。App Server 提供本地运行服务，Session 保存执行上下文，Turn 是其中的一轮执行。</figcaption>
+    </figure>
+    <figure id="worker-workspace" class="architecture-figure workspace-flow" aria-labelledby="workspace-title">
+      <div class="workspace-heading">
+        <div><p class="workspace-eyebrow">WORKER → WORKSPACE → OUTPUT</p><h2 id="workspace-title">Worker 工作区与任务输出</h2></div>
+        <span class="workspace-status">首版已实现 · 真实 Docker 验收通过</span>
+      </div>
+      <p class="workspace-intro">从 Worker 已接受 Task 委派开始。SA 保存授权与工作成果，WorkerRuntime 负责隔离执行，工具结果回到 Worker 后继续修复或形成任务输出。</p>
+      <div class="workspace-scope"><strong>当前实现</strong><span>已实现读取/写入申请、独立 clone、Docker 文件与命令工具、结果保存和面板展示。dynamicTools 已通过模拟 App Server 协议测试，真实订阅 Worker 联调待完成；推送、MR 和人工调试接管属于后续阶段。</span></div>
+      <p class="edge-hint workspace-hint">从上往下阅读；实线表示主流程，虚线表示条件分支。点击连线标签查看已实现接口及验证范围。</p>
+      <div class="workspace-scroll" role="region" aria-label="Worker 工作区与任务输出架构图，可横向滚动" tabindex="0">
+        <svg id="workspace-diagram" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1600" width="1120" height="1600" role="group" aria-labelledby="workspace-svg-title workspace-svg-desc">
+          <title id="workspace-svg-title">从 Worker 到最终任务输出的工作区隔离方案</title>
+          <desc id="workspace-svg-desc">Worker 通过工作区 Tools 请求访问。TaskWorkspaces 核对仓库与 Task 授权，必要时在 localhost 询问一次。获准后准备每 Task 每仓库独立 clone，WorkerRuntime 内部 Docker 执行器按权限挂载。容器内修改和测试的结果返回同一 Worker；需要继续修复时回到受控工具执行，形成结果后由 TaskService 校验、Store 保存，最终在任务对话和选定渠道展示。推送和 MR 是单独授权的后续交付。宿主 Codex 原生工具旁路验证暂缓，不能据此宣称完整 Worker 隔离。</desc>
+          <defs>
+            <marker id="workspace-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#62768a"/></marker>
+          </defs>
+
+          <g class="workspace-node architecture-agent">
+            <rect x="330" y="20" width="460" height="90" rx="14"/>
+            <text class="workspace-node-title" x="560" y="55">Worker · 执行 Agent</text>
+            <text x="560" y="83">入口：Task 目标、材料与已有授权</text>
+          </g>
+          <path class="workspace-arrow" d="M560 110V175"/>
+          <foreignObject x="574" y="126" width="155" height="34"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="workspace-tools-detail">工具调用 <span aria-hidden="true">ⓘ</span></button></div></foreignObject>
+
+          <g class="workspace-node architecture-program">
+            <rect x="330" y="175" width="460" height="110" rx="14"/>
+            <text class="workspace-node-title" x="560" y="210">Workspace Tools · 工作区工具</text>
+            <text x="560" y="239">申请仓库 · 读取文件 · 修改代码 · 执行命令</text>
+            <text class="workspace-small" x="560" y="265">repository_id / access / 相对路径 / 参数</text>
+          </g>
+          <g class="workspace-node architecture-boundary">
+            <rect x="850" y="175" width="250" height="110" rx="12"/>
+            <text class="workspace-side-title" x="975" y="207">Codex App Server 接入</text>
+            <text class="workspace-small" x="975" y="235">dynamicTools · 实验性</text>
+            <text class="workspace-small" x="975" y="260">item/tool/call → SA 回调</text>
+          </g>
+          <path class="workspace-guide" d="M790 230H850"/>
+          <path class="workspace-arrow" d="M560 285V350"/>
+          <text class="workspace-edge-text" x="560" y="323">程序绑定 Task / Worker 身份</text>
+
+          <g class="workspace-node architecture-program">
+            <rect x="330" y="350" width="460" height="110" rx="14"/>
+            <text class="workspace-node-title" x="560" y="385">TaskWorkspaces · 授权与工作区管理</text>
+            <text x="560" y="414">项目范围 ∩ 当前 Task 权限</text>
+            <text class="workspace-small" x="560" y="440">none / read / write · 每次操作重新核对</text>
+          </g>
+          <g class="workspace-node architecture-state">
+            <rect x="20" y="350" width="230" height="110" rx="12"/>
+            <text class="workspace-side-title" x="135" y="383">RepositoryCatalog / Store</text>
+            <text class="workspace-small" x="135" y="412">仓库配置、Task 授权</text>
+            <text class="workspace-small" x="135" y="437">申请原因、版本与准备状态</text>
+          </g>
+          <path class="workspace-guide" d="M250 405H330"/>
+          <g class="workspace-node architecture-endpoint">
+            <rect x="850" y="350" width="250" height="110" rx="12"/>
+            <text class="workspace-side-title" x="975" y="383">localhost · 询问一次</text>
+            <text class="workspace-small" x="975" y="412">pending · 保存申请并释放名额</text>
+            <text class="workspace-small" x="975" y="437">答复后重新校验，继续原 Task</text>
+          </g>
+          <path class="workspace-arrow workspace-conditional" d="M790 390H850"/>
+          <path class="workspace-arrow workspace-conditional" d="M850 430H790"/>
+          <text class="workspace-edge-text" x="945" y="333">缺少授权</text>
+          <path class="workspace-arrow" d="M560 460V535"/>
+          <foreignObject x="575" y="480" width="160" height="34"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="workspace-access-detail">申请读写 <span aria-hidden="true">ⓘ</span></button></div></foreignObject>
+
+          <g class="workspace-node architecture-program">
+            <rect x="330" y="535" width="460" height="110" rx="14"/>
+            <text class="workspace-node-title" x="560" y="570">代码准备 · 每 Task / 每仓独立 clone</text>
+            <text x="560" y="599">远端个人开发分支 → 记录基线 SHA</text>
+            <text class="workspace-small" x="560" y="625">独立 .git · 跨仓尽量保持修复分支名一致</text>
+          </g>
+          <g class="workspace-node architecture-state">
+            <rect x="20" y="535" width="230" height="145" rx="12"/>
+            <text class="workspace-side-title" x="135" y="568">Task 持久化代码目录</text>
+            <text class="workspace-small" x="135" y="597">Task A / editor-web</text>
+            <text class="workspace-small" x="135" y="620">Task A / novel-agent</text>
+            <text class="workspace-small" x="135" y="653">容器回收后仍保留代码改动</text>
+          </g>
+          <path class="workspace-guide" d="M330 590H250"/>
+          <g class="workspace-node architecture-boundary">
+            <rect x="850" y="535" width="250" height="145" rx="12"/>
+            <text class="workspace-side-title" x="975" y="568">Environment · 环境配置</text>
+            <text class="workspace-small" x="975" y="597">固定本机 image ID / 工具链镜像</text>
+            <text class="workspace-small" x="975" y="622">禁止联网 / CPU / 内存 / PID</text>
+            <text class="workspace-small" x="975" y="653">按工具链选择，镜像可复用</text>
+          </g>
+          <path class="workspace-arrow" d="M560 645V720"/>
+          <text class="workspace-edge-text" x="560" y="690">代码引用 + 有效权限 + 环境要求</text>
+
+          <g class="workspace-node architecture-program">
+            <rect x="330" y="720" width="460" height="100" rx="14"/>
+            <text class="workspace-node-title" x="560" y="754">WorkerRuntime · 内部 Docker 执行器</text>
+            <text x="560" y="783">创建或复用实例 · 逐仓生成 ro / rw 挂载</text>
+            <text class="workspace-small" x="560" y="806">准备完成才返回 ready · 隔离细节封装在运行时</text>
+          </g>
+          <path class="workspace-arrow workspace-conditional" d="M975 680V770H790"/>
+          <path class="workspace-arrow" d="M560 820V900"/>
+          <foreignObject x="574" y="841" width="165" height="34"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="workspace-container-detail">隔离执行 <span aria-hidden="true">ⓘ</span></button></div></foreignObject>
+
+          <g class="workspace-node architecture-boundary">
+            <rect x="330" y="900" width="460" height="190" rx="16"/>
+            <text class="workspace-node-title" x="560" y="933">Task 专属 Docker 容器</text>
+            <text class="workspace-small" x="560" y="958">项目文件操作、安装、构建、测试均在容器内</text>
+          </g>
+          <g class="workspace-node architecture-endpoint">
+            <rect x="345" y="980" width="205" height="85" rx="10"/>
+            <text class="workspace-side-title" x="447.5" y="1007">editor-web · 读写</text>
+            <text class="workspace-mono" x="447.5" y="1035">/workspace/editor-web</text>
+          </g>
+          <g class="workspace-node architecture-state">
+            <rect x="570" y="980" width="205" height="85" rx="10"/>
+            <text class="workspace-side-title" x="672.5" y="1007">novel-agent · 只读</text>
+            <text class="workspace-mono" x="672.5" y="1035">/workspace/novel-agent</text>
+          </g>
+          <g class="workspace-node architecture-boundary">
+            <rect x="850" y="900" width="250" height="190" rx="12"/>
+            <text class="workspace-side-title" x="975" y="933">生命周期与隔离边界</text>
+            <text class="workspace-small" x="975" y="965">其他 Task / SA 文件不挂载</text>
+            <text class="workspace-small" x="975" y="990">权限变化：停进程、重建挂载</text>
+            <text class="workspace-small" x="975" y="1015">重启恢复：自动核对权限</text>
+            <text class="workspace-small" x="975" y="1040">人工调试接管：后续阶段</text>
+            <text class="workspace-small" x="975" y="1065">取消：停子进程，保留改动</text>
+          </g>
+          <path class="workspace-guide" d="M790 946H850"/>
+          <path class="workspace-arrow" d="M560 1090V1160"/>
+          <text class="workspace-edge-text" x="560" y="1130">工具结果：退出码、日志、改动与产物引用</text>
+
+          <g class="workspace-node architecture-agent">
+            <rect x="330" y="1160" width="460" height="100" rx="14"/>
+            <text class="workspace-node-title" x="560" y="1196">同一 Worker · 判断与汇总</text>
+            <text x="560" y="1225">结合真实执行结果，继续修复或形成结论</text>
+            <text class="workspace-small" x="560" y="1248">Turn 结束不等于 Task 完成</text>
+          </g>
+          <path class="workspace-arrow workspace-conditional" d="M330 1210H285V255H330"/>
+          <text class="workspace-loop-label" x="270" y="1135">继续调用工具</text>
+          <text class="workspace-loop-label workspace-small" x="270" y="1158">仍经同一授权检查</text>
+          <path class="workspace-arrow" d="M560 1260V1335"/>
+          <foreignObject x="575" y="1280" width="165" height="34"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="workspace-output-detail">形成输出 <span aria-hidden="true">ⓘ</span></button></div></foreignObject>
+
+          <g class="workspace-node architecture-program">
+            <rect x="330" y="1335" width="460" height="100" rx="14"/>
+            <text class="workspace-node-title" x="560" y="1370">TaskService + Store · 校验与保存</text>
+            <text x="560" y="1399">关联原 Task · 保存 WorkerOutput 与工具结果</text>
+            <text class="workspace-small" x="560" y="1423">核对状态、权限与渠道 · 失败和未完成项如实记录</text>
+          </g>
+          <g class="workspace-node architecture-endpoint">
+            <rect x="850" y="1335" width="250" height="100" rx="12"/>
+            <text class="workspace-side-title" x="975" y="1368">可选交付 · 后续阶段</text>
+            <text class="workspace-small" x="975" y="1395">Git / MR · Outbox / ChannelAdapter</text>
+            <text class="workspace-small" x="975" y="1420">SA 另行校验，取得真实回执</text>
+          </g>
+          <path class="workspace-arrow workspace-conditional" d="M790 1370H850"/>
+          <path class="workspace-arrow workspace-conditional" d="M975 1435V1520H790"/>
+          <path class="workspace-arrow" d="M560 1435V1480"/>
+          <g class="workspace-node architecture-endpoint workspace-output-node">
+            <rect x="330" y="1480" width="460" height="100" rx="14"/>
+            <text class="workspace-node-title" x="560" y="1516">任务输出</text>
+            <text x="560" y="1545">结论 · 代码改动 / Artifact · 验证结果 · 未完成项</text>
+            <text class="workspace-small" x="560" y="1568">首版 localhost · 源渠道交付后续接入</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>入口是接受 Task 委派的 Worker，出口是可追溯的任务输出。工具结果先回到 Worker；需要继续执行时重新经过权限检查。任务输出不自动触发推送或 MR。</figcaption>
+      <div class="workspace-caveat"><strong>本图的隔离范围</strong><p>当前描述项目代码的容器执行环境。宿主 Codex 内置工具能否绕过受控入口的验证暂缓；dynamicTools 只负责工具接入，本图不表示已经实现完整 Worker 隔离。</p></div>
     </figure>
     <figure id="module-flow" class="architecture-figure module-flow" aria-labelledby="module-flow-title">
       <h2 id="module-flow-title">模块流转图</h2>
@@ -253,7 +420,7 @@
             <g class="flow-exchange"><text x="707.5" y="387">返回已保存的问题或结果</text><line x1="442" x2="973" y1="395" y2="395" marker-end="url(#flow-execute-arrow)"/></g>
           </svg>
         </div>
-        <p class="flow-note">首轮由独立的 Codex CLI 启动 App Server，使用个人订阅额度。Worker 提问后释放执行名额，原任务进入等待状态。</p>
+        <p class="flow-note">首轮由独立 Codex CLI 启动 App Server。SiwcAuth 校验账号及订阅权限、保护凭据和串行续期，WorkerRuntime 仅向子进程传所需 access token。恢复会话须与原授权账号匹配。Worker 提问后释放执行名额，原任务进入等待状态。</p>
       </section>
       <section class="flow-phase" aria-labelledby="flow-resume">
         <h3 id="flow-resume">从 localhost 答复到原任务续办</h3>
@@ -320,7 +487,7 @@
           <dt>任务需要重新分派</dt>
           <dd>Worker → WorkerRuntime → TaskService → Router。Router 返回新决定，TaskService 校验并更新 Assignment。</dd>
           <dt>代码修复与交付阶段</dt>
-          <dd>Worker → 运行时工具 → BUG 专用 worktree → Artifact。需要交付时，TaskService 校验授权和验证结果，Git / MR 适配器推送分支、创建 MR 并记录回执。</dd>
+          <dd>Worker → 工作区工具 → Task 独立 clone → 实际执行结果。旧 worktree 保留但不进入 Docker。后续交付阶段再由 TaskService 校验授权和验证结果，经 Git / MR 适配器推送分支、创建 MR 并记录回执。</dd>
           <dt>启用 Trace 时</dt>
           <dd>TaskService、Router、WorkerRuntime → 异步发送 TraceEvent 副本 → Trace。任务恢复独立读取 Store 中的业务状态。</dd>
           <dt>按需读取上下文（候选）</dt>
@@ -332,7 +499,8 @@
       <h2 id="implementation-title">实现语言与模块流转</h2>
       <p>SA 本地后台选用 <strong>Python</strong>，工作台使用 <strong>HTML、CSS 和 JavaScript</strong>。同一后台内通过方法参数和返回值传递数据。工作台用本地 HTTP，CODING 与 DeepSeek API 用 HTTPS，WorkerRuntime 与独立的 Codex App Server 用标准输入输出上的 JSON-RPC。</p>
       <h3 id="worker-harness">谁控制 Worker 的 Agent 循环</h3>
-      <p>首版 Python 后台管理任务和授权，通过 WorkerRuntime 提交每个 Turn 的输入、接收结果和恢复会话。使用个人 Codex 订阅的 Worker 由 Codex 在 Turn 内组织模型上下文、驱动工具调用并决定何时结束本轮。</p>
+      <p>首版 Python 后台管理任务和授权，通过 WorkerRuntime 提交每个 Turn 的输入、接收结果和恢复会话。使用个人订阅的 Worker 由 Codex 在 Turn 内组织模型上下文、驱动工具调用并决定何时结束本轮。</p>
+      <p><strong>SiwcAuth · 认证模块：</strong>本人在 OpenAI 页面为 SA 授权 → SA 校验身份与订阅权限并保护凭据 → WorkerRuntime 启动专用 App Server，经 stdio 操作会话。默认 SIWC 与显式 CLI 兼容模式使用分开的状态目录，不自动回退。确认授权、权限或额度错误时停止后续请求，不自动重发任务；独立目录不增加订阅额度，也不构成账号免封保证。真实授权、续期和恢复仍待验收。参见 <a href="https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server">官方接入说明</a>。</p>
       <p>后续需要直接调整上述步骤时，可通过同一 WorkerRuntime 接入自研 Python Harness，在其中编排模型调用、执行工具、将结果带入下一步并判断停止条件。该后端使用的模型接口、认证和额度在接入时单独确定。</p>
       <h3 id="trigger-type">统一输入类型 Trigger</h3>
       <p><code>SourceAdapter</code>（信源适配器）把本平台的一条评论或答复转换为 <code>Trigger</code>，附上所属讨论串的 <code>threadId</code>。统一管线核验身份、范围并去重，再把事件交给 <code>TaskService.accept(trigger)</code>。</p>
@@ -359,6 +527,40 @@
       <p>建议对已明确归属且符合权限的后续材料使用 Fast Path，直接进入原 Worker 队列；新任务、归属不明和必要重新分派交 Router。已明确目标的授权指令在任务内处理并经 SA 校验。Router 可读取全局摘要，不必对每条直通事件都调用模型。</p>
       <p>建议使用 Inline / Spill：当前指令与权限约束直接提供，长正文保存于受控存储，以 ID 和续读入口按需读取。Chain of Recall 沿 Trigger、Thread、任务与 Worker 的关联逐步展开。这些路径尚待确认实现；读取入口必须真实可用，不能只提供无法访问的引用。</p>
       <p>来源：用户提供的第 3.2、3.3 节和附图；<a href="https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg" target="_blank" rel="noopener">《Super-agent 设计探索》原文</a>；<a href="https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md" target="_blank" rel="noopener">SAD 领域模型</a>。原文描述与公开原型实现分别核对。</p>
+    </section>
+    <section id="workspace-tools-detail" class="edge-detail" popover="auto" role="dialog" aria-labelledby="workspace-tools-title">
+      <button type="button" class="edge-close" popovertarget="workspace-tools-detail" popovertargetaction="hide" aria-label="关闭工具调用详情">×</button>
+      <p class="edge-detail-meta">工作区工具 · 已实现，真实模型联调待完成</p>
+      <h2 id="workspace-tools-title">从工具定义到 Python 回调</h2>
+      <p class="edge-direction">Worker → App Server → SA 工具处理函数</p>
+      <p>Codex 接入通过 <code>thread/start.dynamicTools</code> 注册名称、描述和参数结构。模型调用时，App Server 发出 <code>item/tool/call</code>，SA 根据绑定的 Task、Turn 与允许的工具表执行 Python 处理函数，再以原请求 ID 返回工具结果。</p>
+      <p>已提供 <code>workspace_list</code>、<code>workspace_request</code>、<code>workspace_read</code>、<code>workspace_apply_patch</code>、<code>workspace_exec</code> 和 <code>workspace_process</code>。其他 WorkerRuntime 可复用业务处理，分别接入自己的工具接口。</p>
+      <small>dynamicTools 为实验性接口，已做模拟协议验证。申请需要准备或确认时，先记录 pending 并结束原 Turn，再由 TaskWorkspaces 续办；恢复时核对原工具定义。</small>
+    </section>
+    <section id="workspace-access-detail" class="edge-detail" popover="auto" role="dialog" aria-labelledby="workspace-access-title">
+      <button type="button" class="edge-close" popovertarget="workspace-access-detail" popovertargetaction="hide" aria-label="关闭读写申请详情">×</button>
+      <p class="edge-detail-meta">Task 授权 · read / write 分别记录</p>
+      <h2 id="workspace-access-title">申请、授权与环境就绪</h2>
+      <p class="edge-direction">workspace_request → TaskWorkspaces → 工作区准备</p>
+      <p>Worker 提交仓库 ID、<code>read/write</code> 和原因。SA 绑定任务身份并核对项目范围、任务限制与可信批准；范围内直接处理，超出范围在 localhost 问一次。写权限包含读取，仓库元数据可见不代表代码可读。</p>
+      <p>申请状态区分 <code>pending / preparing / ready / denied / failed</code>。获准后准备代码并核对容器，ready 后才可操作。<code>auto_read</code> 省略时沿用 <code>auto_repair</code>，显式空列表不自动授予读取。等待答复先结束 Turn 并释放名额，拒绝写入升级保留原只读权限；新指令可重新发起申请。</p>
+    </section>
+    <section id="workspace-container-detail" class="edge-detail" popover="auto" role="dialog" aria-labelledby="workspace-container-title">
+      <button type="button" class="edge-close" popovertarget="workspace-container-detail" popovertargetaction="hide" aria-label="关闭隔离执行详情">×</button>
+      <p class="edge-detail-meta">Docker 执行环境 · Linux 容器实测通过</p>
+      <h2 id="workspace-container-title">代码独立，环境按需创建</h2>
+      <p class="edge-direction">WorkerRuntime → 内部 Docker 执行器 → Task 容器</p>
+      <p>新 Docker 任务采用每 Task、每仓独立 clone。旧 worktree 保留原路径，不自动迁移或挂进容器。各仓拥有独立 Git 元数据；不同容器的 <code>/workspace</code> 可以同名，但绑定不同 Task 的代码目录。</p>
+      <p>按仓挂载 ro/rw，非 root、只读 rootfs、禁止联网，并限制 CPU、内存、PID 和临时目录。不挂载其他 Task、SA 文件或 Docker 控制接口；依赖预装于镜像。同 Task、同环境可复用实例；首版没有磁盘配额、Windows 容器或 GUI 调试。</p>
+      <small>权限变化需停止受影响操作并重新准备挂载。取消必须终止实际子进程。重启自动核对权限与实例，不重复索要已有授权。</small>
+    </section>
+    <section id="workspace-output-detail" class="edge-detail" popover="auto" role="dialog" aria-labelledby="workspace-output-title">
+      <button type="button" class="edge-close" popovertarget="workspace-output-detail" popovertargetaction="hide" aria-label="关闭任务输出详情">×</button>
+      <p class="edge-detail-meta">任务输出 · 产物与外部交付分别记录</p>
+      <h2 id="workspace-output-title">真实执行结果如何变成任务输出</h2>
+      <p class="edge-direction">容器结果 → Worker → TaskService / Store → 任务对话</p>
+      <p>工具返回实际退出码、stdout/stderr、文件内容或修改结果。Store 按 Task、Turn 和调用标识保存操作及状态，重启后未确认的操作标为 uncertain，不盲目重放。Worker 判断是否继续修复、提问或形成结论；TaskService 保存 WorkerOutput，localhost 展示任务对话及工作区执行记录。通用 Artifact 索引仍属后续阶段。</p>
+      <p>推送、MR 和源渠道发送另经权限校验，实际回执才能作为交付结果。受阻或失败同样保留真实结果，不能把“已申请”显示为“已交付”。Trace 可以旁路观察，主流程的业务记录不依赖 Trace。</p>
     </section>
     <section id="edge-source" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-source">
       <button type="button" class="edge-close" popovertarget="edge-source" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
@@ -461,7 +663,7 @@
       <p class="edge-detail-meta">工作区操作 · 后续修复阶段</p>
       <h2 id="edge-title-workspace">修改验证</h2>
       <p class="edge-direction">Worker → BUG 专用 clone / worktree</p>
-      <p>SA 从 BUG 专用 clone 的个人开发主分支准备任务分支和 worktree，将目录与权限作为执行环境传给 WorkerRuntime。Worker 通过运行时文件和命令工具修改、验证，获得可引用的补丁、提交或报告等 Artifact。SA 将产物关联回 Task。</p>
+      <p>启用 Docker 后，SA 从已推送的个人开发分支为每 Task、每仓库建立独立 clone，经工作区工具传入获准目录和权限。容器执行文件修改与验证，实际结果关联回 Task；旧 worktree 保留原路径。完整 Artifact 核验与外部交付仍属于后续阶段。</p>
       <small>修复阶段采用此边界。首轮只验收信源、问答和原任务续办。</small>
     </section>
   </main>

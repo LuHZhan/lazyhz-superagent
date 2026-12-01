@@ -114,7 +114,7 @@ openspec/
 - 中文沟通，技术术语保留 English。
 - 使用 Windows + PowerShell，命令注意 shell 差异。
 - 大改动（超过三个文件或涉及架构）先给方案再动手。
-- Git 提交规范以 [AGENTS.md](AGENTS.md#git-提交) 为准。保留 Conventional Commits 类型，以中文写标题和正文，说明改动、原因、预期、回归结果。
+- Git 提交规范以 [AGENTS.md](AGENTS.md#git-提交) 为准。标题和正文使用英文 Conventional Commits，说明改动、原因、预期、回归结果。
 - TypeScript 默认 strict，Python 默认 type hints。
 - 分析实际错误、警告或异常时，提供精确证据、原因、影响、修复和预防方法。
 - 验证与变更风险相称；纯文档修改核对内容与一致性，不为了流程增加无关代码或测试。

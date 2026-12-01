@@ -8,7 +8,7 @@ Source/Channel、Assignment、Session/Turn、Outbox/Delivery Receipt 已确认�
 
 ### 目标与范围
 
-首版采用个人本地运行。CODING 是首个可选信源，经统一信源管线接入任务管理。Router 使用 DeepSeek API。Worker 通过 SA 专用的 Codex CLI 启动 App Server，使用个人 Codex 订阅额度，配置与桌面 Codex 隔离。这是 ARCH-01 的目标设计，混合后端仍待联调。
+首版采用个人本地运行。CODING 是首个可选信源，经统一信源管线接入任务管理。Router 使用 DeepSeek API。Worker 通过 SA 专用的 Codex CLI 启动 App Server，使用个人 Codex 订阅额度，配置与桌面 Codex 隔离。2026-12-01 确认默认由 SA 自己发起 Sign in with ChatGPT（SIWC），在官方页面取得本人身份和订阅使用授权，再交给专用 App Server 执行；混合后端与真实授权仍待联调。
 
 ### 结构与流程
 
@@ -41,14 +41,14 @@ flowchart TB
   subgraph L[下层：执行层]
     W[Worker · 负责 Task 的 Agent 实体]
     A[WorkerRuntime · 执行适配器]
-    C[Codex App Server · 首版由 Codex CLI 启动]
+    C[Codex App Server · 首版由 Codex CLI 启动\nSIWC 授权使用本人订阅]
     E[Codex 原生执行会话]
     W --> A --> C --> E
     E <--> H[(Codex 会话历史)]
   end
   R -->|SA 校验分派并记录 Assignment| W
   T -.->|候选 Fast Path：补充材料按现有委派投递| W
-  E --> G[专用 clone 下的 BUG worktree]
+  E --> G[工作区 Tools → Docker\n每 Task、每仓独立 clone]
   W -->|必要的重新分派请求| R
   W -->|提问、结果、交付请求，经适配层| V[SA 权限与状态校验]
   V -->|本地提问与结果| D
@@ -64,6 +64,18 @@ flowchart TB
 ```
 
 ### 规则与边界
+
+- **AUTH-05（2026-12-01 已确认）**　SA 使用自己的 SIWC 授权，桌面 Codex 不参与登录或令牌续期。在 OpenAI 页面登录和允许使用订阅额度是两项权限。SA 校验成功后才启动订阅请求；凭据保存在仓库外的专用目录，Windows 使用当前用户加密和访问权限保护，不进入模型材料或日志。SA 与桌面仍共用账号的订阅限额。
+
+  每个原生会话绑定建立时的授权账号，换账号不能直接续用旧会话。续期由 SA 统一处理，新回合使用新的 access token。确认授权失效、权限拒绝或额度限制时停止请求并保留任务，由你处理后恢复；不自动重发已经送出的任务，也不切换其他账号或计费方式。`--auth-status` 只显示本地摘要，`--logout` 停止本地使用并尝试撤销远端会话。旧 CLI 托管登录仅供显式选择，不能作为失败后的自动回退。
+
+  这个方案有[官方适用范围](https://developers.openai.com/siwc/token-sharing-open-source)及[App Server 接入说明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)，但不能承诺账号绝不受限或封禁。官方接入仍受模型、账号、地区、额度和 [Preview 功能限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)约束。SIWC 解决认证和订阅授权，不替代 Worker 工作区沙箱。
+
+- **REPO-01（代码仓库范围）**　一张 BUG 可能同时涉及多个仓库。例如，编辑器界面和后端可能各有一处需要修复。当前 CODING 单据缺少可靠的所属模块或客户端字段，你可以在 `@SA` 指令或任务对话里补充线索。需要跨仓修复时，各仓库的修复分支尽量同名，方便你对照查看。
+
+  **多仓工作区（已通过双仓本地验收）。** 你在 SA 根目录的 `.sa/repositories.toml` 按 CODING 项目指定允许自动修复、只读参考的仓库，并登记各仓用途、BUG 专用 clone 路径、CODING 远端和个人开发分支。受理和纯文字问答无需准备代码。启用 Docker 后，真正申请读写时按 Task、仓库创建独立 clone；已通过真实容器的文件操作与命令验收，真实业务 BUG 的模型修复和 MR 交付仍待联调。
+
+  例如，前端和后端都在项目的自动修复名单里。你说「修这张 BUG」，Worker 查明后端也要改，SA 核对本次任务授权后直接为后端准备或复用本任务的工作区，并记录纳入原因。如果后端在名单外，或你说过「只改前端」，Worker 在本任务选定的渠道问一次。等你明确同意扩大这张任务的范围，SA 才为后端准备可写工作区。重启后仍能看到原记录或回答原问题。旧 worktree 保留，不自动迁移到 Docker。
 
 - **DELIVERY-01（2026-11-26 已确认）**：Worker 负责具体任务的提问、结果和交付请求；SA 核对目标任务、授权、状态、验证结果和选定渠道，再经 Git / MR 或 Outbox / Channel 执行并记录回执。Router 只负责分发和必要的重新分派，不负责改写任务回复或审批任务内步骤。Router 不可用本身不阻塞已归属、已获准的任务输出；需要重新分派的部分等待恢复。请求无效或授权不足时保留记录，不执行受限动作。默认 localhost、一问一次、推送限制、简短回评规则保持有效；重试沿用原发送记录，不重新生成回复。
 
@@ -88,9 +100,13 @@ SAD 原文描述 Thread 与 Worker 的多对多关系。公开原型用 Thread �
 
 ### 当前状态
 
-首轮 Python 版本已接入 CODING 轮询和本地任务问答。用 `python -m sa --mode demo --open` 可试用模拟 Agent，真实模式接 DeepSeek Router 和 Codex Worker。任务等待时可以重启后台，回到同一个问题作答。结果不明时，已记录的原生会话和回合可用于只读核对。真实 BUG 和订阅仍待联调。通用多对多订阅、按需读取上下文、Trace、代码修复和 MR 属于后续范围。[运行说明](../../../README.md)
+**SIWC 本轮状态（2026-12-01）：** 已实现默认 SA 自有授权。全量 Python 回归 148 项（146 通过、2 条件跳过），已包含最终停止顺序及入口集成变更。模拟验证覆盖错误回调、身份和权限不符、令牌轮换、账号切换、401/403/429 停止，以及临时 Windows DPAPI/访问权限。运行中退出或重登会停止本机执行，需重启 SA 后手动继续；已送达 OpenAI 的请求无法撤回。真实本人授权、订阅模型推理、自然续期、撤销及恢复仍待验收。此前 CLI 托管登录的测试不能替代这些验收。
 
-监听先按处理人筛选 BUG，再逐单读取评论。受理一条指令时，SA 先保存它，Router 在后台判断它属于哪个任务，下一条评论可以继续进入。上一回合结果不明时，新材料保留在原任务，核对后再推进。演示模式下，可以在同一张 BUG 中用「另建任务：目标」创建第二个 Task，收到归属澄清时直接回复候选 Task ID。
+首轮 Python 版本已接入 CODING 轮询和本地任务问答。用 `python -m sa --mode demo --open` 可试用模拟 Agent，真实模式接 DeepSeek Router 和 Codex Worker。任务等待时可以重启后台，回到同一个问题作答；结果不明时只读核对已记录的原生回合。2026-12-01 已实现多仓读写申请、独立 clone、Docker 执行和业务结果持久化，并通过真实 Linux 容器验收。Codex 动态工具仅完成模拟协议验证，真实 BUG 与订阅模型整链仍待联调。通用多对多订阅、按需读取上下文、Trace、真实业务修复和 MR 交付仍有后续工作。[运行说明](../../../README.md)
+
+**POLL-02 监听范围。** 你可以只监听分给自己的 BUG，也可以加上一位同事，只有你发的 `@SA` 指令能触发任务。Python 后台按 CODING 用户 ID 核对身份。你可以在项目的 `.env.local` 填写本人 ID 和处理人名单，同一 ID 写两次仍按一人计算。下一轮扫描会读取修改后的配置，进程中显式设置的非空同名值优先。若名单无效，本轮暂停扫描，工作台提示原因。
+
+SA 先按处理人筛选 BUG，再逐单读取评论。受理一条指令时，SA 先保存它，Router 在后台判断它属于哪个任务，下一条评论可以继续进入。上一回合结果不明时，新材料保留在原任务，核对后再推进。演示模式下，可以在同一张 BUG 中用「另建任务：目标」创建第二个 Task，收到归属澄清时直接回复候选 Task ID。
 
 设计讨论依据《Super-agent 设计探索》本地保存版第 3.2、3.3 节。SAD 原型允许一个 Thread 关联多个 Ticket，细节见其领域模型。[微信原文](https://mp.weixin.qq.com/s/zoS7GlReWPhfCjENGxXCdg) · [公开原型领域模型](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md)
 
@@ -119,9 +135,57 @@ Trace 已单独定稿，定义见[术语表](../../../GLOSSARY.md)。上表五�
 
 建议将交付作为 Worker 可调用的受控工具。Delivery Request 表示提交的业务请求；Tool 是提交入口，两者并不冲突。此前 DELIVERY-01 已确认谁负责请求及校验，并未确定工具名称、参数或协议。候选流程为 Worker 调用工具 → SA 接收并校验请求 → 执行交付 → 返回真实状态；工具返回“已受理”不能当作“已交付”。
 
-后端变化影响工具如何暴露、工作区如何操作、会话如何恢复，不应改变 SA 对任务、授权与交付结果的业务定义。DeepSeek API 需要宿主实现工具执行循环和文件/测试能力；Codex CLI / App Server 使用其原生工具及外部 MCP，动态工具为另一实验性候选；DSH 使用其宿主工具机制。具体后端未具备工具或工作区能力时应明确报告，不从自然语言“修好了”推断存在真实产物或已经推送。
+后端变化影响工具如何暴露、工作区如何操作、会话如何恢复，不应改变 SA 对任务、授权与交付结果的业务定义。DeepSeek API 需要宿主实现工具执行循环和文件/测试能力；Codex CLI / App Server 可通过动态工具或外部 MCP 接入，当前工作区方案优先验证实验性 `dynamicTools`，具体交付工具仍暂缓；DSH 使用其宿主工具机制。具体后端未具备工具或工作区能力时应明确报告，不从自然语言“修好了”推断存在真实产物或已经推送。
 
 ### Worker 的运行方式与首版选择
+
+**Worker 换后端时，Task 的权限跟着任务走（AUTH-02）。** 例如一张 BUG 允许修改 Editor Web、只读查看 Python Agent，SA 就把这两个仓库各自的范围交给执行适配器。由各自的 `WorkerRuntime` 在实际读写和执行命令处落实隔离。当前受控工作区工具已通过 Docker 验收，其他后端仍须分别验证。恢复时核对已有权限是程序检查，不要求你重复批准。
+
+**当前 Docker 范围。** SA 在 Windows 上运行，受控工作区命令进入离线 Linux 容器。首轮验证 Python 镜像；Web、Go 等工具链需准备对应镜像再验收。Windows 容器、GUI、VS Code 调试接管、Web 预览、联网安装依赖及空闲实例预热均未实现。
+
+### Worker 工作区方案（AUTH-02 / REPO-01，2026-12-01 已实现并分层验收）
+
+**工作区归 Task，Worker 使用它，WorkerRuntime 落实隔离。** 已实现仓库登记、逐仓 `read/write` 申请、独立 clone、Docker 文件读写及命令执行。`.sa/environments.toml` 存在或设置进程环境变量 `SA_WORKSPACE_EXECUTION=docker` 时启用，显式设为 `disabled` 时关闭；该开关不读取 `.env.local`。任务代码放在当前数据目录的 `workspaces` 下；旧 worktree 不自动迁移或挂入容器。配置样例与 PowerShell 命令见 [README](../../../README.md#在-docker-中执行工作区操作)。
+
+页面视图见 [Worker 工作区与任务输出](http://127.0.0.1:4310/architecture#worker-workspace)。入口是 Worker，出口是 SA 保存的工具实际结果和任务说明；Docker 表示受控项目执行环境，完整宿主 Worker 隔离另行验收。
+
+```mermaid
+flowchart TD
+    W[Worker] --> T[工作区 Tools]
+    T --> A[SA / TaskWorkspaces\n核对身份、仓库与 Task 授权]
+    A -->|权限不足，原任务只问一次| U[localhost 待答问题]
+    U --> A
+    A -->|获准后准备| G[宿主受控 Git\n每 Task、每仓独立 clone / 基线 SHA]
+    G --> R[WorkerRuntime 内部\nDocker 执行器]
+    A -->|已有授权的读写与命令| R
+    R --> C[本 Task 的 Linux 容器\n逐仓 ro / rw，独立临时目录]
+    C -->|工具结果、日志与改动| O[Worker 形成任务结果]
+    O -->|需要继续执行| T
+    O --> V[SA 核对任务并保存\n工具实际结果 / Worker 说明]
+    V --> F[当前任务输出\n结论 / 操作证据 / 待处理事项]
+```
+
+以“修 Editor Web、参考 Python Agent”为例，Worker 申请前端 `write`、后端 `read`。SA 按项目范围和当前任务约束判断；获准后准备固定基线的独立代码副本，并核对或创建容器，成功才标为 `ready`。两仓分别挂到 `/workspace/editor-web` 和 `/workspace/novel-agent`。各 Task 可以使用同样容器路径，但宿主代码目录不同。其他 Task、SA 程序和凭据不放入该容器。Router 继续只负责分发和重新分派。
+
+| 关注点 | 当前实现与边界 |
+| --- | --- |
+| 权限 | 读取和写入分别记录，`write` 包含 `read`；`auto_read` 未配置时沿用 `auto_repair`，可单独配置只读参考仓。任务的明确范围仍优先，超范围只问一次 |
+| Worker Tools | 已提供 `workspace_list/request/read/apply_patch/exec/process`。模型提交仓库 ID、相对路径和原因，Task 身份和宿主路径由 SA 绑定，不能自行指定挂载 |
+| 环境一致性 | 仓库引用环境 ID，环境文件指定镜像与资源上限；只使用本地已有镜像并记录 image ID、代码 SHA。依赖和工具链须预先准备，SA 不自动下载镜像 |
+| 容器 | 按 Task 和环境创建，逐仓只读或可写挂载；非 root、只读根文件系统、禁止提权、CPU/内存/PID 与临时目录限制。没有磁盘配额 |
+| 网络 | 目前只支持 `network=none`；不挂 Docker socket、SA 管理目录或平台凭据。模型服务本身仍按原接入方式联网 |
+| Git | Docker 路径按 Task、仓库各建独立 clone；旧 worktree 保留且不自动容器化。本地 Git 不等于远端交付，推送和 MR 仍未实现 |
+| 权限变更 | 停止受影响操作，按最新权限重建挂载后继续。撤销读取只能阻止后续读取，已经进入模型上下文的信息无法靠卸载目录撤回 |
+| 人工调试 | 调试接管、GUI、端口预览及 Windows 执行环境尚未实现；后续需单独验收暂停写入与恢复 |
+| 恢复与回收 | 自动核对 Task、授权、代码路径和容器配置，匹配才复用；不要求你重复授权。任务取消应终止实际执行进程并保留改动；Trace 关闭不影响这些记录 |
+
+**Codex 工具接入已通过 `dynamicTools` 模拟协议验证。** SA 注册工具，处理 `item/tool/call` 并回传结果；申请或升级权限时先记录申请，再确认当前 Turn 结束，保存问题并释放名额。中途断开时可以核对原生 Turn 终态，恢复已保存的申请。拒绝后保留原限制，用户发来新指令时可重新核对授权。该实验性接口尚未与真实订阅模型联调；宿主原生工具完整隔离继续暂缓。
+
+工具结果按 Task、本轮运行和调用 ID 保存，再回到 Worker 用于继续执行或形成结论。同一轮重复通知复用原结果，不会因另一轮碰巧使用相同调用 ID 而误取旧记录。当前能查询实际文件与命令操作结果；完整 Artifact 核验、报告归档和远端交付仍需后续实现。产物存在不代表已推送或创建 MR。
+
+**本次实际验收。** 使用两个真实本地 Git 远端，跑通审批、独立 clone、容器读取、修改和执行；验证同 Task 只读依赖拒写、Task A/B 目录隔离、非 root、只读根目录、无网络与 Docker socket、路径及符号链接防越界、超时子进程终止、重启复用和权限变化重建，源码改动保留。操作结果保存到业务库，未依赖 Trace。可复现用例为 `tests/test_workspace_docker.py`，需显式设置 `SA_DOCKER_TESTS=1`。真实订阅模型、业务项目测试和交付仍待后续验收，当前不宣称全功能或生产就绪。技术细节见 [Worker 工作区与 Docker](design.md#worker-workspace)。
+
+### Worker 执行与接口
 
 **两层循环分别由谁控制。** 首版由 Python 决定何时给 Worker 开始下一轮、何时等待你答复、何时根据任务状态续办。一次 Codex Turn 内部如何调用模型、执行工具并决定结束，由 Codex Harness 管理。如果要试验“每次工具执行后如何选上下文、要不要再次调用模型”，后续可让自研 Python Harness 实现同一个 `WorkerRuntime`，直接管理该循环。该后端的模型接入与额度另行选择。
 
@@ -136,13 +200,13 @@ Trace 已单独定稿，定义见[术语表](../../../GLOSSARY.md)。上表五�
 
 **Worker 有自己的业务身份，通过统一执行接口工作。** 首轮按 BUG 问答来定义接口。SA 把目标和材料交给负责的 Worker，保存它的问题，在用户回答后把答复送回同一任务。Codex 适配器负责启动或恢复执行会话，把回复和执行事件交回 SA。其他运行时的能力等实际接入时再细化。
 
-对于首版的 Codex Worker，SA 可以分别设置长期角色指令和本轮输入，指定工作目录与沙箱，恢复指定会话，并约定答案的结构。现有原型以只读工作区运行，限定回答为提问或结果。Codex 还提供模型选择、Skill、MCP 工具、回合中断和流式执行事件等入口。每轮使用哪些材料、怎样压缩历史以及最终发送给模型的上下文由 Codex 运行时组装。具体字段和原型覆盖情况见 [工程设计](design.md#worker-接口与首轮验收)。
+对于首版的 Codex Worker，SA 可以设置长期角色指令和本轮输入，恢复指定会话，并约定答案结构。启用 Docker 时接入动态工作区工具；宿主 App Server 仍使用材料分析目录，独立 clone 通过受控工具操作。工具注册与回传已通过模拟协议验证，真实模型仍待验收。每轮材料选择、历史压缩和最终模型上下文由 Codex 运行时组装，完整宿主隔离按前述边界暂缓。
 
 ---
 
 ## 历史记录
 
-以下保留早期需求讨论及 TypeScript 原型快照。当前 Python 首轮的实现范围、授权和联调进展见[当前状态](#当前状态)。双方都由 Codex 承担、所有输入都经过 Router，是早期方案。授权、渠道和交付规则的有效修订见各条目标识。
+以下保留早期需求讨论及 TypeScript 原型快照，包括曾固定两名处理人的配置。当前 Python 首轮允许只配置本人，具体监听范围与联调进展见[当前状态](#当前状态)。双方都由 Codex 承担、所有输入都经过 Router，是早期方案。授权、渠道和交付规则的有效修订见各条目标识。
 
 2026-11-12，用户授权构建首版，TypeScript 原型在当时的 `feat/channel-prototype` 分支完成了本地演示，覆盖任务受理、一次提问和原任务续办。当时真实 CODING、专用 Codex 登录和端到端恢复仍待联调。
 
@@ -169,7 +233,7 @@ CODING 适配器按单项目、两位处理人及本人指令筛选，约 60 秒
 
 2026-11-02：用户确认首先接入腾讯 CODING 的 BUG 单。本轮调查 API、Webhook、SDK 并给出接入方案，不编写代码。
 
-**REPO-01 仓库托管（已确认）**：用户确认代码仓库也在 CODING。BUG 来源与代码托管平台均为 CODING；SAD 的 GitHub 接入只作为实现参考。具体项目到仓库的映射、访问凭据及平台权限配置仍待明确；自动交付的产品授权见 AUTH-04。
+**REPO-01 仓库托管（已确认）**：用户确认代码仓库也在 CODING。BUG 来源与代码托管平台均为 CODING；SAD 的 GitHub 接入只作为实现参考。项目仓库名单及任务授权遵循上文「多仓自动修复」。实际仓库路径、分支、访问凭据和平台权限留待本机配置；自动交付的产品授权见 AUTH-04。
 
 ## 2. 结构与流程
 
@@ -371,6 +435,6 @@ D1–D5 均已确认。用户接受离线期间尚未受理且已转出处理人
 
 联调材料包括团队和项目、两位处理人的 ID、用户本人的指令账号、真实 BUG 链接及必要的访问配置，按联调需要提供。具体 BUG 已约定由用户联调时选择。
 
-代码修复与 MR 阶段再确定仓库映射、开发主分支和专用 clone 路径、验证标准、依赖准备、资源限制、worktree 清理、其他已结束任务的重开及跨 BUG 依赖。
+代码修复与 MR 阶段需要填入各仓的实际开发分支和专用 clone 路径，核验多仓授权，并确定验证标准、依赖准备、资源限制、worktree 清理、其他已结束任务的重开及跨 BUG 依赖。
 
 参考依据：`dsh-superagent-prototype/README.md`、`docs/001-domain.md`、`src/sources/kind.ts`、`docs/008-cookbook.md`（后三项均位于参考仓库内）。

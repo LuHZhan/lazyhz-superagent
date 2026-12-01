@@ -20,48 +20,112 @@ python -m sa --mode demo --open
 
 ### 接入真实平台
 
-1. 在本机配置 `DEEPSEEK_API_KEY`，按下文「CODING 联调配置」设置项目和只读访问凭据。Router 默认使用 `deepseek-flash`，可用 `SA_DEEPSEEK_MODEL` 指定模型。
-2. 把 `SA_CODEX_BIN` 设为独立 Codex CLI 可执行文件的绝对路径。Windows 可用下面的命令查找独立 npm 安装，再登录 SA 专用目录。
+1. 在启动 SA 的 PowerShell 中配置 `DEEPSEEK_API_KEY`，按下文「CODING 联调配置」设置项目、账号和访问凭据。Router 默认使用 `deepseek-flash`，可用 `SA_DEEPSEEK_MODEL` 指定模型。
+2. 安装本项目依赖后，`SA_CODEX_BIN` 告诉 SA 去哪里找到独立安装的 `codex.exe`。默认使用 SA 自己的 Sign in with ChatGPT（SIWC）授权：在系统浏览器的 OpenAI 页面登录，并允许 SA 使用订阅额度。随后 SA 启动专用 App Server；桌面 Codex 不参与这次认证。
 
 ```powershell
+python -m pip install -e .
 $env:SA_CODEX_BIN = (Get-ChildItem "$env:APPDATA/npm/node_modules/@openai/codex" -Filter codex.exe -File -Recurse | Select-Object -First 1).FullName
+$env:SA_CODEX_AUTH_MODE = 'siwc'
 python -m sa --login
-python -m sa --mode live --open
+python -m sa --auth-status
+python -m sa --mode live --port 4311 --open
 ```
 
-3. 开始监听后，由本人在指定项目、分给两名指定处理人之一的开放 BUG 下发 `@SA 请排查读档崩溃`。面板中遇到真正需要补充的材料时，直接在原任务回答。默认每 60 秒轮询一次，普通执行名额由 `SA_WORKERS` 设置，默认 3 个，人工答复另有 1 个名额。
+3. `live` 表示用真实 CODING、DeepSeek 和 Codex 处理任务。打开的 Python 工作台地址为 `127.0.0.1:4311`。如果 Node 演示已占用默认端口 4310，两个工作台可以同时使用。端口号由启动参数决定。
+4. 首次联调时，等 Python 工作台显示 CODING 的「最近成功扫描」时间，再由本人在范围内的开放 BUG 下发 `@SA 请排查读档崩溃`。首次监听会跳过更早的历史指令。Worker 需要补充材料时，在本地原任务回答。默认约 60 秒扫描一轮，普通执行名额由 `SA_WORKERS` 设置，默认 3 个，人工答复另有 1 个名额。
 
-此入口使用单独的 CLI 托管订阅登录。默认 Codex 状态目录为 `%LOCALAPPDATA%\LazyHzSuperAgent\codex-home`，可用 `SA_CODEX_HOME` 指定 SA 专用目录。DeepSeek 和 CODING 凭据只供各自适配器使用。真实 BUG、本人订阅推理和凭据续期仍需联调，SA 自有 Sign in with ChatGPT 授权属于另一条接入路径。首轮只读排查及本地问答，代码修复和 MR 留待下一轮。
+SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows 使用当前用户 DPAPI 加密和访问权限保护；其他系统使用受限文件权限。凭据与源码、模型输入、浏览器存储、日志分离。SIWC 的 Codex 状态目录默认是同级 `codex-home-siwc`；显式配置 `SA_CODEX_HOME` 时使用其 `siwc` 子目录，不能指向桌面 Codex 目录。App Server 子进程只取得本次所需的 access token，续期由 SA 串行处理。DeepSeek 和 CODING 凭据只供各自适配器使用。四项 `SA_CODEX_*` 设置可写入 `.env.local`，进程环境优先，见[无凭据配置示例](examples/siwc.env)。
+
+`python -m sa --auth-status` 查看本地授权摘要，不执行模型请求；`python -m sa --logout` 停止本地使用并尝试撤销远端可续期会话。订阅使用权限缺失、授权失效、权限拒绝或额度受限时，停止相关请求并保留任务，不自动重发输入、不切换账号或计费路径。登录成功不等于模型可用；真实授权、短请求、续期与恢复仍需联调。
+
+只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。`SA_CODEX_MODEL` 可指定需要验证的模型；可选模型列表本身不能证明账号有权限。SIWC 实现与本地模拟回归已完成，真实本人授权推理尚未验收。未启用工作区工具时用于材料分析和本地问答；真实业务修复与 MR 交付仍待验收。
+
+运行中的 Worker 会检查本地授权变化，观察到退出、重登或暂停后终止本机 App Server。已经送达 OpenAI 的请求无法撤回。权限或额度问题解除后，重新授权并重启 SA；任务仍需手动继续，结果不明的回合先核对，不能直接重发。工作台「接入状态」显示授权及重启要求。
+
+2026-12-01 验证：全量 Python 回归 148 项（146 通过、2 条件跳过），已包含最终停止顺序与入口集成变更；Node 原型 4 项通过。独立 CLI 0.166.0 的 SIWC 配置通过 strict 校验；wheel 构建通过。上述验证使用模拟 OAuth/stdio 与临时受保护文件，不代表真实订阅请求成功。
+
+官方明确记录了[本地应用订阅授权](https://developers.openai.com/siwc/token-sharing-open-source)和[SIWC 接入 App Server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)。SA 按这些公开流程实现，并遵守[凭据保护](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)和[错误恢复规则](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)。独立目录隔离本机状态，同一账号的订阅额度仍共享；不能据此承诺账号绝不会被限制或封禁。此路径有 [Preview 功能限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，例如不支持 Responses `tool_search`。
 
 ### CODING 联调配置
 
-适配器按现有公开文档实现，目标团队的返回结构、分页和富文本评论尚待真实接口核验。无法识别的响应会显示错误，保留已接收任务。联调前提供一个项目、本人账号 ID、两位处理人 ID，以及项目中全部关闭状态 ID。
-
-在项目根目录打开或新建 `.env.local`，把 CODING 个人访问令牌填在等号右侧并保存。此文件是本机明文配置，Git 已忽略它。
+在项目根目录的 `.env.local` 填入团队实际的项目名、CODING 用户 ID 和关闭状态 ID。下面用示例数字演示只监听分给本人（ID 为 101）的 BUG。监听另一位同事的 BUG 时，把处理人名单改成例如 `101,202`。两种配置都只有指定的本人账号能发起任务。
 
 ```dotenv
 CODING_TOKEN=
+CODING_PROJECT=your-project
+CODING_ENDPOINT=https://e.coding.net/open-api
+CODING_AUTHOR_ID=101
+CODING_ASSIGNEE_IDS=101
+CODING_CLOSED_STATUS_IDS=3
 ```
 
-Python 后台和本地核对脚本 `.sa/check_coding.py` 都按这个顺序取个人令牌：先用当前进程中非空的 `CODING_TOKEN`，其次用 `.env.local` 中的值，最后读取 Windows 当前用户的 DPAPI 密文 `.sa/coding-token.dpapi`。偏好加密保存时，可在项目根目录运行 `python -m sa --save-coding-token`。
+Python 后台每轮扫描开始时一并读取 `CODING_AUTHOR_ID` 和 `CODING_ASSIGNEE_IDS`。处理人名单去重后须有 1～2 个 ID，并且包含本人。保存文件后，新名单从下一轮生效。运行中配置有误时，本轮跳过扫描，面板显示原因，修改后后台会再试。每项配置都优先使用进程中非空的同名环境变量。如需通过文件调整账号，请仅在文件中设置相应字段。项目、接口地址和关闭状态在启动时读取。
 
-`.env.local` 当前只读取 CODING 个人令牌。下列连接参数仍通过 PowerShell 设置。使用 CODING 项目令牌进行 Basic 认证时，另在环境中显式设置 `CODING_USERNAME` 和 `CODING_TOKEN`。旧 Node.js 原型沿用环境变量。
+`.env.local` 是 Git 忽略的本机明文文件。个人令牌优先取进程中的非空 `CODING_TOKEN`，其次取文件中的值，最后尝试 Windows 当前用户的 DPAPI 密文 `.sa/coding-token.dpapi`。运行 `python -m sa --save-coding-token` 可用加密文件保存个人令牌。本地核对脚本 `.sa/check_coding.py` 使用同样的个人令牌读取顺序。若用项目令牌进行 Basic 认证，请在启动进程的环境中同时显式设置 `CODING_USERNAME` 和 `CODING_TOKEN`。旧 Node.js 原型沿用环境变量。
 
-```powershell
-$env:CODING_ENDPOINT = 'https://e.coding.net/open-api'
-$env:CODING_PROJECT = 'your-project'
-$env:CODING_AUTHOR_ID = 'your-user-id'
-$env:CODING_ASSIGNEE_IDS = 'user-id-1,user-id-2'
-$env:CODING_CLOSED_STATUS_IDS = 'closed-status-id'
-```
-
-配置变量后按对应版本的命令启动。由指定账号在范围内真实 BUG 下发出纯文本指令，如 `@SA 请排查读档崩溃`。首次监听跳过历史指令，后续扫描补读离线期间的指令。失败会退避重试。当前问答在 localhost，CODING 评论写回和 MR 交付安排在后续迭代。
+首次监听后会补读离线期间的指令，失败时退避重试。目标团队的返回结构、分页和富文本评论仍待真实接口核验。当前问答在 localhost，CODING 评论写回和 MR 交付安排在后续迭代。
 
 轮询按处理人筛选 BUG，范围内每张 BUG 仍需读取完整评论列表并按来源评论 ID 去重。因此，评论多的项目每次扫描可能超过 60 秒。新指令先保存到 SQLite，由后台依次判断任务归属。即使上一条指令仍在等待 DeepSeek，下一条指令也可以受理。
+
+### 配置多个代码仓库
+
+Python 后台启动时从当前项目的 `.sa/repositories.toml` 读取仓库配置。可从[双仓 TOML 示例](examples/repositories.toml)开始，使用专供 BUG 修复的本地 clone 路径、该 clone 的 `origin` 和已推送的个人开发分支。真实接入时，`projects` 下的项目名填 `CODING_PROJECT` 的值；本地演示使用 `demo`。修改文件后重启 Python 后台。
+
+每个项目的 `auto_repair` 列出可以自动准备可写工作区的仓库 ID，`auto_read` 可单独配置只读参考范围；未配置 `auto_read` 时沿用 `auto_repair`。Worker 请求第二个仓库时，SA 同时核对项目名单和本任务的约束，在面板显示具体原因。超出范围时只问一次，答复只作用于当前 Task。授权、原因、待答问题和工作区在重启后保留。
+
+启用下述 Docker 执行后，新工作区按 Task、仓库各建独立 clone，位于任务数据目录的 `workspaces` 下，各仓尽量采用相同修复分支名。不启用 Docker 时保留此前的 `.sa-worktrees` 准备方式；已有 worktree 不移动、不自动挂入容器，须建立新任务使用独立 clone。
+
+可用下面的命令复现三个验收场景。测试会创建两个临时本地 Git 远端、两份专用 clone 和隔离的工作台数据目录。
+
+```powershell
+python -m unittest -v tests.test_repository_workflow
+```
+
+手动演示时，将两仓登记在 `projects.demo`，在演示 BUG 描述中输入以下两行，指令填「修这张 BUG」或「修这张 BUG，只改前端」。`repo:` 行供 DemoWorker 模拟排查依据，真实 Codex Worker 根据收到的 BUG 材料提出仓库请求。DemoWorker 不执行真实模型修复；容器读写与命令的实际验收见下文，真实业务 BUG 的修复与 MR 交付仍待联调。
+
+```text
+repo:editor-web 编辑器需要显示生成进度
+repo:novel-agent 生成接口遗漏完成事件
+```
+
+### 在 Docker 中执行工作区操作
+
+Windows 宿主运行 SA，Docker Desktop 的 Linux 引擎运行项目命令。把[环境示例](examples/environments.toml)复制到 `.sa/environments.toml`，仓库条目的 `environment` 指向其中的环境 ID，例如 `default`。首版示例使用 `python:3.13-slim`；其他工具链需另行准备并验收镜像，镜像内须有 Python 3。
+
+`.sa/environments.toml` 存在时自动启用，也可在启动 SA 的 PowerShell 中设置下列进程环境变量。设置 `disabled` 则显式关闭；修改后重启 Python 后台。这两个设置目前不从 `.env.local` 读取。
+
+```powershell
+$env:SA_WORKSPACE_EXECUTION = 'docker'
+# 可选：Docker 不在 PATH 时，指定 docker.exe 的完整路径。
+# $env:SA_DOCKER_BIN = 'C:/Program Files/Docker/Docker/resources/bin/docker.exe'
+```
+
+SA 只使用本地已有镜像并记录实际 image ID，不在后台自动下载；使用示例前可自行运行：
+
+```powershell
+docker pull python:3.13-slim
+```
+
+Worker 通过 `workspace_list/request/read/apply_patch/exec/process` 查询仓库、申请读写、操作文件、执行命令和查询结果。SA 先核对 Task 权限、准备独立 clone，再创建或核对容器，成功后才将工作区标为 `ready`。各仓挂到 `/workspace/<仓库ID>`，不同 Task 使用独立宿主目录。权限申请先持久化，确认当前 Turn 结束后保存原任务的问题、等待答复；中途断开可核对原生 Turn 终态恢复该申请。结果进入业务数据库，不依赖 Trace。拒绝后原限制继续生效，收到用户新的有效指令后可以重新核对授权。
+
+容器以非 root 用户运行，根文件系统只读，移除 capabilities，禁止提权与联网，配置 CPU、内存、PID、临时目录和执行时限。超时会停止容器内的实际子进程，源码保留。恢复时核对容器归属、镜像、挂载和权限，不符则重建；不会仅凭本地记录删除其他容器。首版没有磁盘配额、Windows 容器、GUI、端口预览或人工调试接管。
+
+真实 Docker 验收已通过，覆盖两个真实本地 Git 远端、任务独立 clone、文件读取与修改、实际命令、只读拒写、跨任务隔离、路径越界、超时子进程终止及恢复重建。可重复运行：
+
+```powershell
+$env:SA_DOCKER_TESTS = '1'
+python -m unittest -v tests.test_workspace_docker
+Remove-Item Env:SA_DOCKER_TESTS
+```
+
+Codex `dynamicTools` 注册与回传已通过模拟协议验证，尚未用真实订阅模型完成工具联调。宿主 Codex 原生工具是否可能绕过容器的完整隔离验证按约定暂缓；目前确认的是受控工作区工具及项目进程的隔离，不代表完整 Worker 已隔离或产品已生产就绪。推送和 MR 尚未实现。
 
 ### Python 首轮验证与限制
 
 本地回归覆盖评论去重、问题与答复的关联、后台重启后续办，以及原生 Turn 的只读核对。测试通过模拟平台响应验证协议行为。真实 BUG、个人订阅和凭据续期待联调。
+
+2026-12-01 Docker 阶段回归记录（早于 SIWC 集成）：当时全量 Python 共 103 项，101 项通过、2 项按条件跳过；另行启用的真实 Docker 整体验收通过，耗时约 20.2 秒。当前完整回归结果见上方 SIWC 验证记录。模拟协议测试和容器测试均不能替代真实订阅模型联调。
 
 任务暂停时可以在原问题下保存答复。若 Worker 的上一回合显示「待核对」，后续输入也会保留。有原生回合记录时，可点击「核对原会话」查询结果，确认后再继续处理。
 
@@ -80,7 +144,10 @@ python -m unittest discover -s tests -p "test_*.py" -v
 | 从 CODING 读取评论、把外部输入转成 Trigger | [信源与接入管线](sa/sources/) |
 | 保存任务、安排执行名额、重启后续办 | [任务服务、调度与存储](sa/tasks/) |
 | 判断新指令归入哪项 Task | [Router 接口与 DeepSeek 实现](sa/routing/) |
+| SIWC 登录、账号与订阅权限校验、凭据保护和续期 | [认证模块](sa/auth/) |
 | 启动或恢复 Codex 会话，接入另一种 Worker 实现 | [WorkerRuntime 接口与执行适配器](sa/workers/) |
+| 工作区工具授权、独立 clone、执行结果持久化 | [工作区工具](sa/tasks/workspace_tools.py)、[工作区管理](sa/tasks/workspaces.py) |
+| Docker 生命周期、容器读写与资源限制 | [执行器](sa/workers/docker.py)、[环境配置](sa/workers/environments.py) |
 
 ## TypeScript 原型
 
@@ -102,7 +169,7 @@ npm start
 
 ### 原型连接 Codex
 
-本版实现独立 Codex CLI 托管登录候选，使用 App Server 管理 Router / Worker 会话。产品计划中的 SA 自有 Sign in with ChatGPT 授权页面与续期仍待实现。真实账号端到端联调仍待完成。
+旧 Node 原型实现独立 Codex CLI 托管登录候选，使用 App Server 管理 Router / Worker 会话，未接入 SA 自有 SIWC 授权和续期。当前 Python 后台的 SIWC 实现与验证状态见上文；真实账号端到端联调仍待完成。
 
 Windows 请将 `SAC_CODEX_BIN` 设为官方 CLI 包内的 `codex.exe` 完整路径。可以用下列命令查找独立 npm CLI 的二进制。
 

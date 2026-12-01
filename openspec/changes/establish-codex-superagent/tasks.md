@@ -3,6 +3,31 @@
 - [x] 同步项目命名 LazyHz SuperAgent、简称 SA、仓库名 `lazyhz-superagent` 和 CODING 输入口令 `@SA`。
 - [x] 实现并验证 CODING 用新口令受理指令，覆盖本人有效评论、无正文及口令仅为其他单词前缀的情况。
 
+## 2026-12-01 SIWC 官方授权与 App Server
+
+- [x] 用户确认默认采用 SA 自有 SIWC + App Server，并以凭据保护、官方权限及额度限制为前提；不承诺账号免封。
+- [x] 同步 overview、proposal、design、AUTH-05 行为规格、运行说明和架构页；旧 CLI 托管登录仅为显式兼容入口。
+- [x] 实现浏览器 OAuth/OIDC + PKCE、本地回调、身份及 scope 校验、稳定客户端注册、凭据加密/权限及原子保存。
+- [x] 实现跨线程/进程串行续期、授权状态、登出与撤销；失败时保留必要诊断并阻止无授权请求。
+- [x] 接入 `openai_chatgpt_plan` provider；仅向 App Server 传 access token，绑定账号与原生会话，401/403/429 停止请求且不自动重放；授权 epoch 变化终止在途本机进程，界面提示重启要求。
+- [x] 完成模拟 OAuth、受保护存储、CLI 入口与 App Server 协议回归。全量 Python 148 项（146 通过、2 条件跳过），包含最终补充变更；Node 4 项通过，CLI 0.166.0 strict 配置和 wheel 打包通过。测试不使用真实账号；loopback 受默认测试沙箱限制，获批准在沙箱外运行通过。
+- [ ] 由本人完成官方真实授权，验证短请求、同会话续办、自然续期及撤销后停止；与桌面 Codex 的配置及会话隔离一并核对。
+
+## 2026-12-01 Worker 工作区与 Docker
+
+- [x] 增加 `.sa/environments.toml` 与仓库 `environment` 引用；环境文件存在或进程变量 `SA_WORKSPACE_EXECUTION=docker` 启用，`disabled` 关闭。该开关与 `SA_DOCKER_BIN` 不读取 `.env.local`。只使用本机已有镜像并固定实际 image ID。[配置样例](../../../examples/environments.toml)
+- [x] 实现 `read/write` 分别授权、`auto_read` 及任务内升级；等待批准前结束当前 Turn，保留原问题与已有权限。操作结果进入业务存储，不依赖 Trace。
+- [x] Docker 模式按 Task、仓库在数据目录 `workspaces` 下准备独立 clone；保留旧 worktree、不自动迁移或容器化，跨仓修复分支尽量同名。
+- [x] 实现 `workspace_list/request/read/apply_patch/exec/process`，按 Task/run ID/call ID 去重并持久化实际结果；pending 申请写入 SQLite，在核对原生 Turn 终态后恢复，更新的可信指令允许重新申请授权。
+- [x] clone 准备后先调用 `prepare_environment` 核对或创建容器，成功才标工作区 `ready`；缺镜像或配置不符不宣称环境就绪。
+- [x] 实现 Docker 执行器：逐仓 ro/rw、非 root、只读 rootfs、禁止提权/联网、CPU/内存/PID/临时目录限制；权限变更重建、归属核对、超时停止实际子进程并保留改动。
+- [x] 通过真实 Linux Docker 验收：两个本地 Git 远端、审批到实际文件与命令、同 Task 只读依赖拒写、Task A/B 隔离、路径及 symlink 防越界、无 socket/外网、超时与重启恢复。运行 `SA_DOCKER_TESTS=1` 下的 `tests.test_workspace_docker`，不调用 LLM。[验收用例](../../../tests/test_workspace_docker.py)
+- [x] Codex `dynamicTools` 注册、调用回传与申请后结束 Turn 通过模拟协议验证；这不代表真实订阅模型联调通过。
+- [x] 2026-12-01 Docker 阶段回归（SIWC 集成前）：103 项，101 通过、2 条件跳过；另外启用的真实 Docker 整体验收通过，约 20.2 秒。
+- [ ] 使用真实订阅 Worker 验证动态工具选择、读写、执行、权限提问与原 Task 续办，再接业务项目回归。
+- [ ] 按用户约定继续暂缓宿主 Codex 原生工具完整隔离；未验收前不宣称整个 Worker 已沙箱化。
+- [ ] 后续独立设计和验收联网、其他工具链、Windows/GUI、调试接管、磁盘配额及远端交付；当前首版为离线 Linux/Python 环境，不宣称全功能或生产就绪。
+
 ## 2026-11-30 后台语言
 
 - [x] 选定 Python 作为目标后台与后续自研 Worker Harness 的语言，明确首版 Codex Worker 的内层循环由 Codex 管理。
@@ -55,4 +80,8 @@
 - [ ] 完成 SA 自有 Sign in with ChatGPT 授权和续期。
 - [ ] 完善新指令范围变更、运行中断对账、关闭与重开后的恢复操作。
 
-代码修复、工作区和 MR 交付列入下一轮验收，见 overview 的阶段范围。
+## 下一轮代码修复与 MR 交付
+
+- [x] 实现 REPO-01 的仓库配置、授权和 worktree 准备，使用本地 HTTP 工作台及两个真实 Git 测试仓库通过三个验收场景。覆盖各仓远端基线、纳入原因、重启复用原问题、拒绝后保留前端范围，以及一次授权只对当前任务生效。[可重复运行的验收用例](../../../tests/test_repository_workflow.py)
+- [x] 接入受控容器文件编辑和命令执行，验证进展见本页 2026-12-01 条目。
+- [ ] 使用真实 CODING 工单和订阅 Worker 核验完整业务修复，再验收项目测试证据、产物核验和 MR 交付。
