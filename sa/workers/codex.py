@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..errors import BackendError
+from ..observability import safe_emit
 from .permissions import (
     PERMISSION_INSTRUCTIONS,
     permission_context,
@@ -174,16 +175,121 @@ class _StdioSession:
         self.next_id = 0
         self.early_events: deque[dict] = deque()
         self._write_lock = asyncio.Lock()
+        # 观察器不参与 RPC、授权或工具执行；握手完成后才绑定 Task。
+        self.trace = None
+        self.trace_scope: dict = {}
+        self._trace_pending: dict = {}
+        self._trace_tools: dict = {}
+        self.rollout_status: dict | None = None
 
+    def bind_trace(self, trace, task: dict, component: str) -> None:
+        self.trace = trace
+        self.trace_scope = {"task_id": task.get("id"), "run_id": task.get("runId"),
+                            "component": component}
 
+    def _trace_event(self, kind: str, data: dict, params: dict | None = None) -> None:
+        params = params or {}
+        scope = dict(self.trace_scope)
+        for name, key in (("session_id", "threadId"), ("turn_id", "turnId"), ("item_id", "itemId")):
+            if isinstance(params.get(key), str):
+                scope[name] = params[key]
+        safe_emit(self.trace, kind, **scope, data=data, source="codex_app_server")
 
+    @staticmethod
+    def _trace_error(message: dict) -> dict:
+        # 与账号停止逻辑使用同一分类，不持久化 provider 的 message/details/body。
+        return {"category": _auth_problem(message) or "execution_error"}
 
+    def _observe(self, message: dict, *, outgoing: bool) -> None:
+        """Capture an allowlisted projection, never authentication RPCs or arbitrary envelopes."""
+        if self.trace is None or not self.trace_scope:
+            return
+        try:
+            self._observe_message(message, outgoing=outgoing)
+        except Exception:  # noqa: BLE001 - Diagnostics must not affect protocol delivery.
+            return
 
+    def _observe_message(self, message: dict, *, outgoing: bool) -> None:
+        method = message.get("method")
+        params = message.get("params")
+        request_id = message.get("id")
+        if outgoing and method in ("thread/start", "thread/resume", "thread/read", "turn/start", "turn/interrupt"):
+            keys = ("threadId", "turnId", "input", "developerInstructions", "baseInstructions", "dynamicTools",
+                    "model", "modelProvider", "cwd", "sandbox", "approvalPolicy", "outputSchema", "includeTurns")
+            selected = {key: params[key] for key in keys if key in params}
+            self._trace_pending[request_id] = method
+            if isinstance(params.get("threadId"), str):
+                self.trace_scope["session_id"] = params["threadId"]
+            self._trace_event("protocol.send", {"method": method, "params": selected}, params)
+            return
+        if outgoing and method is None and request_id in self._trace_tools:
+            tool = self._trace_tools.pop(request_id)
+            result = message.get("result")
+            self._trace_event("tool.result", {"tool": tool.get("tool"), "callId": tool.get("callId"),
+                              "result": result if isinstance(result, dict) else {"success": False}}, tool)
+            return
+        if outgoing:
+            return
+        if method is None and request_id in self._trace_pending:
+            requested = self._trace_pending.pop(request_id)
+            if "error" in message:
+                self._trace_event("protocol.error", {"method": requested, "error": self._trace_error(message)})
+                return
+            result = message.get("result", {})
+            thread = result.get("thread", {})
+            turn = result.get("turn", {})
+            if isinstance(thread.get("id"), str):
+                self.trace_scope["session_id"] = thread["id"]
+            if isinstance(turn.get("id"), str):
+                self.trace_scope["turn_id"] = turn["id"]
+            data = {"method": requested, "sessionId": self.trace_scope.get("session_id"),
+                    "turnId": self.trace_scope.get("turn_id"), "status": turn.get("status")}
+            kind = {"thread/read": "session.history", "turn/start": "turn.accepted",
+                    "turn/interrupt": "protocol.ack"}.get(requested, "session.opened")
+            self._trace_event(kind, data)
+            return
+        if not isinstance(params, dict):
+            return
+        allowed = {"turn/started", "turn/completed", "turn/plan/updated", "turn/diff/updated",
+                   "item/started", "item/completed", "item/tool/call", "item/agentMessage/delta",
+                   "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
+                   "item/reasoning/textDelta", "item/commandExecution/outputDelta", "thread/tokenUsage/updated",
+                   "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "error"}
+        if method not in allowed:
+            return
+        selected = {key: params[key] for key in ("threadId", "turnId", "itemId", "callId", "tool", "arguments",
+                    "delta", "text", "summaryIndex", "contentIndex", "plan", "explanation", "diff", "tokenUsage",
+                    "command", "cwd", "reason", "willRetry") if key in params}
+        turn = params.get("turn")
+        if isinstance(turn, dict):
+            selected["turn"] = {key: turn[key] for key in ("id", "status") if key in turn}
+            if turn.get("error"):
+                selected["turn"]["error"] = self._trace_error(message)
+            if isinstance(turn.get("id"), str):
+                selected["turnId"] = turn["id"]
+        item = params.get("item")
+        if isinstance(item, dict):
+            selected["item"] = {key: item[key] for key in ("id", "type", "text", "phase", "summary", "content",
+                "command", "cwd", "status", "aggregatedOutput", "exitCode", "durationMs", "changes", "tool",
+                "arguments", "result", "success", "contentItems", "server") if key in item}
+            if item.get("error"):
+                selected["item"]["error"] = {"category": "tool_error"}
+            if isinstance(item.get("id"), str):
+                selected["itemId"] = item["id"]
+        if method == "error":
+            selected = {key: params[key] for key in ("threadId", "turnId", "willRetry") if key in params}
+            selected["error"] = self._trace_error(message)
+        # Only retain the small correlation envelope; arguments live in the recorder's bounded event.
+        if method == "item/tool/call" and request_id is not None and len(self._trace_tools) < 512:
+            self._trace_tools[request_id] = {key: selected.get(key) for key in
+                ("threadId", "turnId", "callId", "tool")}
+        self._trace_event("protocol.receive", {"method": method, "params": selected}, selected)
 
     async def send(self, value: dict) -> None:
         async with self._write_lock:
             self.process.stdin.write(json.dumps(value, ensure_ascii=False).encode("utf-8") + b"\n")
             await self.process.stdin.drain()
+        self._observe(value, outgoing=True)
 
     async def receive(self) -> dict:
         line = await self.process.stdout.readline()
@@ -192,6 +298,7 @@ class _StdioSession:
         message = json.loads(line)
         if not isinstance(message, dict):
             raise TypeError("无效的 App Server 消息")
+        self._observe(message, outgoing=False)
         reason = _auth_problem(message) if self.on_auth_error is not None else None
         if reason is not None:
             await asyncio.to_thread(self.on_auth_error, reason)
@@ -357,7 +464,8 @@ class _StdioSession:
 
 class CodexWorkerRuntime:
     def __init__(self, binary: str, home: Path, workspace: Path, tools: WorkerTools | None = None,
-                 *, auth: "SiwcAuth | None" = None, model: str | None = None):
+                 *, auth: "SiwcAuth | None" = None, model: str | None = None,
+                 trace=None, rollout_root: Path | None = None):
         self.binary = str(binary)
         self.home = Path(home).resolve()
         self.workspace = Path(workspace).resolve()
@@ -377,8 +485,35 @@ class CodexWorkerRuntime:
         self.model = model
         self.provider = "openai_chatgpt_plan" if auth is not None else "openai"
         self._blocked_reason: str | None = None
+        self.trace = None
+        self.rollout = None
+        self.configure_trace(trace, rollout_root)
 
+    def configure_trace(self, trace, rollout_root: Path | None = None) -> None:
+        """Configure optional observers before scheduling work; never change desktop configuration."""
+        if self.rollout is not None:
+            try:
+                self.rollout.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.trace = trace
+        self.rollout = None
+        if rollout_root is not None:
+            try:
+                factory = getattr(trace, "create_rollout", None)
+                if callable(factory):
+                    self.rollout = factory(rollout_root, self.binary,
+                                          forbidden_roots=(self.home, self.workspace, Path.home() / ".codex"))
+            except Exception:  # noqa: BLE001 - Optional diagnostics cannot prevent Worker construction.
+                safe_emit(trace, "diagnostic.disabled", data={"reason": "rollout_unavailable"})
 
+    def _bind_trace(self, rpc: _StdioSession, task: dict, *, permission: bool = False) -> None:
+        if isinstance(rpc, _StdioSession):
+            rpc.bind_trace(self.trace, task, "permission_interpreter" if permission else "worker")
+            if rpc.rollout_status is not None:
+                safe_emit(self.trace, "diagnostic.status", **rpc.trace_scope, source="codex_rollout",
+                          data=rpc.rollout_status)
+                rpc.rollout_status = None
 
     def set_tools(self, tools: WorkerTools | None) -> None:
         """Configure before starting a turn; each turn snapshots its tool handler and definitions."""
@@ -550,6 +685,22 @@ class CodexWorkerRuntime:
         process = None
         watcher = None
         rpc = None
+        capture = None
+        diagnostic_status = None
+        if self.rollout is not None:
+            try:
+                capture = await asyncio.to_thread(self.rollout.prepare, self._environment())
+                if capture is not None:
+                    env["CODEX_ROLLOUT_TRACE_ROOT"] = str(capture)
+                else:
+                    status = self.rollout.status()
+                    reason = status.get("reason") if isinstance(status, dict) else None
+                    diagnostic_status = {"reason": reason if reason in (
+                        "unsupported_cli_version", "capture_unavailable") else "capture_unavailable"}
+                    if isinstance(status, dict) and isinstance(status.get("cliVersion"), str):
+                        diagnostic_status["cliVersion"] = status["cliVersion"]
+            except Exception:  # noqa: BLE001 - A disabled diagnostic path never rejects work.
+                diagnostic_status = {"reason": "capture_unavailable"}
         try:
             process = await asyncio.create_subprocess_exec(
                 *(self._argv(permission_only=True) if permission_only else self._argv()), cwd=self.workspace, env=env,
@@ -565,6 +716,7 @@ class CodexWorkerRuntime:
                     raise _AccessBlocked(self._blocked_reason)
                 self._processes[process] = asyncio.get_running_loop()
             rpc = _StdioSession(process, self._suspend_auth if self.auth is not None else None, account, check_auth)
+            rpc.rollout_status = diagnostic_status
             initialization = {"clientInfo": {
                 "name": "lazyhz-superagent", "title": "LazyHz SuperAgent", "version": "0.2.0",
             }}
@@ -590,6 +742,11 @@ class CodexWorkerRuntime:
                     self._processes.pop(process, None)
                 self._kill(process)
                 await process.communicate()
+            if capture is not None and rpc is not None and self.rollout is not None:
+                try:
+                    self.rollout.submit(capture, rpc.trace_scope)
+                except Exception:  # noqa: BLE001 - Import failures cannot change task completion.
+                    safe_emit(self.trace, "diagnostic.disabled", data={"reason": "rollout_import_unavailable"})
 
     def run_turn(self, task: dict, text: str, session_id: str | None,
                  save_session: SessionRecorder) -> WorkerOutput:
@@ -626,6 +783,7 @@ class CodexWorkerRuntime:
 
     async def _interpret_permissions(self, task: dict, context: dict, save_session: SessionRecorder) -> dict:
         async with self._connection(permission_only=True) as rpc:
+            self._bind_trace(rpc, task, permission=True)
             options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
                        "approvalPolicy": "never", "developerInstructions": PERMISSION_INSTRUCTIONS}
             if self.model:
@@ -679,6 +837,7 @@ class CodexWorkerRuntime:
 
     async def _read_permissions(self, task: dict, session_id: str, turn_id: str, context: dict) -> dict | None:
         async with self._connection(permission_only=True) as rpc:
+            self._bind_trace(rpc, task, permission=True)
             self._account_binding(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
         thread = history["thread"]
@@ -718,6 +877,7 @@ class CodexWorkerRuntime:
                 "required": ["kind", "text", "repository_id"],
             }
         async with self._connection() as rpc:
+            self._bind_trace(rpc, task)
             if session_id:
                 self._account_binding(task, session_id, rpc.account)
             options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
@@ -792,6 +952,7 @@ class CodexWorkerRuntime:
 
     async def _confirm_interrupted(self, task: dict, session_id: str, turn_id: str) -> bool:
         async with self._connection() as rpc:
+            self._bind_trace(rpc, task)
             self._account_binding(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
         thread = history["thread"]
@@ -808,6 +969,7 @@ class CodexWorkerRuntime:
 
     async def _read_turn(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None:
         async with self._connection() as rpc:
+            self._bind_trace(rpc, task)
             self._account_binding(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
         thread = history["thread"]
@@ -847,3 +1009,8 @@ class CodexWorkerRuntime:
             self._closed = True
             for proc, loop in self._processes.items():
                 loop.call_soon_threadsafe(self._kill, proc)
+        if self.rollout is not None:
+            try:
+                self.rollout.close()
+            except Exception:  # noqa: BLE001 - Observation shutdown cannot hold Worker shutdown.
+                pass

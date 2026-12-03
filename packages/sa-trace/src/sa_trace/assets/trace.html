@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Trace · LazyHz SuperAgent</title>
+  <link rel="stylesheet" href="/trace.css">
+  <script type="module" src="/trace.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" aria-label="Trace 导航">
+    <a class="brand" href="/"><span class="brandmark">S</span><span>LazyHz<small>SUPERAGENT</small></span></a>
+    <div><p class="nav-label">WORKSPACE</p><nav class="nav"><a href="/">← <span>任务工作台</span></a><a class="active" href="#trace" aria-current="page">⌘ <span>执行 Trace</span></a><a href="#activities" data-nav-tab="files">▤ <span>文件活动</span></a><a href="#activities" data-nav-tab="sessions">◇ <span>会话关系</span></a></nav></div>
+    <div class="task-card"><p class="small muted">当前任务</p><h3 id="sidebar-title">请选择任务</h3><p id="sidebar-task" class="mono small muted"></p><div class="task-meta"><div><span>执行模式</span><strong id="sidebar-mode">—</strong></div><div><span>任务状态</span><strong id="sidebar-status">—</strong></div><div><span>观察到的会话</span><strong id="sidebar-sessions">—</strong></div></div></div>
+    <div class="sidebar-bottom"><div class="local-note"><span class="dot"></span>本地只读观察</div><p>页面关闭或暂停跟随<br>均不停止任务或后台采集</p><div class="avatar"><span>L</span><div>个人工作区<div class="muted small">Local environment</div></div></div></div>
+  </aside>
+  <main class="main">
+    <header class="topbar"><div class="crumb"><a href="/">LazyHz SuperAgent</a><span>›</span><strong>Trace</strong></div><div class="top-meta"><span id="runtime-mode">正在连接</span><span class="source-badge">已采集数据</span></div></header>
+    <section class="page-heading" aria-labelledby="page-title"><div><div class="eyebrow">EXECUTION TRACE</div><h1 id="page-title">执行轨迹</h1><div class="heading-sub"><span id="task-status" class="status-pill">等待连接</span><span id="task-id" class="mono"></span><span id="turn-count"></span></div></div><div class="toolbar"><label class="sr-only" for="task-select">选择任务</label><select id="task-select"><option value="">选择任务</option></select><button id="refresh" class="btn">刷新</button><button id="follow" class="btn primary" aria-pressed="true">暂停跟随</button><button id="filter-toggle" class="btn" aria-expanded="false" aria-controls="extra-filters">筛选</button></div></section>
+    <div id="connection-error" class="banner error" role="status" hidden></div>
+    <div id="collection-status" class="banner" role="status">正在读取采集状态…</div>
+    <section class="stats" aria-label="实际采集统计">
+      <article class="stat"><div class="stat-label">任务状态</div><div class="stat-value" id="stat-result">—</div><div class="stat-note" id="stat-result-note">来自任务管理</div></article>
+      <article class="stat"><div class="stat-label">已观察时间跨度</div><div class="stat-value" id="stat-duration">—</div><div class="stat-note">首条至末条事件，包含等待</div></article>
+      <article class="stat"><div class="stat-label">已观察工具调用</div><div class="stat-value" id="stat-tools">—</div><div class="stat-note" id="stat-errors">不将 Turn 数当作模型请求数</div></article>
+      <article class="stat"><div class="stat-label">Token · 已上报会话累计</div><div class="stat-value" id="stat-tokens">—</div><div class="stat-note" id="stat-token-note">未上报，不估算</div></article>
+    </section>
+    <div class="workspace">
+      <section class="panel" id="trace" aria-labelledby="timeline-heading"><div class="panel-head"><div class="panel-title"><h2 id="timeline-heading">执行时间线</h2><span class="count" id="event-count">0 events</span></div><span class="live-label" id="sync-status">等待数据</span></div>
+        <div class="timeline-scale"><div class="scale-top"><span id="scale-start">—</span><span id="scale-end">—</span></div><div id="timeline-lanes"></div><div class="scale-foot"><span>按事件时间定位 · 标记不代表执行持续时长</span></div></div>
+        <div class="filter-bar"><div class="filter-chips" role="group" aria-label="事件类别筛选"><button class="chip" data-kind="all" aria-pressed="true">全部</button><button class="chip" data-kind="router" aria-pressed="false">Router</button><button class="chip" data-kind="worker" aria-pressed="false">Worker</button><button class="chip" data-kind="tool" aria-pressed="false">工具</button><button class="chip" data-kind="permission" aria-pressed="false">权限</button><button class="chip" data-kind="model" aria-pressed="false">请求诊断</button><button class="chip" data-kind="error" aria-pressed="false">错误</button></div><label class="search-box"><span class="sr-only">搜索事件、命令或内容</span><input id="event-search" type="search" placeholder="搜索事件…" autocomplete="off"></label></div>
+        <div id="extra-filters" class="filter-extra" hidden><label for="source-filter">来源</label><select id="source-filter"><option value="">全部来源</option></select><label for="session-filter">Session</label><select id="session-filter"><option value="">全部会话</option></select></div>
+        <div id="filter-summary" class="filter-summary" hidden><span id="filter-text"></span><button id="clear-filters">清空筛选</button></div>
+        <div class="timeline" id="timeline" aria-label="可点击的事件列表" tabindex="0"><p class="empty">请选择任务。此页面不会创建或恢复任务。</p></div><div class="timeline-footer"><span id="visible-count">0 条事件</span><span id="follow-state">自动跟随已开启</span></div>
+      </section>
+      <section class="panel detail-panel" aria-labelledby="detail-heading"><div class="detail-header"><div class="detail-kicker"><span>事件详情</span><span id="detail-id" class="mono"></span></div><div class="detail-title"><h2 id="detail-heading">选择左侧事件</h2></div><div class="detail-sub" id="detail-sub"></div></div><div class="detail-tabs" role="tablist" aria-label="事件详情格式"><button id="detail-tab-summary" class="tab" role="tab" aria-selected="true" aria-controls="detail-content" data-detail="summary">摘要</button><button id="detail-tab-io" class="tab" role="tab" aria-selected="false" aria-controls="detail-content" data-detail="io" tabindex="-1">输入 / 输出</button><button id="detail-tab-json" class="tab" role="tab" aria-selected="false" aria-controls="detail-content" data-detail="json" tabindex="-1">JSON</button></div><div id="detail-content" class="detail-content" role="tabpanel" tabindex="0" aria-labelledby="detail-tab-summary"><p class="empty">查看参数、结果和实际来源。</p></div><div class="detail-footer"><span>敏感字段已过滤；截断内容会标记</span><span id="detail-time" class="mono"></span></div></section>
+    </div>
+    <section class="panel bottom-panel" id="activities" aria-label="相关活动"><div class="bottom-head"><div class="bottom-tabs" role="tablist" aria-label="活动分类"><button class="tab" id="tab-files" role="tab" aria-selected="true" aria-controls="activity-content" data-activity="files">文件活动 <span class="count" id="count-files">0</span></button><button class="tab" id="tab-commands" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="commands" tabindex="-1">命令执行 <span class="count" id="count-commands">0</span></button><button class="tab" id="tab-permissions" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="permissions" tabindex="-1">权限记录 <span class="count" id="count-permissions">0</span></button><button class="tab" id="tab-sessions" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="sessions" tabindex="-1">会话关系 <span class="count" id="count-sessions">0</span></button></div><label class="search-box"><span class="sr-only">搜索活动记录</span><input id="activity-search" type="search" placeholder="搜索记录…" autocomplete="off"></label></div><div id="activity-content" class="bottom-content" role="tabpanel" tabindex="0" aria-labelledby="tab-files"><p class="empty">尚未观察到文件活动。</p></div></section>
+    <details class="health-panel"><summary>采集健康状态 · 全局本进程周期</summary><p id="health-detail">尚未取得状态。</p><p>历史任务不会补造 Trace。页面中的统计仅依据已加载记录；缺失数据不能当作零用量或未执行。</p></details>
+    <footer class="page-footer"><span>只读查询，不触发模型或工具调用</span><span>请求诊断展示客户端可见上下文；不代表服务端完整内部 Prompt</span></footer>
+  </main>
+</div>
+<div id="announcer" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

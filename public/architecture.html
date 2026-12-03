@@ -29,7 +29,7 @@
         <a class="image-link" href="#implementation">实现语言与数据类型</a>
       </nav>
     </header>
-    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server；默认 SIWC 由 SA 自己管理本人订阅授权，桌面 Codex 不参与认证。2026-12-02 已通过真实文本问答、双测试仓动态工具与 Docker 联调，以及批准后原任务跨进程续办。2026-12-03 已实现 Worker 权限意图 → SA 校验保存 → 独立读写规则，固定语义结果下的真实 Docker 双仓验收通过；真实模型解释因 SIWC 续期失败尚未发出，见下方工作区图。使用固定测试 Router，Web/Scheduler、DeepSeek 和 CODING 真实整链仍待验收。外部交付和通用订阅仍待实现；可选 Trace 保留独立观察边界，尚待实现。</p>
+    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server；默认 SIWC 由 SA 自己管理本人订阅授权，桌面 Codex 不参与认证。2026-12-02 已通过真实文本问答、双测试仓动态工具与 Docker 联调，以及批准后原任务跨进程续办。2026-12-03 已实现 Worker 权限意图 → SA 校验保存 → 独立读写规则，固定语义结果下的真实 Docker 双仓验收通过；真实模型解释因 SIWC 续期失败尚未发出，见下方工作区图。使用固定测试 Router，Web/Scheduler、DeepSeek 和 CODING 真实整链仍待验收。外部交付和通用订阅仍待实现；可选 Trace 已拆分为独立扩展，见页末边界图。</p>
     <figure class="architecture-figure" aria-labelledby="responsibility-title">
       <h2 id="responsibility-title">模块职责图</h2>
       <div class="architecture-legend" aria-label="架构图图例">
@@ -706,6 +706,30 @@
       <p class="edge-direction">Worker → BUG 专用 clone / worktree</p>
       <p>启用 Docker 后，SA 从已推送的个人开发分支为每 Task、每仓库建立独立 clone，经工作区工具传入获准目录和权限。容器执行文件修改与验证，实际结果关联回 Task；旧 worktree 保留原路径。完整 Artifact 核验与外部交付仍属于后续阶段。</p>
       <small>修复阶段采用此边界。首轮只验收信源、问答和原任务续办。</small>
+    </section>
+    <section class="architecture-section" id="trace-extension">
+      <h2>Trace：可单独安装和卸载的观察扩展</h2>
+      <p>本体保留任务、授权与恢复记录。扩展独立发布为 <code>lazyhz-superagent-trace</code>，采集器、数据库、页面和 Codex 深入诊断均随扩展安装；本体不依赖此包。</p>
+      <svg viewBox="0 0 1000 290" role="img" aria-labelledby="trace-boundary-title" width="100%">
+        <title id="trace-boundary-title">SA 业务通过可选事件通知连接独立 Trace 扩展；卸载扩展后业务路径保持运行</title>
+        <defs><marker id="trace-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8Z" fill="#62768b"/></marker></defs>
+        <rect x="15" y="20" width="295" height="230" rx="16" fill="#e8f3ff" stroke="#91b5da"/>
+        <text x="162" y="55" text-anchor="middle" fill="#183c56" font-size="20" font-weight="700">SA 本体</text>
+        <text x="162" y="94" text-anchor="middle" fill="#183c56" font-size="17">TaskService / Router / WorkerRuntime</text>
+        <text x="162" y="130" text-anchor="middle" fill="#183c56" font-size="17">业务 Store：状态、授权、续办</text>
+        <text x="162" y="172" text-anchor="middle" fill="#183c56" font-size="17">可选观察接口 / NoTrace</text>
+        <text x="162" y="217" text-anchor="middle" fill="#183c56" font-size="16">扩展缺失或故障：继续业务</text>
+        <path d="M310 150H490" stroke="#62768b" stroke-width="2" marker-end="url(#trace-arrow)" stroke-dasharray="6 5"/>
+        <text x="400" y="119" text-anchor="middle" fill="#62768b" font-size="17">有界事件副本</text>
+        <text x="400" y="183" text-anchor="middle" fill="#62768b" font-size="15">不等待采集落盘</text>
+        <rect x="500" y="20" width="485" height="230" rx="16" fill="#f1ecfb" stroke="#ad94d0"/>
+        <text x="742" y="55" text-anchor="middle" fill="#183c56" font-size="20" font-weight="700">独立扩展：sa_trace</text>
+        <text x="742" y="94" text-anchor="middle" fill="#183c56" font-size="17">有界队列 → 脱敏记录 → trace.sqlite3</text>
+        <text x="742" y="130" text-anchor="middle" fill="#183c56" font-size="17">只读查询 → Trace 页面 / 事件详情</text>
+        <text x="742" y="172" text-anchor="middle" fill="#183c56" font-size="17">可选 Rollout 导入：固定 CLI 版本</text>
+        <text x="742" y="217" text-anchor="middle" fill="#183c56" font-size="16">卸载包：移除采集与页面，保留本地数据</text>
+      </svg>
+      <p>事件标注真实来源及已知缺口；查看、筛选和暂停跟随不执行任务。Codex 请求诊断默认关闭，仅作用于 SA 专属进程，不修改桌面 Codex。原始诊断文件不通过网页暴露。</p>
     </section>
   </main>
 </body>

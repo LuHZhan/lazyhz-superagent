@@ -10,12 +10,12 @@ ARCH-01、STATE-01、BACKEND-01、TRACE-01、RELATION-01、ROUTE-02 和下述修
 
 SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口。本人在工作台明确新建任务时，SA SHALL 从当前配置中核对仓库项目，持久化统一输入后交给真实 Worker；无需为明确的新任务调用模型 Router。此入口 SHALL 复用 SA 独立授权、工作区权限与 Docker 执行，不启动 CODING 或 DeepSeek，也不读取桌面 Codex 登录缓存。
 
-2026-12-04 本地访问修订：工作台 SHALL 支持不带随机访问密钥的本地 URL，SHALL NOT 生成或要求工作台 Bearer 凭据。服务 SHALL 保留 loopback 监听和 Host/Origin 检查。当前不提供本地用户认证；本地输入的 owner 是部署约定，不是操作人身份验证。任务授权、仓库权限、CODING 作者验证和 SIWC 授权 SHALL 保持原规则。
+2026-12-04 本地访问修订：工作台与 Trace SHALL 支持不带随机访问密钥的本地 URL，SHALL NOT 生成或要求工作台 Bearer 凭据。服务 SHALL 保留 loopback 监听和 Host/Origin 检查。当前不提供本地用户认证；本地输入的 owner 是部署约定，不是操作人身份验证。任务授权、仓库权限、CODING 作者验证和 SIWC 授权 SHALL 保持原规则。
 
-#### Scenario: 直接打开工作台
-- GIVEN SA 在 `127.0.0.1` 启动
-- WHEN 用户直接打开工作台，没有本地访问密钥或 Authorization 请求头
-- THEN 页面可以读取对应业务数据；同一端口的后台重启后仍可使用原 URL，不要求重新领取密钥。
+#### Scenario: 直接打开工作台与 Trace
+- GIVEN SA 在 `127.0.0.1` 启动，Trace 扩展已安装并启用
+- WHEN 用户直接打开工作台或 `/trace?task=<Task ID>`，没有本地访问密钥或 Authorization 请求头
+- THEN 页面可以读取对应业务和轨迹数据；同一端口的后台重启后仍可使用原 URL，不要求重新领取密钥。Trace 的查询保持只读。
 
 #### Scenario: 保留本地来源限制
 - WHEN 请求 Host 不匹配服务地址和端口，或 API 请求携带的 Origin 与服务 origin 不一致
@@ -197,6 +197,23 @@ SA SHALL 允许相关订阅任务共享其可见范围内的信息。行动指�
 #### Scenario: 用户刷新任务页面
 - WHEN 已启用 Trace 且用户查看已执行任务的轨迹
 - THEN 可读取已持久化轨迹，页面刷新不触发新的模型执行或重复外部操作。
+
+#### Scenario: 单独卸载 Trace 扩展
+- GIVEN Trace 后端、页面和深入诊断已作为独立 distribution 安装，本体不依赖它
+- WHEN 停止 SA、卸载 `lazyhz-superagent-trace` 后重启，甚至仍保留启用开关
+- THEN SA 仍受理、分派、提问并依据业务数据库续办原任务；页面隐藏 Trace 入口，扩展路由返回未安装，不删除历史业务数据。
+
+#### Scenario: 输入归并已有任务与分页补读
+- WHEN 新输入的临时 Task 经 Router 归入已有 Task，用户读取已有任务的 Trace
+- THEN 服务端沿可信业务别名关联早期观察记录，按游标去重补读；不因刷新、筛选或暂停跟随再次调用模型。
+
+### Requirement: TRACE-02 可选 Codex 客户端请求诊断
+
+深入诊断 SHALL 单独开关、固定支持版本、只作用于 SA 专属子进程。原始文件 SHALL NOT 通过页面接口直接暴露；导入 SHALL 校验路径/归属/格式并有界读取和脱敏。诊断失败或未安装扩展 SHALL NOT 改变任务授权、结果或触发重发。页面 SHALL 区分已上报用量、可观察客户端请求及未知数据，不声称获得服务端完整 Prompt 或官方 system/tools/skills 精确分账。
+
+#### Scenario: 深入诊断不可用
+- WHEN CLI 版本不匹配、诊断记录缺失、文件超限或不可解析
+- THEN 忽略或标明受影响的诊断记录，业务照常进行；不改认证、不切换付费方式、不重跑 Worker。
 
 ### Requirement: DELIVERY-01 Worker 请求，SA 校验后执行
 

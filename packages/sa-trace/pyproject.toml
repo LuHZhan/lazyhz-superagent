@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lazyhz-superagent-trace"
+version = "0.1.0"
+description = "Optional local execution tracing for LazyHz SuperAgent"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sa_trace = ["assets/*.html", "assets/*.css", "assets/*.js"]

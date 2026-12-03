@@ -1,0 +1,47 @@
+"""本体在扩展关闭、缺失或观察者失败时保持原业务行为。"""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from sa.observability import NoTrace, create_trace, safe_emit
+
+
+class ObservabilityTests(unittest.TestCase):
+    def test_disabled_does_not_create_files_or_import_extension(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "trace"
+            with patch.dict("sys.modules", {"sa_trace": None}):
+                observer = create_trace(directory, enabled=False)
+            observer.emit("task.started", task_id="a", data={"text": "hello"})
+            self.assertFalse(directory.exists())
+            self.assertEqual(observer.query("a")["health"]["state"], "disabled")
+            self.assertEqual(observer.query("a")["events"], [])
+            self.assertIsNone(observer.assets_path())
+
+    def test_missing_extension_becomes_unavailable_noop(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "trace"
+            with patch.dict("sys.modules", {"sa_trace": None}):
+                observer = create_trace(directory)
+            self.assertIsInstance(observer, NoTrace)
+            self.assertEqual(observer.health()["lastError"], "trace_unavailable")
+            self.assertFalse(directory.exists())
+
+    def test_safe_observer_does_not_change_business_result(self):
+        observer = Mock()
+        observer.emit.side_effect = RuntimeError("private provider details")
+
+        def operation(trace):
+            safe_emit(trace, "tool.started", task_id="a")
+            value = 17
+            safe_emit(trace, "tool.completed", task_id="a", data={"result": value})
+            return value
+
+        self.assertEqual(operation(NoTrace()), operation(observer))
+        self.assertEqual(observer.emit.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

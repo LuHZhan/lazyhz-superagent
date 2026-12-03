@@ -17,6 +17,7 @@ const selectionKey = preview ? 'sa-preview-selected-task' : 'sa-selected-task';
 const viewKey = selectionKey + '-view';
 let selected = sessionStorage.getItem(viewKey) === 'thread' ? sessionStorage.getItem(selectionKey) : null;
 let canCreate = false;
+let traceAvailable = false;
 let creating = false;
 let runtimeMode;
 let localProjects = [];
@@ -346,6 +347,8 @@ function render() {
   $('task-error').textContent = task?.error ?? '';
   $('thread-info').hidden = !task?.threadId;
   $('thread-id').textContent = task?.threadId ?? '';
+  $('task-trace').hidden = !task || preview || !traceAvailable;
+  $('task-trace').href = task ? `/trace?task=${encodeURIComponent(task.id)}` : '/trace';
   if (switched) $('thread-info').open = false;
   renderRepositories(task, switched);
   renderWorkspaceOperations(task);
@@ -358,6 +361,7 @@ async function refresh() {
     const data = await api('/api/state');
     if (version !== refreshVersion) return;
     tasks = data.tasks;
+    traceAvailable = data.trace?.enabled === true && data.trace?.state !== 'unavailable';
     const modeChanged = runtimeMode !== data.mode;
     runtimeMode = data.mode;
     const realWorker = runtimeMode === 'worker';

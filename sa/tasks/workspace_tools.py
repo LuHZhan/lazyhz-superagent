@@ -6,8 +6,10 @@ import hashlib
 import json
 import threading
 from pathlib import Path
+from time import monotonic
 
 from ..execution.docker import WorkspaceMount
+from ..observability import safe_emit
 from ..workers.runtime import WorkerOutput, WorkerToolDeferred
 from .store import now
 from .workspaces import _config_identity
@@ -41,7 +43,8 @@ TOOLS = [
 
 
 class WorkspaceTools:
-    def __init__(self, workspaces, executor):
+    def __init__(self, workspaces, executor, *, trace=None):
+        self.trace = trace
         self.workspaces, self.executor = workspaces, executor
         self.store = workspaces.store
         self._finished_runs: set[tuple[str, str]] = set()
@@ -125,8 +128,30 @@ class WorkspaceTools:
                 value["newInstruction"] = self.workspaces.instruction_cursor(db, row) > value["request_cursor"]
             return repo, mount, mounts, value
 
-
     def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+        started = monotonic()
+        scope = {"component": "workspace", "task_id": task.get("id"), "run_id": task.get("runId"),
+                 "session_id": task.get("threadId"), "item_id": call_id}
+        request = {"name": name, "arguments": arguments, "callId": call_id}
+        safe_emit(self.trace, "workspace.tool.started", **scope, data=request)
+        try:
+            result = self._call(task, name, arguments, call_id)
+        except WorkerToolDeferred as error:
+            safe_emit(self.trace, "workspace.tool.completed", **scope,
+                      data={**request, "status": "waiting", "output": error.output.__dict__,
+                            "durationMs": round((monotonic() - started) * 1000)})
+            raise
+        except Exception as error:
+            safe_emit(self.trace, "workspace.tool.failed", **scope,
+                      data={**request, "errorType": type(error).__name__,
+                            "error": str(error) if isinstance(error, ValueError) else "工作区操作失败",
+                            "durationMs": round((monotonic() - started) * 1000)})
+            raise
+        safe_emit(self.trace, "workspace.tool.completed", **scope,
+                  data={**request, "result": result, "durationMs": round((monotonic() - started) * 1000)})
+        return result
+
+    def _call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
         definition = next((d for d in TOOLS if d["name"] == name), None)
         if not definition or not isinstance(arguments, dict):
             raise ValueError("未知工作区工具或参数格式错误")

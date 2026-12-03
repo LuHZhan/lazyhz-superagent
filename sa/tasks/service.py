@@ -8,8 +8,10 @@ import sqlite3
 import threading
 import traceback
 from dataclasses import asdict, dataclass, replace
+from time import monotonic
 
 from ..errors import BackendError
+from ..observability import safe_emit
 from ..repositories import RepositoryCatalog
 from ..routing.router import Router
 from ..sources.trigger import Trigger
@@ -41,8 +43,9 @@ def _block_reason(db: sqlite3.Connection, instance: str, issue: str, initial: bo
 
 class TaskService:
     def __init__(self, store: Store, router: Router, workers: Workers,
-                 repositories: RepositoryCatalog | None = None):
+                 repositories: RepositoryCatalog | None = None, *, trace=None):
         self.store = store
+        self.trace = trace
         self.router = router
         self.workers = workers
         self.workspaces = TaskWorkspaces(store, repositories)
@@ -75,6 +78,8 @@ class TaskService:
     def repository_decision(self, task_id: str, question: str, decision: str) -> None:
         with self.store.transaction() as db:
             self.workspaces.decide(db, task_id, question, decision)
+        safe_emit(self.trace, "permission.decision", task_id=task_id,
+                  data={"questionId": question, "decision": decision})
 
     def accept(self, trigger: Trigger) -> str:
         if not all(isinstance(v, str) and v.strip() for v in
@@ -114,6 +119,9 @@ class TaskService:
                            (trigger.source_instance, trigger.event_id, task_id,
                             json.dumps(asdict(trigger), ensure_ascii=False), priority, "ready", trigger.content))
         if not old:
+            safe_emit(self.trace, "task.reply" if is_reply else "task.accepted", task_id=task_id,
+                      data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
+                            "threadId": trigger.thread_id, "eventId": trigger.event_id})
             self.route_ready.set()
         return task_id
 
@@ -156,8 +164,14 @@ class TaskService:
                               AND h.thread_id=? AND t.id!=? AND (t.worker_id IS NOT NULL OR
                               (t.status='paused' AND t.stage IN ('clarify','route')))""",
                               (original.source_instance, original.thread_id, task_id))]
+        started = monotonic()
+        safe_emit(self.trace, "router.started", component="router", task_id=task_id,
+                  data={"instruction": request.content, "title": request.title, "candidates": candidates,
+                        "backend": type(self.router).__name__})
         try:
-            decision = self.router.route(request, candidates)
+            observed = getattr(type(self.router), "route_observed", None)
+            decision = (observed(self.router, request, candidates, self.trace, task_id) if callable(observed)
+                        else self.router.route(request, candidates))
             if decision.action not in {"new", "existing", "clarify"}:
                 raise ValueError("Router 返回了无效的任务分派")
             if decision.action == "existing" and decision.task_id not in {c["id"] for c in candidates}:
@@ -165,10 +179,14 @@ class TaskService:
             if decision.action == "clarify" and not decision.summary.strip():
                 raise ValueError("Router 缺少需要澄清的问题")
         except Exception as error:  # noqa: BLE001 - Router failures become durable task failures.
+            safe_emit(self.trace, "router.failed", component="router", task_id=task_id,
+                      data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)})
             with self.store.transaction() as db:
                 db.execute("""UPDATE tasks SET status='failed',error=? WHERE id=? AND stage='route'
                            AND status='queued'""", (str(error), task_id))
             return True
+        safe_emit(self.trace, "router.completed", component="router", task_id=task_id,
+                  data={"decision": asdict(decision), "durationMs": round((monotonic() - started) * 1000)})
         with self.store.transaction() as db:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if row["status"] != "queued":
@@ -238,6 +256,7 @@ class TaskService:
             db.execute("UPDATE tasks SET status='queued',error=NULL WHERE id=?", (task_id,))
         if task["stage"] == "route":
             self.route_ready.set()
+        safe_emit(self.trace, "task.retry", task_id=task_id, data={"stage": task["stage"]})
         return task_id
 
     def reconcile(self, task_id: str) -> bool:
@@ -406,9 +425,15 @@ class TaskService:
                 db.execute("""UPDATE events SET native_session=?,native_turn=COALESCE(?,native_turn)
                            WHERE task_id=? AND run_id=? AND state='running'""",
                            (session_id, native_turn_id, task_id, run.id))
+            safe_emit(self.trace, "worker.session", component="worker", task_id=task_id,
+                      run_id=run.id, session_id=session_id, turn_id=native_turn_id)
 
         try:
             worker = self.workers.get(run.task)
+            safe_emit(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
+                      session_id=run.task.get("threadId"),
+                      data={"text": run.text, "backend": worker.runtime_name,
+                            "assignmentId": run.task.get("assignmentId")})
             answer = worker.execute(run.task, run.text, save_session)
             self._validate_output(answer)
         except Exception as error:  # noqa: BLE001 - Preserve uncertain delivery for every backend failure.
@@ -439,6 +464,9 @@ class TaskService:
                            ("uncertain" if uncertain else "ready", run.event.source_instance, run.event.event_id))
                 db.execute("UPDATE tasks SET status=?,error=?,run_id=NULL WHERE id=?",
                            ("uncertain" if uncertain else "failed", message, task_id))
+            safe_emit(self.trace, "worker.failed", component="worker", task_id=task_id, run_id=run.id,
+                      session_id=task["native_session"], turn_id=task["native_turn"],
+                      data={"status": "uncertain" if uncertain else "failed", "error": message})
             return
         with self.store.transaction() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -456,6 +484,8 @@ class TaskService:
                 db.execute("UPDATE tasks SET status='queued',run_id=NULL,error=NULL WHERE id=?", (task_id,))
                 return
             self._publish_output(db, task_id, answer)
+        safe_emit(self.trace, "worker.completed", component="worker", task_id=task_id, run_id=run.id,
+                  session_id=task["session_id"], data={"output": asdict(answer)})
 
     def resolve_permissions(self, run: Run) -> bool:
         """Interpret owner messages in a separate Worker step before any work tools."""
@@ -480,6 +510,8 @@ class TaskService:
         if batch is None:
             return True
         completed = False
+        safe_emit(self.trace, "permission.started", component="permission_interpreter", task_id=run.task["id"],
+                  run_id=run.id, data={"batchId": batch["id"], "context": json.loads(batch["context"])})
 
         def save_permission(session_id: str, turn_id: str | None = None):
             if not isinstance(session_id, str) or not session_id.strip():
@@ -495,6 +527,8 @@ class TaskService:
                     raise BackendError("任务已暂停，停止权限解析投递")
                 db.execute("UPDATE permission_batches SET native_session=?,native_turn=COALESCE(?,native_turn) WHERE id=?",
                            (session_id, turn_id, batch["id"]))
+            safe_emit(self.trace, "permission.session", component="permission_interpreter", task_id=run.task["id"],
+                      run_id=run.id, session_id=session_id, turn_id=turn_id, data={"batchId": batch["id"]})
         try:
             interpreter = self.workers.get(run.task).interpret_permissions
             # The execution session/history and BUG description are intentionally
@@ -520,6 +554,10 @@ class TaskService:
                     run.task.update(self.store.task_view(db, row))
                     self.workspaces.worker_context(row, run.task, db)
                     proceed = True
+            # Report applied permissions only after the business transaction commits.
+            safe_emit(self.trace, "permission.completed", component="permission_interpreter",
+                      task_id=run.task["id"], run_id=run.id,
+                      data={"batchId": batch["id"], "result": value, "questionId": question})
             return proceed
         except Exception as error:
             with self.store.transaction() as db:
@@ -536,6 +574,8 @@ class TaskService:
                 db.execute("UPDATE tasks SET status=?,error=?,run_id=NULL WHERE id=? AND run_id=?",
                            ("uncertain" if uncertain else ("paused" if task["hold_reason"] else "failed"),
                             task["hold_reason"] or detail, run.task["id"], run.id))
+            safe_emit(self.trace, "permission.failed", component="permission_interpreter", task_id=run.task["id"],
+                      run_id=run.id, data={"batchId": batch["id"], "error": detail, "uncertain": uncertain})
             return False
 
     @staticmethod

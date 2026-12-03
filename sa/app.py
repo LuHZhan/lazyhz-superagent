@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
+from .observability import create_trace
 from .repositories import RepositoryCatalog
 from .routing.deepseek import DeepSeekRouter
 from .routing.demo import DemoRouter
@@ -58,7 +59,8 @@ def auth_mode(env) -> str:
 
 def runtime_settings(env, project_root: Path) -> dict[str, str]:
     """Read only documented keys; OAuth credentials never come from project env files."""
-    names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL")
+    names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
+             "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE")
     settings = dict(env)
     settings.update({key: value for key, value in project_values(env, project_root, *names).items() if value})
     return settings
@@ -100,14 +102,20 @@ class Application:
                       DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash"))
             def factory(identity, tools):
                 key = hashlib.sha256(identity.worker_id.encode()).hexdigest()
+                rollout = (self.trace.enabled and env.get("SA_CODEX_ROLLOUT_TRACE", "0").lower()
+                           in ("1", "true", "yes"))
                 return CodexWorkerRuntime(str(binary), home, directory / "worker" / key, tools,
-                    auth=self.auth, model=env.get("SA_CODEX_MODEL") or None)
+                    auth=self.auth, model=env.get("SA_CODEX_MODEL") or None, trace=self.trace,
+                    rollout_root=directory.resolve() / "trace" / "codex-rollouts" / key if rollout else None)
         else:
             raise ValueError("SA_MODE 可选 demo、worker 或 live")
         self.store = Store(directory)
+        # Observation is optional: it owns a separate store and never controls delivery.
+        enabled = env.get("SA_TRACE_ENABLED", "0").lower() in ("1", "true", "yes")
+        self.trace = create_trace(directory / "trace", enabled=enabled)
         try:
             self.workers = Workers(factory)
-            self.service = TaskService(self.store, router, self.workers, catalog)
+            self.service = TaskService(self.store, router, self.workers, catalog, trace=self.trace)
             if execution == "docker":
                 from .execution.docker import DockerExecutor
                 from .execution.environments import EnvironmentCatalog
@@ -116,7 +124,7 @@ class Application:
                 self.workspace_executor = DockerExecutor(directory / "containers", environments,
                                                           docker_bin=env.get("SA_DOCKER_BIN") or "docker")
                 self.service.workspaces.clone_root = directory / "workspaces"
-                self.workspace_tools = WorkspaceTools(self.service.workspaces, self.workspace_executor)
+                self.workspace_tools = WorkspaceTools(self.service.workspaces, self.workspace_executor, trace=self.trace)
                 self.workers.tools = self.workspace_tools
             self.scheduler = Scheduler(self.service, slots=int(env.get("SA_WORKERS", "3")))
             self.inputs = SourcePipeline(self.service)
@@ -133,6 +141,7 @@ class Application:
             if self.workspace_executor:
                 self.workspace_executor.close()
             self.store.close()
+            self.trace.close()
             raise
         self._stop = threading.Event()
         self._poller = None
@@ -193,6 +202,7 @@ class Application:
                 "localProjects": self.local_projects,
                 "sourceError": self.source_error, "lastScan": self.last_scan,
                 "authentication": authentication,
+                "trace": self.trace.health(),
                 "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": self.service.tasks()}
 
     def close(self) -> None:
@@ -212,4 +222,7 @@ class Application:
                 try:
                     self.scheduler.close()
                 finally:
-                    self.store.close()
+                    try:
+                        self.store.close()
+                    finally:
+                        self.trace.close()

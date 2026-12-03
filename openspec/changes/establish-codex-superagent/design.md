@@ -4,17 +4,17 @@
 
 - `sa/workers/worker.py`：`Worker` 封装身份校验、会话绑定检查、执行/恢复互斥及关闭；`Workers` 使用工厂按 Worker ID 延迟创建实例，拒绝不同身份复用同一 Runtime。进程重启后由 Task 持久记录重建对象。当前一个 Worker 绑定一项 Task/Assignment，变更委派必须使用新 Worker 身份。
 - `sa/workers/runtime.py`：`WorkerRuntime` 为执行能力协议，包括原生回合执行、读取、独立权限解释与关闭。它不是额外转发实例。
-- `sa/workers/codex.py`：`CodexWorkerRuntime` 管理专属进程集合和 Codex 协议；`DemoWorkerRuntime` 为演示实现。Application 在工厂中注入账号服务和模型，每个 Worker 的工作目录按 Worker ID 散列分开。账号服务与 SA 专用 Codex home 仍共享，原会话登记记录保留。
+- `sa/workers/codex.py`：`CodexWorkerRuntime` 管理专属进程集合和 Codex 协议；`DemoWorkerRuntime` 为演示实现。Application 在工厂中注入账号服务、模型和观察服务，每个 Worker 的工作目录及可选 rollout 目录按 Worker ID 散列分开。账号服务与 SA 专用 Codex home 仍共享，原会话登记记录保留。
 - `sa/workers/tools.py`：`WorkerIdentity` 为不可变的 Task/Worker/Assignment 绑定；`BoundWorkerTools` 在 definitions/call/finish/recover 入口检查该绑定。SA 的 WorkspaceTools 仍负责实时权限、执行编号、操作去重和 Docker 执行。每个 Runtime 构造时获得专属工具包装，Turn 内冻结工具定义和处理器，不共享可变的“当前 Worker”。
 - `sa/execution/`：SA 自有执行基础设施，包含 DockerExecutor、EnvironmentCatalog 和容器内文件程序；Application 组装，WorkspaceTools 调用，不依赖 WorkerRuntime。Python 打包清单包含 `sa.execution`。旧 `sa.workers.docker/environments/container_files` 导入路径移除，仓内调用与测试同步迁移；外部本地脚本如有使用须更新导入路径。执行行为和持久数据路径保持不变。 迁移验证：50 项相关回归，49 项通过、1 项条件跳过；离线 wheel 内容及隔离导入检查通过，三个模块的可执行 AST 与迁移前一致。
 - TaskService 不再直接调用 Runtime；通过 `Workers.get(snapshot)` 获取 Worker，调用 execute/recover 等接口。任务状态、输入受理、授权应用和会话保存事务仍在 TaskService/Store；Worker 的记录回调额外核对会话一致性，不维护第二套业务数据库。
-- Worker 的同一时刻只允许一个执行或恢复操作；不同 Worker 可以并发。close 不等待执行锁，调用其 Runtime.close 中断活动进程。Workers.close 尝试关闭全部实例；Application 最后关闭执行器、调度器和 Store。
+- Worker 的同一时刻只允许一个执行或恢复操作；不同 Worker 可以并发。close 不等待执行锁，调用其 Runtime.close 中断活动进程。Workers.close 尝试关闭全部实例；Application 最后关闭执行器、调度器、Store 和观察服务。
 - 权限解释只向 Runtime 提供身份及独立权限上下文，不含普通执行 Session、工单正文或工具入口。解析结果仍交 SA 权限服务校验，不由 Worker 自批。
 - 现有 Thread/Turn ID、工具 manifest、数据库 Schema 和 uncertain 恢复语义不变。恢复不主动重发，明确确认中断且没有执行内容后才接受用户续办。
 
 验证覆盖独立实例、跨身份工具拒绝、同 Worker 并发拒绝、独立关闭、会话绑定、权限上下文隔离及工作台重启恢复。共享授权退出仍由授权服务统一失效，各 Runtime 检查有效授权并停止各自进程；本轮不新增账号机制。
 
-拆分前完整工作区的历史验证：`python -m unittest discover -v -s tests -p "test_*.py"` 共 244 项、4 项跳过；新增应用工厂测试后，`tests.test_worker` 与 `tests.test_backends` 共 15 项通过。首次沙箱内 Git 测试因 `NtCreateDirectoryObject ... 0xC0000022` 无法创建 MSYS 对象，改在获准的外部环境运行后通过；没有修改权限断言。4 项跳过包括未安装 Trace 扩展的条件项与未启用真实 Docker 的验收。真实订阅调用未执行。
+本轮验证：`python -m unittest discover -v -s tests -p "test_*.py"` 共 244 项、4 项跳过；新增应用工厂测试后，`tests.test_worker` 与 `tests.test_backends` 共 15 项通过。首次沙箱内 Git 测试因 `NtCreateDirectoryObject ... 0xC0000022` 无法创建 MSYS 对象，改在获准的外部环境运行后通过；没有修改权限断言。4 项跳过包括未安装 Trace 扩展的条件项与未启用真实 Docker 的验收。真实订阅调用未执行。
 
 LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 TypeScript 入口均识别独立的 `@SA` 口令及其后的非空要求。
 
@@ -24,7 +24,7 @@ LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 Type
 
 CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/tasks/store.py)
 
-真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。无账号即可运行本地演示和模拟平台协议的回归测试。2026-12-02 SIWC 本人授权、订阅权限及独立进程读取已验证；真实订阅文本请求、同会话续办和等待答复时的 Python 进程重启恢复已通过。同日完成真实 Worker 的双仓 dynamicTools 与 Docker 核心链路验收。Trace 目前保留可独立移除的设计边界，采集和页面由下一组实现。真实 CODING 评论、DeepSeek 推理、自然续期和外部交付仍待相应验收。
+真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。无账号即可运行本地演示和模拟平台协议的回归测试。2026-12-02 SIWC 本人授权、订阅权限及独立进程读取已验证；真实订阅文本请求、同会话续办和等待答复时的 Python 进程重启恢复已通过。同日完成真实 Worker 的双仓 dynamicTools 与 Docker 核心链路验收。2026-12-03 独立 Trace 扩展完成真实 Codex 请求、工具与结果采集验收，详见 TRACE-01/02。真实 CODING 评论、DeepSeek 推理、自然续期和外部交付仍待相应验收。
 
 2026-12-01 已实现工作区工具、逐仓读写授权、Task 独立 clone 和 Docker 执行器，真实 Linux 容器验收通过。2026-12-02 又以真实订阅 Worker 完成两仓读取、修改、执行、申请写权限与原任务续办；验收详情见[真实工具联调](#dynamic-tools-live-acceptance)。该验证范围是受控项目执行，宿主 Codex 原生工具的完整隔离仍暂缓。详见[工作区实现](#worker-workspace)。
 
@@ -44,7 +44,7 @@ Python 信源和本地核对脚本共用个人令牌读取入口。进程和文�
 
 **输入流转。** `/api/state` 返回 `canCreateLocalTask` 与 `localProjects`，项目列表只包含当前 catalog 中有仓库的项目 ID 和用途描述。经 loopback、Host、Origin 校验的 `POST /api/tasks` 提交 `eventId`、`project`、`title`、`instruction` 及可选 `description`。服务端从配置核对项目并生成 `Trigger(source=local, source_instance=local:<project>, thread_id=local:<eventId>, actor_id=owner)`，不信任浏览器指定身份或任意宿主路径。`owner` 为个人本地部署的来源约定，不构成用户身份认证。随后经 SourcePipeline、TaskService 持久化，由 Scheduler 处理。LocalRouter 只为明确的新建输入返回 `new`，不调用模型；外部信源的语义归属仍保留原 Router 路径。
 
-**本地访问修订（2026-12-04 已确认）。** Python 工作台和共用前端的旧 Node 原型不再生成本地随机 token，启动地址不带凭据 fragment；前端不保存或发送工作台 Bearer 密钥。工作台裸 URL 可直接访问，后台重启无需替换链接。服务仍绑定 `127.0.0.1`，Host 必须匹配实际监听地址和端口，携带 Origin 的请求必须与服务 origin 一致；这些检查不等同用户认证，本机能连接端口的程序仍可调用 API。此变更不影响 CODING/OpenAI 的外部凭据、SIWC 身份和订阅校验、Task Authorization 或受控工具的读写检查。
+**本地访问修订（2026-12-04 已确认）。** Python 工作台和共用前端的旧 Node 原型不再生成本地随机 token，启动地址不带凭据 fragment；前端不保存或发送工作台 Bearer 密钥。工作台与 Trace 使用同一端口，裸 URL 可直接访问，后台重启无需替换链接。服务仍绑定 `127.0.0.1`，Host 必须匹配实际监听地址和端口，携带 Origin 的请求必须与服务 origin 一致；这些检查不等同用户认证，本机能连接端口的程序仍可调用 API。此变更不影响 CODING/OpenAI 的外部凭据、SIWC 身份和订阅校验、Task Authorization 或受控工具的读写检查。
 
 **唯一性与续办。** 同一来源实例和 `eventId` 的重复提交返回原任务，正文或其他已接受字段不同则拒绝；客户端在同内容的网络失败重试中复用 ID。Worker 提问继续使用 `/api/tasks/{id}/reply`，仓库申请继续使用 `repository-decision`；二者都核对原 Task 和问题，权限变化仍由 SA 校验保存。等待时正常重启后沿用记录与原执行会话；授权或执行结果不明时遵循现有暂停和只读核对规则，刷新页面不调用重发。当前不新增已完成任务自由追加消息入口。
 
@@ -507,13 +507,35 @@ LoopForge 的镜像缓存、按任务与配置复用、销毁容器保留工作�
 
 **已确认的边界。** 依赖方向从 Trace 指向 SA 的可观察事件接口。SA 核心、Router、Worker 适配器及任务对话都可以在没有 Trace 包、采集器或轨迹存储的情况下启动并完成业务流程。核心按业务需要保存 Task、Assignment、Authorization、待答问题、已收到的答复及投递状态。恢复时按 REC-02 核对业务记录与 Codex 原生会话，即使整段 Trace 缺失也按相同规则续办。
 
-**建议的接法。** Trace 作为只读订阅者消费事件副本。业务路径只发布可选通知，不等待订阅者确认、落盘或页面响应。采集器把副本放进独立的有界队列，负责脱敏、写入和展示。队列满时可丢弃观察记录，记录可判定的缺口。采集器异常由观察侧隔离，任务状态和重试次数只由业务处理结果决定。独立进程、具体存储和传输协议留待实现时选择。
+**独立扩展实现（2026-12-03）。** `packages/sa-trace` 是单独的 Python distribution `lazyhz-superagent-trace`，导入名 `sa_trace`；包含采集器、脱敏、SQLite、Rollout 导入器和前端资产。本体不依赖此 distribution，只保留 `sa.observability` 的可选通知接口与 `NoTrace`。工厂仅在开关开启时加载扩展，缺包/初始化失败则降级；本体、WorkerRuntime 均无扩展模块的硬导入。安装与卸载不修改业务数据库。卸载后重启，问答和恢复照常进行，扩展页面与 API 返回 404，任务页隐藏入口。
+
+采集器冻结并限制事件副本后尝试放入 1024 项有界队列，独立后台 writer 写 `<data-dir>/trace/trace.sqlite3`；业务投递不等待磁盘或页面。关闭最多等待有限时间，过量/失败记录丢弃并报告，不改变任务结果或自动重试。业务存储与 Trace 存储无事务耦合；权限应用成功事件在业务事务提交后发出。Trace 展示的 Worker 输出和协议事件是观察证据，不能替代业务状态与平台回执。
 
 **DSH 依据。** 对照本地 `deepseek-harness` 的 `ce7073d512`。其 `session.append` 提交会话事件后通知观察者，浏览器的 Trajectory 插件把事件整理成按 Turn 展示的视图；另一个独立的遥测模块有专门的异常测试，采集 `turn/start` 抛错时会话写入成功，后续 `turn/end` 仍可采集。SA 借鉴独立视图与采集故障隔离，保留个人本地存储。[DSH 会话事件](https://github.com/deepseek-ai/deepseek-harness/blob/ce7073d51254c26cd63b22a60835b8f948deb447/packages/core/session/README.zh.md#L44) · [Trajectory 视图注册](https://github.com/deepseek-ai/deepseek-harness/blob/ce7073d51254c26cd63b22a60835b8f948deb447/packages/client/ui-trajectory/src/client/index.ts#L80) · [会话遥测故障用例](https://github.com/deepseek-ai/deepseek-harness/blob/ce7073d51254c26cd63b22a60835b8f948deb447/packages/session/session-telemetry/tests/telemetry.spec.ts#L746)
 
-事件携带 taskId、runId、agentRole、backend、时间/本地序号、可用的 threadId/turnId/itemId。Router API 请求/响应、任务决定与投递、Worker 公共事件分别标注来源，错误与 Token 用量保留各后端真实口径，不累计重复的用量快照。API 请求日志仅描述 SA 边界输入，不宣称看到模型内部完整思考。
+事件携带 taskId、runId、component、source、时间/本地序号，以及可用的 sessionId/turnId/itemId；backend 在对应的开始事件中记录。Codex 原生 threadId 映射到观察记录的 sessionId，不与信源 Thread 混用。Router API 请求/响应、任务决定与投递、Worker 公共事件分别标注来源，错误与 Token 用量保留各后端真实口径，不累计重复的用量快照。API 请求日志仅描述 SA 边界输入，不宣称看到模型内部完整思考。
 
-建议 JSONL 分任务追加，受控队列写入，流式文本合批；分页历史 + 经认证的 fetch SSE 实时展示。终态条目覆盖流式展示，不重复追加最终全文。轨迹从业务状态独立存储，不能通过重放日志重做外部动作。浏览器补读使用游标；进程重启显示持久化事件及缺口，历史补录明确标记，不能伪造实时顺序。写入失败可见，不因日志异常自动重跑 Worker。
+前端沿用已认可的独立 Trace Mock 布局，实际资产随扩展发布。`GET /api/tasks/{id}/trace?after=<id>&limit=200` 沿用 loopback Host/Origin 检查，不要求本地 Bearer 密钥；最大每页 500，使用全局递增 ID 补读，每秒轮询，不使用会自动执行操作的回放接口。服务端只从业务 `task_aliases` 解析归并历史，不接受客户端任意 Task 列表。页面按来源区分 SA 业务、DeepSeek API 与 Codex App Server；细节包括输入/输出、JSON、文件、命令、权限和会话。实时跟随是视图行为，不暂停采集或任务。已上报 Token 按会话累计快照去重，未知值不填 0。健康计数属于当前采集进程，不能被解释为 Task 全历史的采集率。
+
+**模块卸载验收。** 在 `.sa/checks/trace-package/venv` 内安装实际构建的本体与扩展 wheel，从仓库外使用 Python `-I` 运行，避免源码目录掩盖缺包。安装、卸载（仍设启用）、重装三种状态均完成 `waiting → 进程重启 → completed`，各保留 4 条业务消息；Trace 状态分别为 ready/unavailable/ready。脚本和结果仅保存在本机 `.sa/checks/trace-package/`。卸载针对 distribution，不删除历史数据；升级或卸载需停掉 SA，之后重启，不承诺热卸载正在使用的 Python 模块。
+
+**演示页面验收。** 独立 demo 数据目录和端口 4313，普通 Chrome 创建任务、答复并完成；Trace 页显示 12 条实际事件和输入/输出。演示后端、缺失 Token 和工具数据有明确标记。HTTP 用例覆盖鉴权、错误来源、参数限制、Task 归并历史和只读查询；协议用例覆盖提前到达的 delta、认证数据排除与诊断故障隔离。该轮未发起模型请求，后续真实验收见下文。
+
+**TRACE-02 深入请求诊断。** 仅显式 `SA_CODEX_ROLLOUT_TRACE=1` 且扩展已启用时，WorkerRuntime 通过 observer factory 获取可选诊断器。校验 CLI 精确版本 0.166.0 后，仅给该 SA 子进程设置 `CODEX_ROLLOUT_TRACE_ROOT`，不继承或改写桌面环境。每进程独立目录，进程结束后后台导入。导入器校验 manifest/schema、归属 Task/Session/Turn、目录和普通文件，拒绝路径穿越、符号链接/联接与未知版本；采用字段允许列表和大小上限，再经过统一脱敏后成为 `source=codex_rollout` 的诊断事件。原始 bundle 不经 HTTP 暴露，可能包含敏感 Prompt/源码，当前无自动清理或原生写入配额。
+
+**2026-12-03 真实 Trace 联调前置检查。** 新 Task 在 SIWC 续期阶段出现 `id_token/not_yet_valid`，业务 `session_id` 为空，Trace 只有受理、路由、权限解释开始和失败，不能计作已调用 Codex。校验实现原先未设时钟容差；现按 PyJWT 支持的机制，为 `iat` / `nbf` 设置固定 30 秒容差，并在完整签名与 claims 校验后再次严格检查 `exp`，不延长已过期凭据。原始失败响应已丢弃，不推断实际时差。签名、issuer、aud、azp、nonce、subject 校验及刷新轮换保护不变；结果未完整验证的刷新只能重新授权，不能重放旧刷新令牌。60 项认证与入口回归通过，包含未来 10 秒允许、未来 90 秒拒绝、过期 1 秒拒绝及错误签名/接收方拒绝。[PyJWT 官方机制](https://pyjwt.readthedocs.io/en/latest/usage.html)
+
+**2026-12-03 真实 Trace 验收。** 本人重新授权成功后，仅重启测试专用 4314 后台，重试 Task `65fd682a-c760-4a11-b806-940dab1d05aa`。使用 SIWC、CLI 0.166.0、`gpt-6.1-sol`、独立 `CODEX_HOME` 和 `python:3.13-slim` Docker 工作区；本地程序分派不调用 DeepSeek 或 CODING。Worker 申请 web 写工作区后，由 SA 校验并准备，自动续办同一原生会话 `01a23c81-cfa7-7123-b6b0-3ab2ec14a1f7`。只把 `return value` 改为 `return value.strip()`；真实 unittest 前置 2 项失败，修复后 2 项通过，最后输出 `CODEX_TRACE_LIVE_OK`。
+
+Trace SQLite 保存 426 条事件，其中 8 条 `model.request`、7 条 `model.response`、1 条 `model.cancelled`，以及 9 组工作区工具 started/completed/result。3 份原生 schema 2 bundle 全部导入成功；8 个请求的 inferenceCallId、Session、Turn、rawSequence 与原文件对应，7 个响应的 response_id/token_usage 一致。工作区申请期间中断形成的取消记录属于正常受控暂停，不是最终任务失败。工具调用按 runId/callId 对齐；`workspace_list` 不写工作区操作表，因此 9 次工具对应 8 条业务操作。普通 Chrome 已核验真实模型请求、补丁输入/输出和最终结果，页面按原生会话去重显示累计 Token。
+
+当前 8 条请求均因预算显示 `retention.truncated=true`；原始 code mode 请求没有顶层 `tools` 字段，工具定义位于 input 中，不以顶层字段缺失判断采集失败。长 input 之后的部分请求元字段会被截断，本次不宣称完整请求已展示。容器返回 `No module named ruff` 和 `git: executable file not found`，Worker 如实报告；宿主 Ruff 0.17.6 对最终 `app.py` 检查通过，Git 核对仅该文件变化、测试未改、分支 HEAD 与源 clone 保持初始提交、没有提交/推送。后续构建开发镜像应预装所需检查工具；本轮不临时联网安装或放宽隔离。桌面 Codex 的 config/auth 文件大小、mtime 与文件标识前后相同。
+
+本次还修复前端命令结果映射：实际退出码位于 `data.result.result.exitCode`，原映射仅读取浅层且合并时可能被后续传输成功回执覆盖，导致漏标命令失败。现在按已知工作区结果结构归一化并优先保留真实执行结果；权限申请 `waiting` 不算失败。17 项前端测试与语法检查通过，普通 Chrome 对本次保存记录回放，命令表正确显示 `1、0、1、127`，错误筛选显示 3 次命令失败和首次认证阶段的失败；没有为修复展示重新请求模型。
+
+本机证据位于 `.sa/checks/trace-live-c358b7f635/verification.json`、`data/tasks.sqlite3` 和 `data/trace/trace.sqlite3`，原始诊断仍为私有本地文件，不提交或通过 HTTP 暴露。本次真实验收覆盖当前 WorkerRuntime 分层、工具与 Trace 的完整本地链路；真实 DeepSeek/CODING、完整宿主沙箱和订阅长期续期仍需分别验收。
+
+这里能看到客户端构造的请求证据，不能宣称服务端完整内部 Prompt。system/tools/skills 的精确 Token 分账没有官方字段，不显示伪精确比例。常规消息和工具使用 App Server 通知，深入请求使用版本固定的本地诊断格式，两者不能混为同一稳定 API。依据：[App Server](https://learn.chatgpt.com/docs/app-server)、[0.166.0 Rollout Trace](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/rollout-trace/README.md)。
 
 ### 验收与依据
 

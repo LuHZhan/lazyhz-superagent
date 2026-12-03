@@ -6,7 +6,7 @@ import re
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .errors import BackendError
 from .sources.trigger import Trigger
@@ -19,6 +19,11 @@ ASSETS = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
+TRACE_ASSETS = {
+    "/trace": ("trace.html", "text/html; charset=utf-8"),
+    "/trace.js": ("trace.js", "text/javascript; charset=utf-8"),
+    "/trace.css": ("trace.css", "text/css; charset=utf-8"),
+}
 
 
 class InvalidRequestBody(TypeError):
@@ -93,11 +98,42 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             name, mime = ASSETS[path]
             self._response(200, (self.server.assets / name).read_bytes(), mime)
             return
+        if self.command == "GET" and path in TRACE_ASSETS:
+            assets = app.trace.assets_path()
+            if assets is None:
+                self._json(404, {"error": "Trace 扩展未启用或未安装"})
+                return
+            name, mime = TRACE_ASSETS[path]
+            self._response(200, (assets / name).read_bytes(), mime)
+            return
         if self.headers.get("Origin", self.server.origin) != self.server.origin:
             self._json(403, {"error": "仅允许从本地工作台访问"})
             return
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
+            return
+        trace_match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/trace", path)
+        if self.command == "GET" and trace_match:
+            if not app.trace.health()["enabled"]:
+                self._json(404, {"error": "Trace 扩展未启用或未安装"})
+                return
+            task_id = trace_match[1]
+            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+            if set(query) - {"after", "limit"} or any(len(values) != 1 for values in query.values()):
+                raise ValueError("Trace 查询仅支持单个 after 和 limit")
+            after, limit = int(query.get("after", ["0"])[0]), int(query.get("limit", ["200"])[0])
+            if after < 0 or not 1 <= limit <= 500:
+                raise ValueError("after 需非负，limit 需为 1 至 500")
+            with app.store.transaction() as db:
+                alias = db.execute("SELECT task_id FROM task_aliases WHERE draft_id=?", (task_id,)).fetchone()
+                task_id = alias["task_id"] if alias else task_id
+                if not db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+                    self._json(404, {"error": "找不到这张任务"})
+                    return
+                aliases = [row["draft_id"] for row in db.execute(
+                    "SELECT draft_id FROM task_aliases WHERE task_id=?", (task_id,))]
+            result = app.trace.query(task_id, after=after, limit=limit, related_task_ids=aliases)
+            self._json(200, {**result, "taskId": task_id})
             return
         if self.command == "POST" and path == "/api/tasks" and app.mode == "worker":
             data = self._body()

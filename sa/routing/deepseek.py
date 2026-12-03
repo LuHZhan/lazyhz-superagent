@@ -3,8 +3,10 @@
 import http.client
 import json
 from collections.abc import Sequence
+from time import monotonic
 
 from ..errors import BackendError
+from ..observability import safe_emit
 from ..sources.trigger import Trigger
 from .router import RoutingDecision
 
@@ -24,6 +26,9 @@ class DeepSeekRouter:
         self.model = model
 
     def route(self, trigger: Trigger, candidates: Sequence[dict]) -> RoutingDecision:
+        return self.route_observed(trigger, candidates, None, None)
+
+    def route_observed(self, trigger: Trigger, candidates: Sequence[dict], trace, task_id: str | None) -> RoutingDecision:
         context = {
             "title": trigger.title,
             "instruction": trigger.content,
@@ -39,6 +44,9 @@ class DeepSeekRouter:
             "max_tokens": 800,
         }
         connection = http.client.HTTPSConnection("api.deepseek.com", timeout=45)
+        started = monotonic()
+        safe_emit(trace, "model.request", component="router", task_id=task_id,
+                  source="deepseek_api", data={"request": request})
         try:
             connection.request("POST", "/chat/completions", json.dumps(request).encode(), {
                 "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}",
@@ -51,6 +59,10 @@ class DeepSeekRouter:
                 raise BackendError("DeepSeek 路由响应超出大小限制")
             data = json.loads(raw)
             choice = data["choices"][0]
+            safe_emit(trace, "model.response", component="router", task_id=task_id, source="deepseek_api",
+                      data={"model": data.get("model", self.model), "usage": data.get("usage"),
+                            "message": choice.get("message"), "finishReason": choice.get("finish_reason"),
+                            "durationMs": round((monotonic() - started) * 1000)})
             if choice["finish_reason"] != "stop":
                 raise BackendError("DeepSeek 路由输出不完整")
             value = json.loads(choice["message"]["content"])

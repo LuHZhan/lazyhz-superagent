@@ -34,7 +34,23 @@ python -m sa --mode worker --port 4311 --open
 
 4310 可继续运行 `demo`。真实入口会明确显示使用已授权订阅；无可选项目时禁止创建，不从用户正文或浏览器参数接受任意宿主路径。`--project-dir` 可选择另一份配置根目录，读取其中的 `.sa/` 和 `.env.local`；它与保存运行数据的 `--data-dir` 分开，也不会改变 Worker 的工作区范围。
 
-任务与工作台使用同一业务数据库：页面约每 2 秒刷新任务对话、状态、仓库权限及最近 30 条工作区工具的状态和结果。Worker 提问后，在原任务回答；申请仓库权限时选择允许或拒绝，SA 校验并保存后继续原任务及会话。关闭网页不停止后台。独立 Trace 扩展留待下一组实现；任务对话暂不支持给已完成任务自由追加消息。
+任务与工作台使用同一业务数据库：页面约每 2 秒刷新任务对话、状态、仓库权限及最近 30 条工作区工具的状态和结果。Worker 提问后，在原任务回答；申请仓库权限时选择允许或拒绝，SA 校验并保存后继续原任务及会话。关闭网页不停止后台。独立 Trace 页可按下文启用；任务对话暂不支持给已完成任务自由追加消息。
+
+### 本地执行 Trace
+
+Trace 是单独安装和卸载的扩展包，SA 本体不声明它为依赖。先在运行 SA 的 Python 环境安装：
+
+```powershell
+python -m pip install ./packages/sa-trace
+```
+
+把 `SA_TRACE_ENABLED=1` 写入项目 `.env.local` 后重启 SA，或在 PowerShell 设置 `$env:SA_TRACE_ENABLED = '1'`。从任务详情的 Trace 入口查看真实采集记录；也可直接打开同一端口的 `/trace?task=<Task ID>`，无需本地访问密钥。原 `public/mock/trace.html` 仍只用于界面演示。停掉 SA 后，可用 `python -m pip uninstall lazyhz-superagent-trace` 单独卸载扩展，再正常启动 SA；即使开关仍为 1，本体也继续工作，隐藏入口，Trace 路由返回未安装。卸载不删除业务数据或已有诊断文件。
+
+Trace 按 Task 展示分派、Worker 消息、工具参数与结果、权限解释、答复和 Session/Turn 关系。页面约每秒增量读取；筛选、刷新和暂停跟随不会请求模型或继续任务。未采集的旧历史不会自动补造。Token 只使用后端实际上报值，未知显示“—”，不把 Turn 数当成模型调用次数。
+
+业务仍在 `<data-dir>/tasks.sqlite3`，脱敏观察副本另存 `<data-dir>/trace/trace.sqlite3`。设置 `SA_TRACE_ENABLED=0` 后关闭采集；缺少 Trace 包、队列满或存储失败都不影响业务执行。页面显示采集缺口和本进程健康计数，这些计数不代表完整历史或当前 Task 的保留率。
+
+`SA_CODEX_ROLLOUT_TRACE=1` 可进一步启用已核验 CLI 0.166.0 的本地请求诊断，默认关闭。它只传给 SA 专属子进程，不修改桌面 Codex 环境。原始 bundle 位于 `<data-dir>/trace/codex-rollouts`，可能包含 Prompt、源码和工具输出；页面仅提供经过有界读取和脱敏的诊断记录，截断处明确标记。读取上限不代表原生文件写入配额，当前没有自动清理策略，应按诊断需要短期开启。该格式不是稳定的 App Server 公共协议，版本不匹配时停用诊断。它描述客户端构造的请求，不承诺服务端完整内部 Prompt，也不提供 system/tools/skills 的官方精确 Token 分账。[配置示例](examples/trace.env) · [官方诊断格式](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/rollout-trace/README.md)
 
 本地访问保留 Host/Origin 检查，不生成或传递工作台 Bearer 密钥。订阅受限后保留任务并停止请求，不因工作台刷新自动重试。此前独立脚本的验收数据库不会自动导入此工作台。
 
@@ -69,7 +85,7 @@ SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows
 
 认证失败仅保留白名单诊断阶段和原因码，如 `token_response/token_type`、`id_token/audience`，可从 `--auth-status` 查看；不保存响应正文、令牌或 claims。旧失败未记录的具体原因保持未知，不通过重放旧 refresh token 补采证据。
 
-ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` 仍严格校验；签名、issuer、audience、授权方和账号绑定保持原要求。2026-12-03 真实模型联调在续期阶段记录 `id_token/not_yet_valid`，当时尚未建立原生会话；失败响应已丢弃，具体时差未知。已补时间边界回归。若刷新后的整组新凭据未通过校验，保留任务并重新授权，不重放可能已经轮换的旧 refresh token。[PyJWT 时间校验说明](https://pyjwt.readthedocs.io/en/latest/usage.html)
+ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` 仍严格校验；签名、issuer、audience、授权方和账号绑定保持原要求。2026-12-03 真实 Trace 联调在续期阶段记录 `id_token/not_yet_valid`，当时尚未建立原生会话；失败响应已丢弃，具体时差未知。已补时间边界回归。若刷新后的整组新凭据未通过校验，保留任务并重新授权，不重放可能已经轮换的旧 refresh token。[PyJWT 时间校验说明](https://pyjwt.readthedocs.io/en/latest/usage.html)
 
 2026-12-01 验证：全量 Python 回归 148 项（146 通过、2 条件跳过），已包含最终停止顺序与入口集成变更；Node 原型 4 项通过。独立 CLI 0.166.0 的 SIWC 配置通过 strict 校验；wheel 构建通过。上述验证使用模拟 OAuth/stdio 与临时受保护文件，不代表真实订阅请求成功。
 
