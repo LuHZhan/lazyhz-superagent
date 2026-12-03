@@ -63,7 +63,13 @@ class TaskService:
                            (reason, reason, source_instance, issue))
 
     def tasks(self) -> list[dict]:
-        return self.store.tasks()
+        with self.store.transaction() as db:
+            tasks = []
+            for row in db.execute("SELECT * FROM tasks ORDER BY rowid"):
+                task = self.store.task_view(db, row)
+                self.workspaces.worker_context(row, task, db)
+                tasks.append(task)
+            return tasks
 
     def repository_decision(self, task_id: str, question: str, decision: str) -> None:
         with self.store.transaction() as db:
@@ -81,6 +87,8 @@ class TaskService:
             if old:
                 if is_reply and json.loads(old["data"]) != asdict(trigger):
                     raise ValueError("原问题已收到其他答复")
+                if trigger.source == "local" and json.loads(old["data"]) != asdict(trigger):
+                    raise ValueError("此请求已提交其他任务内容，请刷新后重新创建")
                 task_id = old["task_id"]
             elif is_reply:
                 task_id = self._reply(db, trigger)
@@ -155,7 +163,7 @@ class TaskService:
                 raise ValueError("Router 返回了不在候选范围内的任务")
             if decision.action == "clarify" and not decision.summary.strip():
                 raise ValueError("Router 缺少需要澄清的问题")
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - Router failures become durable task failures.
             with self.store.transaction() as db:
                 db.execute("""UPDATE tasks SET status='failed',error=? WHERE id=? AND stage='route'
                            AND status='queued'""", (str(error), task_id))
@@ -219,7 +227,7 @@ class TaskService:
             return
         # An earlier uncertain send must be reconciled before any later input can run.
         db.execute("""UPDATE tasks SET status='queued',stage=CASE WHEN worker_id IS NULL THEN 'route' ELSE stage END,
-                   error=NULL,question_id=NULL WHERE id=? AND status IN ('completed','paused','failed')""", (target,))
+                   error=NULL,question_id=NULL WHERE id=? AND status IN ('completed','paused','failed','waiting')""", (target,))
 
     def retry(self, task_id: str) -> str:
         with self.store.transaction() as db:
@@ -232,6 +240,9 @@ class TaskService:
         return task_id
 
     def reconcile(self, task_id: str) -> bool:
+        permission_result = self._reconcile_permissions(task_id)
+        if permission_result is not None:
+            return permission_result
         with self.store.transaction() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if task is None:
@@ -243,7 +254,7 @@ class TaskService:
             if not event:
                 return False
             snapshot = self.store.task_view(db, task)
-            self.workspaces.worker_context(task, snapshot)
+            self.workspaces.worker_context(task, snapshot, db)
         output = self.worker.read_turn(snapshot, event["native_session"], event["native_turn"])
         if output is None:
             return False
@@ -260,8 +271,98 @@ class TaskService:
             reason = task["hold_reason"] or _block_reason(db, task["source_instance"], task["issue"])
             if reason:
                 db.execute("UPDATE tasks SET status='paused',error=?,run_id=NULL WHERE id=?", (reason, task_id))
+            elif self.workspaces.permissions.pending(db, task):
+                self.store.add_message(db, task_id, "system", "原回合已核对；先处理新指令的权限意图。")
+                db.execute("UPDATE tasks SET status='queued',error=NULL,run_id=NULL WHERE id=?", (task_id,))
             else:
                 self._publish_output(db, task_id, output)
+            return True
+
+    def retry_interrupted(self, task_id: str, expected_turn_id: str) -> str:
+        """Continue only after the caller obtains an explicit user retry decision.
+
+        This is deliberately separate from reconcile and the scheduler. Preserve
+        the old attempt and use an internal input so interpreted permissions are
+        neither replayed nor expanded.
+        """
+        if not isinstance(expected_turn_id, str) or not expected_turn_id.strip():
+            raise ValueError("必须指定本人确认继续的原生回合 ID")
+
+        def snapshot(db):
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if (not task or task["status"] != "uncertain" or task["stage"] != "work"
+                    or task["run_id"] is not None or not task["worker_id"] or not task["assignment_id"]
+                    or not task["session_id"] or task["hold_reason"]
+                    or _block_reason(db, task["source_instance"], task["issue"])):
+                raise ValueError("任务已改变或暂停，不能继续原中断回合")
+            event_rows = db.execute("SELECT * FROM events WHERE task_id=? ORDER BY rowid", (task_id,)).fetchall()
+            pending = [row for row in event_rows if row["state"] not in ("done", "superseded")]
+            if (len(pending) != 1 or pending[0]["state"] != "uncertain" or not pending[0]["run_id"]
+                    or pending[0]["native_session"] != task["session_id"]
+                    or pending[0]["native_turn"] != expected_turn_id):
+                raise ValueError("待恢复投递不唯一、原回合不匹配或已有新输入，不能重新发送")
+            event = pending[0]
+            if (db.execute("SELECT 1 FROM workspace_operations WHERE task_id=? AND run_id=? LIMIT 1",
+                           (task_id, event["run_id"])).fetchone()
+                    or db.execute("SELECT 1 FROM repository_requests WHERE task_id=? AND status IN ('pending','preparing')",
+                                  (task_id,)).fetchone()
+                    or db.execute("SELECT 1 FROM permission_batches WHERE task_id=? AND state IN ('running','uncertain')",
+                                  (task_id,)).fetchone()
+                    or self.workspaces.permissions.pending(db, task)):
+                raise ValueError("原回合含操作、待处理申请或未核对权限，不能重新发送")
+            view = self.store.task_view(db, task)
+            self.workspaces.worker_context(task, view, db)
+            version = {"task": dict(task), "events": [dict(row) for row in event_rows], "view": view}
+            for table in ("permission_progress", "repository_permissions", "permission_batches", "repository_requests"):
+                version[table] = [dict(row) for row in db.execute(
+                    f"SELECT * FROM {table} WHERE task_id=? ORDER BY rowid", (task_id,))]
+            return task, event, view, version
+
+        with self.store.transaction() as db:
+            _, event, view, before = snapshot(db)
+        confirm = getattr(self.worker, "confirm_interrupted", None)
+        if not callable(confirm):
+            raise BackendError("此 Worker 不支持只读确认中断回合，不能重新发送")
+        if confirm(view, event["native_session"], expected_turn_id) is not True:
+            raise BackendError("原回合尚未确认中断、历史不完整或已有执行内容，不能重新发送")
+        with self.store.transaction() as db:
+            task, event, _, current = snapshot(db)
+            if current != before:
+                raise ValueError("核对期间任务或权限已改变，不能重新发送")
+            db.execute("UPDATE events SET state='superseded' WHERE source_instance=? AND event_id=?",
+                       (event["source_instance"], event["event_id"]))
+            self.workspaces._enqueue(db, task, "sa:continuation", event["worker_input"])
+            self.store.add_message(db, task_id, "system",
+                "已按本人明确要求继续；原回合已确认中断且无执行内容，保留原投递记录及已核对权限。")
+        return task_id
+
+    def _reconcile_permissions(self, task_id: str) -> bool | None:
+        with self.store.transaction() as db:
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not task or task["status"] != "uncertain":
+                return None
+            batch = db.execute("SELECT * FROM permission_batches WHERE task_id=? AND state='uncertain'",
+                               (task_id,)).fetchone()
+            if batch is None:
+                return None
+            if not batch["native_session"] or not batch["native_turn"]:
+                return False
+            batch = dict(batch)
+            snapshot = self.store.task_view(db, task)
+        value = self.worker.read_permissions(snapshot, batch["native_session"], batch["native_turn"])
+        if value is None:
+            return False
+        with self.store.transaction() as db:
+            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            latest = db.execute("SELECT state FROM permission_batches WHERE id=?", (batch["id"],)).fetchone()
+            if task["status"] != "uncertain" or latest["state"] != "uncertain":
+                return False
+            question = self.workspaces.permissions.apply(db, task, batch, value)
+            db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=? AND state='uncertain'",
+                       ("done" if question else "ready", task_id, batch["run_id"]))
+            reason = task["hold_reason"] or _block_reason(db, task["source_instance"], task["issue"])
+            db.execute("UPDATE tasks SET status=?,error=?,question_id=?,run_id=NULL WHERE id=?",
+                       ("paused" if reason else ("waiting" if question else "queued"), reason, question, task_id))
             return True
 
     def claim(self, allow_new: bool) -> Run | None:
@@ -274,7 +375,7 @@ class TaskService:
                 return None
             row = db.execute("SELECT * FROM tasks WHERE id=?", (event["task_id"],)).fetchone()
             task = self.store.task_view(db, row)
-            self.workspaces.worker_context(row, task)
+            self.workspaces.worker_context(row, task, db)
             task["continuation"] = bool(event["priority"])
             run_id = identifier()
             task["runId"] = run_id
@@ -285,6 +386,8 @@ class TaskService:
             return Run(run_id, task, Trigger(**json.loads(event["data"])), event["worker_input"])
 
     def execute(self, run: Run) -> None:
+        if not self.resolve_permissions(run):
+            return
         if run.event.source_instance == PREPARE:
             self.workspaces.prepare(run)
             return
@@ -309,7 +412,7 @@ class TaskService:
         try:
             answer = self.worker.run_turn(run.task, run.text, run.task["threadId"], save_session)
             self._validate_output(answer)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - Preserve uncertain delivery for every backend failure.
             with self.store.transaction() as db:
                 task = db.execute("""SELECT t.status,t.run_id,e.native_session,e.native_turn FROM tasks t
                                   JOIN events e ON t.id=e.task_id WHERE t.id=? AND e.run_id=?""",
@@ -347,7 +450,96 @@ class TaskService:
             if task["status"] != "running":
                 db.execute("UPDATE tasks SET run_id=NULL WHERE id=?", (task_id,))
                 return
+            if self.workspaces.permissions.pending(db, task):
+                # A later owner message supersedes this Turn's proposed question or
+                # repository request; never let a stale output restore permission.
+                self.store.add_message(db, task_id, "system", "旧回合已结束；先核对新指令的权限意图，再继续任务。")
+                db.execute("UPDATE tasks SET status='queued',run_id=NULL,error=NULL WHERE id=?", (task_id,))
+                return
             self._publish_output(db, task_id, answer)
+
+    def resolve_permissions(self, run: Run) -> bool:
+        """Interpret owner messages in a separate Worker step before any work tools."""
+        with self.store.transaction() as db:
+            row = db.execute("SELECT * FROM tasks WHERE id=?", (run.task["id"],)).fetchone()
+            if row["run_id"] != run.id:
+                return False
+            if row["status"] != "running":
+                # A pause/reopen can happen between claim and execution. Release
+                # this stale claim so the explicit continuation can be selected.
+                db.execute("UPDATE events SET state='superseded' WHERE task_id=? AND run_id=? AND state='running'",
+                           (row["id"], run.id))
+                db.execute("UPDATE tasks SET run_id=NULL WHERE id=?", (row["id"],))
+                return False
+            try:
+                batch = self.workspaces.permissions.begin(db, row, run.id)
+            except ValueError as error:
+                db.execute("UPDATE events SET state='ready' WHERE task_id=? AND run_id=?", (row["id"], run.id))
+                db.execute("UPDATE tasks SET status='failed',error=?,run_id=NULL WHERE id=?",
+                           (f"权限解析未发送：{error}", row["id"]))
+                return False
+        if batch is None:
+            return True
+        completed = False
+
+        def save_permission(session_id: str, turn_id: str | None = None):
+            if not isinstance(session_id, str) or not session_id.strip():
+                raise BackendError("权限解析缺少有效会话标识")
+            if turn_id is not None and (not isinstance(turn_id, str) or not turn_id.strip()):
+                raise DeliveryUncertain("权限解析回合标识无效")
+            with self.store.transaction() as db:
+                current = db.execute("SELECT * FROM permission_batches WHERE id=?", (batch["id"],)).fetchone()
+                task = db.execute("SELECT * FROM tasks WHERE id=?", (run.task["id"],)).fetchone()
+                if current["native_session"] and current["native_session"] != session_id:
+                    raise BackendError("权限解析会话不匹配")
+                if task["run_id"] != run.id or (turn_id is None and task["status"] != "running"):
+                    raise BackendError("任务已暂停，停止权限解析投递")
+                db.execute("UPDATE permission_batches SET native_session=?,native_turn=COALESCE(?,native_turn) WHERE id=?",
+                           (session_id, turn_id, batch["id"]))
+        try:
+            interpreter = getattr(self.worker, "interpret_permissions", None)
+            if not callable(interpreter):
+                raise BackendError("此 Worker 尚不支持权限意图解析，工作区操作已暂停")
+            # The execution session/history and BUG description are intentionally
+            # absent from context. The runtime only uses task for identity binding.
+            identity = {key: run.task[key] for key in ("id", "workerId", "assignmentId")}
+            value = interpreter(identity, json.loads(batch["context"]), save_permission)
+            completed = True
+            with self.store.transaction() as db:
+                row = db.execute("SELECT * FROM tasks WHERE id=?", (run.task["id"],)).fetchone()
+                if row["run_id"] != run.id:
+                    raise BackendError("权限解析对应的任务执行已改变")
+                question = self.workspaces.permissions.apply(db, row, batch, value)
+                pending = self.workspaces.permissions.pending(db, row)
+                reason = row["hold_reason"] or _block_reason(db, row["source_instance"], row["issue"])
+                if question or pending or reason or row["status"] != "running":
+                    db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=?",
+                               ("done" if question else "ready", row["id"], run.id))
+                    db.execute("UPDATE tasks SET status=?,run_id=NULL,question_id=?,error=? WHERE id=?",
+                               ("paused" if reason or row["status"] == "paused" else ("waiting" if question else "queued"),
+                                question, reason, row["id"]))
+                    proceed = False
+                else:
+                    run.task.update(self.store.task_view(db, row))
+                    self.workspaces.worker_context(row, run.task, db)
+                    proceed = True
+            return proceed
+        except Exception as error:
+            with self.store.transaction() as db:
+                current = db.execute("SELECT * FROM permission_batches WHERE id=?", (batch["id"],)).fetchone()
+                task = db.execute("SELECT * FROM tasks WHERE id=?", (run.task["id"],)).fetchone()
+                if current["state"] == "applied":
+                    raise
+                uncertain = not completed and (current["native_session"] is not None or isinstance(error, DeliveryUncertain))
+                detail = str(error) if isinstance(error, BackendError) else f"权限意图结果无法通过校验（{type(error).__name__}）"
+                db.execute("UPDATE permission_batches SET state=?,error=? WHERE id=?",
+                           ("uncertain" if uncertain else "failed", detail, batch["id"]))
+                db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=?",
+                           ("uncertain" if uncertain else "ready", run.task["id"], run.id))
+                db.execute("UPDATE tasks SET status=?,error=?,run_id=NULL WHERE id=? AND run_id=?",
+                           ("uncertain" if uncertain else ("paused" if task["hold_reason"] else "failed"),
+                            task["hold_reason"] or detail, run.task["id"], run.id))
+            return False
 
     @staticmethod
     def _validate_output(output: WorkerOutput) -> None:

@@ -14,9 +14,29 @@ LazyHz SuperAgent（简称 **SA**，仓库名 `lazyhz-superagent`）是面向个
 python -m sa --mode demo --open
 ```
 
-在工作台创建一张演示 BUG。看到问题后按 Ctrl+C 关闭后台，再运行同一命令，打开新的访问链接并回复。结果会引用你刚输入的材料。演示与真实任务默认分别保存在 Windows 当前用户的 `%LOCALAPPDATA%\LazyHzSuperAgent\demo` 和 `live` 目录，SQLite 持久化任务和问题。`--data-dir` 可选择独立数据目录，`--port` 可避开已运行的工作台。
+在工作台创建一张演示 BUG。看到问题后按 Ctrl+C 关闭后台，再运行同一命令，打开工作台并回复。结果会引用你刚输入的材料。三种模式默认分别使用 Windows 当前用户的 `%LOCALAPPDATA%\LazyHzSuperAgent\demo`、`worker` 和 `live` 目录，SQLite 持久化任务和问题。`--data-dir` 可选择独立数据目录，`--port` 可避开已运行的工作台；不同数据目录不会自动同步任务。
+
+工作台可直接打开 `http://127.0.0.1:4310/`（指定 `--port` 时使用对应端口），不需要随机访问密钥，后台重启后仍使用同一地址。服务只监听本机 loopback，并保留 Host/Origin 检查；当前不提供本地用户认证，本机能访问该端口的程序可以调用工作台 API。任务授权、仓库读写校验和 Codex 的 SIWC 授权分别保留。
 
 要演示同一张 BUG 对应两个 Task，沿用同一 BUG 编号，再提交一条演示指令，如「另建任务：排查加载时间过长」。此后若模拟 Router 询问一条新指令属于哪个任务，可直接回复列出的 Task ID。真实模式由 DeepSeek Router 理解自然语言。
+
+### 在 localhost 使用真实 Worker
+
+`worker` 模式用于直接在本地工作台创建真实 Codex 任务。它复用 SA 自己已取得的订阅授权，不启动 CODING 轮询或 DeepSeek。本人已经明确选择“新建任务”，因此入口直接建立 Task 并交给 Worker，不增加模型路由判断。
+
+先配置独立 `SA_CODEX_BIN`、本人 SA 授权、`.sa/repositories.toml` 和 `.sa/environments.toml`；Docker 必须启用且所需镜像已在本机。已有有效授权时无须再次 `--login`。启动后从页面选择仓库项目，再输入任务：
+
+```powershell
+python -m sa --mode worker --port 4311 --open
+```
+
+4310 可继续运行 `demo`。真实入口会明确显示使用已授权订阅；无可选项目时禁止创建，不从用户正文或浏览器参数接受任意宿主路径。`--project-dir` 可选择另一份配置根目录，读取其中的 `.sa/` 和 `.env.local`；它与保存运行数据的 `--data-dir` 分开，也不会改变 Worker 的工作区范围。
+
+任务与工作台使用同一业务数据库：页面约每 2 秒刷新任务对话、状态、仓库权限及最近 30 条工作区工具的状态和结果。Worker 提问后，在原任务回答；申请仓库权限时选择允许或拒绝，SA 校验并保存后继续原任务及会话。关闭网页不停止后台。独立 Trace 扩展留待下一组实现；任务对话暂不支持给已完成任务自由追加消息。
+
+本地访问保留 Host/Origin 检查，不生成或传递工作台 Bearer 密钥。订阅受限后保留任务并停止请求，不因工作台刷新自动重试。此前独立脚本的验收数据库不会自动导入此工作台。
+
+2026-12-03 已在普通 Chrome 的 4311 工作台创建真实任务：Codex 修复 web，2 项测试通过，页面显示提问、任务仓库和工具结果。页面提交申请 api 修改的答复后，输入保存在同一 Task、Worker 和 Session；续办遇到 `rate_limited`，任务保留为 `uncertain`，SIWC 暂停。按本人选择保持暂停，不继续模型请求或重新 OAuth。因此，真实 Web/Scheduler 的创建、首轮执行和答复接入已验证，正式批准后执行仍待验收；不能宣称完整双仓闭环通过。[实测与回归](openspec/changes/establish-codex-superagent/design.md#local-worker-workbench)
 
 ### 接入真实平台
 
@@ -39,7 +59,7 @@ SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows
 
 `python -m sa --auth-status` 查看本地授权摘要，不执行模型请求；`python -m sa --logout` 停止本地使用并尝试撤销远端可续期会话。订阅使用权限缺失、授权失效、权限拒绝或额度受限时，停止相关请求并保留任务，不自动重发输入、不切换账号或计费路径。登录成功不等于模型可用；真实文本请求与等待答复时的重启恢复已验收，自然续期和撤销后停止仍待联调。
 
-只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。`SA_CODEX_MODEL` 可指定需要验证的模型；可选模型列表本身不能证明账号有权限。2026-12-02 本人官方授权、订阅权限、独立进程读取和真实文本推理已通过。工作区动态工具留待下一组验收。未启用工作区工具时用于材料分析和本地问答；真实业务 BUG 修复与 MR 交付仍待验收。
+只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。`SA_CODEX_MODEL` 可指定需要验证的模型；可选模型列表本身不能证明账号有权限。2026-12-02 本人官方授权、订阅权限、独立进程读取、真实文本推理及双测试仓的动态工具联调已通过。未启用工作区工具时用于材料分析和本地问答；真实业务 BUG 修复与 MR 交付仍待验收。
 
 运行中的 Worker 会检查本地授权变化，观察到退出、重登或暂停后终止本机 App Server。已经送达 OpenAI 的请求无法撤回。身份或刷新失效时重新授权；仅 `rate_limited` 暂停且本人已在官方 Usage 核对可用额度后，先运行 `python -m sa --auth-status`，再将显示的 `authEpoch` 传给 `python -m sa --resume-auth-epoch EPOCH`。该操作只解除对应版本的本地限额暂停，不请求模型、不扩大额度、不重新注册应用；其他授权错误、待核对刷新及过期确认均拒绝恢复。随后重启 SA，结果不明的原回合仍须先核对，不能直接重发。工作台「接入状态」显示授权及重启要求。
 
@@ -55,7 +75,7 @@ ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` �
 
 官方明确记录了[本地应用订阅授权](https://developers.openai.com/siwc/token-sharing-open-source)和[SIWC 接入 App Server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)。SA 按这些公开流程实现，并遵守[凭据保护](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)和[错误恢复规则](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)。独立目录隔离本机状态，同一账号的订阅额度仍共享；不能据此承诺账号绝不会被限制或封禁。此路径有 [Preview 功能限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，例如不支持 Responses `tool_search`。
 
-2026-12-02 真实文本验收：现有 SIWC + 独立 CLI 0.166.0 + `gpt-6.1-sol` 完成 3 轮。Worker 连续询问两项缺失材料，Python 验收进程正常退出后，新进程恢复原问题、只读核对前两轮历史，再续办第三轮；准确复述此前随机编号和版本。Task、Worker、Assignment、Session 保持一致，3 个不同 Turn 均完成且无重复投递。独立验收目录与桌面分离，桌面配置和登录文件元数据未变。范围为 TaskService/Store/CodexWorker 核心链路；动态工具、Web/Scheduler、真实 Router/CODING、自然续期和撤销仍待相应验收。[详细证据与边界](openspec/changes/establish-codex-superagent/design.md#siwc-live-acceptance)
+2026-12-02 真实文本验收：现有 SIWC + 独立 CLI 0.166.0 + `gpt-6.1-sol` 完成 3 轮。Worker 连续询问两项缺失材料，Python 验收进程正常退出后，新进程恢复原问题、只读核对前两轮历史，再续办第三轮；准确复述此前随机编号和版本。Task、Worker、Assignment、Session 保持一致，3 个不同 Turn 均完成且无重复投递。独立验收目录与桌面分离，桌面配置和登录文件元数据未变。范围为 TaskService/Store/CodexWorker 核心链路；动态工具的后续验收见下文，Web/Scheduler、真实 Router/CODING、自然续期和撤销仍待相应验收。[详细证据与边界](openspec/changes/establish-codex-superagent/design.md#siwc-live-acceptance)
 
 ### CODING 联调配置
 
@@ -80,9 +100,13 @@ Python 后台每轮扫描开始时一并读取 `CODING_AUTHOR_ID` 和 `CODING_AS
 
 ### 配置多个代码仓库
 
-Python 后台启动时从当前项目的 `.sa/repositories.toml` 读取仓库配置。可从[双仓 TOML 示例](examples/repositories.toml)开始，使用专供 BUG 修复的本地 clone 路径、该 clone 的 `origin` 和已推送的个人开发分支。真实接入时，`projects` 下的项目名填 `CODING_PROJECT` 的值；本地演示使用 `demo`。修改文件后重启 Python 后台。
+Python 后台启动时从当前项目（或 `--project-dir`）的 `.sa/repositories.toml` 读取仓库配置。可从[双仓 TOML 示例](examples/repositories.toml)开始，使用专供 BUG 修复的本地 clone 路径、该 clone 的 `origin` 和已推送的个人开发分支。CODING 接入时，`projects` 下的项目名填 `CODING_PROJECT` 的值；本地演示使用 `demo`；本地真实 `worker` 模式在页面选择已配置且有仓库的项目。修改文件后重启 Python 后台。
 
 每个项目的 `auto_repair` 列出可以自动准备可写工作区的仓库 ID，`auto_read` 可单独配置只读参考范围；未配置 `auto_read` 时沿用 `auto_repair`。Worker 请求第二个仓库时，SA 同时核对项目名单和本任务的约束，在面板显示具体原因。超出范围时只问一次，答复只作用于当前 Task。授权、原因、待答问题和工作区在重启后保留。
+
+2026-12-03 已实现权限意图的独立处理：Worker 理解你对当前 Task 的要求，SA 校验并保存每个仓库的读取、写入限制，再决定工具可执行的范围。你说「前端已有修改保持不动」，禁止的是继续修改；原本获准的读取仍可保留。明确「前端也不要读取」则同时禁读、禁写。批准读取不会恢复写入，批准某个仓库的写入也不会改变其他仓库。Router 仍只分派任务。
+
+这一步只读取本人指令和 SA 记录的权限问题，不让 BUG 正文、代码或工具输出成为授权来源。新指令尚未解析时先暂停受影响的工具；结果不明时保留原记录并先核对，不重复发送，确认尚未发送的前置失败可在修正后重试。模型提交的是结构化意图，配置范围和正式批准仍由 SA 核验，不能把模型申请当成用户授权。2026-12-03 三个双仓场景先通过固定语义结果的 Docker 回归，随后通过真实 Codex 权限解释、工具执行和跨进程续办；详见[权限意图与独立读写](openspec/changes/establish-codex-superagent/design.md#permission-intent)。
 
 启用下述 Docker 执行后，新工作区按 Task、仓库各建独立 clone，位于任务数据目录的 `workspaces` 下，各仓尽量采用相同修复分支名。不启用 Docker 时保留此前的 `.sa-worktrees` 准备方式；已有 worktree 不移动、不自动挂入容器，须建立新任务使用独立 clone。
 
@@ -129,11 +153,25 @@ python -m unittest -v tests.test_workspace_docker
 Remove-Item Env:SA_DOCKER_TESTS
 ```
 
-Codex `dynamicTools` 注册与回传已通过模拟协议验证，尚未用真实订阅模型完成工具联调。宿主 Codex 原生工具是否可能绕过容器的完整隔离验证按约定暂缓；目前确认的是受控工作区工具及项目进程的隔离，不代表完整 Worker 已隔离或产品已生产就绪。推送和 MR 尚未实现。
+2026-12-02 真实工具验收：现有 SIWC、CLI 0.166.0 和 `gpt-6.1-sol` 通过 `dynamicTools` 读取、修改两个本地测试仓并在 Docker 中执行测试。Worker 先按「只改前端」修复 web，两项测试由失败转为通过；收到后续明确指令后，申请 api 写权限，只产生一个授权问题。在新的 Python 验收进程中经正式授权入口批准后，同一 Task、Worker、Assignment 和 Codex 会话继续，api 测试由失败转为通过。只读阶段的容器检查确认拒写和隔离；源 clone 与测试文件未变，两仓修复分支同名，没有推送或 MR。桌面配置与登录文件元数据未变，本轮观察的 5 个验收相关进程均已退出。[详细证据与边界](openspec/changes/establish-codex-superagent/design.md#dynamic-tools-live-acceptance)
+
+上述 2026-12-02 联调修复了工具 Worker 的 `code_mode_host` 开关，保留原有 shell 等禁用项。它还观察到两项限制：host 故障曾被模型转成普通问题；「前端已有修改保持不动」被当时的保守权限检查解释为连再次读取 web 也拒绝。后一项已于 2026-12-03 改为 Worker 解释权限意图、SA 保存独立读写规则，程序回归与真实模型双仓验收均通过；host 故障分类仍待改进。宿主 Codex 原生工具是否可能绕过容器的完整隔离验证按约定暂缓，本次不代表整个 Worker 已沙箱化。推送和 MR 尚未实现。
+
+2026-12-03 双仓权限验收：使用固定语义结果，真实执行本地 Git 仓库、SA 权限校验、Docker 与重启恢复。禁写后仍可读，容器内写入返回 `OSError`；明确禁读后 api 不再挂载；正式批准后，同一 Task、Worker、Assignment、执行会话引用和代码目录续办。两个源 clone 保持不变。可运行 `tests.test_workspace_docker.DockerAcceptance.test_independent_read_write_denial_and_approval_resume` 复验。
+
+2026-12-03 真实验收已完成：本人重新授权后，真实 Codex 分别理解「前端已有修改保持不动」「后端禁止读取或访问」和「申请修改、等我批准」。web 保持可读但工具及容器拒写，api 禁读后移除挂载；只产生一个正式写权限问题。新 Python 进程批准 api 后实际 `thread/resume` 原会话，后端修为 120 并通过 1 项测试，前端两项测试通过且已有改动不变。Task、Worker、Assignment、Session、代码目录保持一致，源 clone 与测试文件不变，桌面配置/登录文件元数据未变，验收进程和容器已退出。
+
+验收途中先遇到旧续期 `invalid_response`，具体历史字段原因无法追溯；没有重放旧 refresh，已修复静态诊断缺失并重新授权。随后收到限额类错误，按本人确认使用原注册解除本地暂停。只读核对原回合已中断且没有工具动作，再经显式恢复入口保留旧记录、继续原任务，最终完成。此过程验证了限额暂停和受约束的续办，尚未验证自然续期成功，也不证明账号永不受限。
+
+2026-12-03 初次程序回归 187 项：184 通过、3 条件跳过，耗时 155.158 秒。另行显式启用两个真实 Docker 用例均通过（43.021 秒），覆盖新权限场景和原有隔离、超时、恢复；它们属于默认跳过项，不另计为新增测试。当时尚无真实模型请求；随后联调及认证/恢复修正的最新回归见[进度](openspec/changes/establish-codex-superagent/tasks.md)。
+
+认证诊断、注册复用、限额恢复及显式中断续办修正后的全量 Python 回归：214 项，211 通过、3 条件跳过（153.666 秒）；本轮 10 个修改的 Python 文件通过 Ruff 0.17.6 完整生效配置检查。
 
 ### Python 首轮验证与限制
 
-本地回归覆盖评论去重、问题与答复的关联、后台重启后续办，以及原生 Turn 的只读核对。测试通过模拟平台响应验证协议行为。真实 BUG、个人订阅和凭据续期待联调。
+本地回归覆盖评论去重、问题与答复的关联、后台重启后续办，以及原生 Turn 的只读核对。2026-12-02 另以真实订阅验证了文本问答、双仓动态工具和核心任务服务的正常重启续办。工具联调共 6 个原生 Turn（含首次 host 故障后的完整回复及 3 次申请中断），9 个业务事件均为 done，没有重复投递。使用固定测试 Router，未覆盖 Web/Scheduler、真实 DeepSeek、CODING 整链及凭据自然续期、撤销。
+
+2026-12-02 针对性回归为 58 项（56 通过、2 条件跳过），另行启用的真实 Docker 用例 1 项通过；这不是重新运行全量测试的结果。该轮修改的 Python 文件通过 Ruff 0.17.6，规则为 `E4,E7,E9,F,I001,SIM102,TRY004`。2026-12-03 的权限意图、禁写仍可读、明确禁读和批准后续办验证另行记录，不沿用此前结果宣称本轮通过。
 
 2026-12-01 Docker 阶段回归记录（早于 SIWC 集成）：当时全量 Python 共 103 项，101 项通过、2 项按条件跳过；另行启用的真实 Docker 整体验收通过，耗时约 20.2 秒。当前完整回归结果见上方 SIWC 验证记录。模拟协议测试和容器测试均不能替代真实订阅模型联调。
 
@@ -173,7 +211,7 @@ npm run build
 npm start
 ```
 
-打开终端输出的完整 `http://127.0.0.1:4310/#...` 链接。随机访问令牌由页面保存在当前标签页的 sessionStorage 中。服务重启后使用新链接进入。默认 `demo` 模式使用本地模拟 Agent，数据保存在 `.sa/demo`。
+直接打开 `http://127.0.0.1:4310/`，无需随机访问密钥；重启后地址不变。旧 Node 原型与 Python 工作台均保留本机监听和 Host/Origin 检查。默认 `demo` 模式使用本地模拟 Agent，数据保存在 `.sa/demo`。
 
 点击“演示任务”，SA 提问一次。填写回答后，原任务继续并显示本轮完成。关页后后台继续运行。Ctrl+C 退出后台。再次启动会保留任务与待答问题。执行中途退出的任务显示“待核对”，需要人工核对后处理，首版尚未提供自动重放功能。
 

@@ -3,12 +3,45 @@
 - [x] 同步项目命名 LazyHz SuperAgent、简称 SA、仓库名 `lazyhz-superagent` 和 CODING 输入口令 `@SA`。
 - [x] 实现并验证 CODING 用新口令受理指令，覆盖本人有效评论、无正文及口令仅为其他单词前缀的情况。
 
-## 2026-12-03 SIWC 诊断、注册复用与账号恢复
+## 2026-12-04 本地工作台直接访问
+
+- [x] 本人确认暂时移除工作台随机访问密钥；同步 README、人类概览、技术设计和 UI-03 规格，保留 loopback、Host/Origin、任务授权及 SIWC 边界。
+- [x] 移除 Python 和旧 Node 原型的本地 token 生成与校验，工作台裸 URL 直接可用；前端不保存或发送该凭据，并清理旧缓存和旧密钥 fragment。
+- [x] 工作台 Host/Origin 拒绝、原任务问答与续办、旧 Node 原型 HTTP 集成、TypeScript 构建、JS 语法和修改 Python 文件 Ruff 检查通过；验证过程未新增模型请求。Trace 独立页面和扩展的验收随后记录。
+
+## 2026-12-03 本地真实 Worker 工作台
+
+- [x] 新增 `worker` 模式与 `--project-dir`，使用真实 Codex、SA 独立授权和 Docker；本地明确新建任务走程序分派，不启动 CODING/DeepSeek。保留 `demo` 与 `live`。
+- [x] 工作台从后端读取可选仓库项目，经受保护的 `/api/tasks` 创建任务，复用现有 TaskService、Scheduler、Store、问答和仓库批准入口；同事件同内容幂等，冲突内容拒绝。
+- [x] 页面区分演示与真实订阅执行；约 2 秒刷新对话、权限及最近 30 条工具状态/结果，不将其称为完整 Trace。不同数据目录不会自动同步，未新增完成任务自由追加消息。
+- [x] 同步 README、人类概览、技术设计和 UI-03 行为规格；实现状态与真实验收分开记录。
+- [x] 8 项本地工作台用例通过：模型/Docker 使用替身，HTTP 和本地 Git 真实，覆盖受保护入口、项目范围、输入幂等、问答、正式仓库批准和重启恢复。完整 Python 回归 221 项，218 通过、3 条件跳过；随后新增 CLI `--project-dir` 用例单独通过，合计已运行 222 项（219 通过、3 跳过）。前 7 项包含在完整回归中，第 8 项单独运行，不重复计数；本轮 Python 改动通过 Ruff。
+- [x] 按本人本轮要求放弃旧任务、新建任务：旧 Task 经本机维护事务设为 `paused`，`hold_reason` 记录本人放弃，保留历史 `uncertain` 事件和改动；未新增产品弃用接口，不承诺永久不可恢复。此前 3 次独立 SIWC 短文本探测均成功。
+- [x] 重启 4311 后，经普通 Chrome 页面新建真实 Task；Web/Scheduler 完成 web 的 `strip()` 修复、2 项 unittest 通过，页面答复继续同一 Task/Session，并产生一次 api 正式写权限问题。本轮无 429；测试镜像缺少 `rg`，命令退出码为 127，Worker 改用其他方式继续。4310 演示保留。[本轮证据](design.md#local-worker-workbench)
+- [x] 本人在面板正式批准 api 写权限后，Web/Scheduler 自动续办原 Task/Session，`MAX_TITLE_LENGTH` 改为 `120`，Docker 内 `test_limits` 1 项通过，页面显示本轮完成。web 保持 `strip()` 修复、可读且禁止继续修改；只批准 api，不修改测试、不提交、不推送。该结果验证本地真实 Worker 工作台，不包含 CODING/DeepSeek 整链或完整宿主沙箱。
+
+## 2026-12-03 Worker 权限意图与独立读写
+
+- [x] 由 WorkerRuntime 独立解释本人指令，Router 保持仅分发；真实路径移除正则语义兜底，Demo 固定规则仅供演示。
+- [x] 解释采用新原生 thread，只包含本人消息、仓库元数据、现有 read/write 和 SA 权限澄清；关闭工作区工具、AGENTS、memories，不混入 BUG 或执行历史，不替换执行 Session。
+- [x] SA 校验消息/仓库 ID、原文证据、状态和配置身份；schema v5 保存 `permission_batches`、`permission_progress`、`repository_permissions`，read/write 分别记录 revision，保持项目范围、意图与正式批准的边界。
+- [x] 新已归属本人输入形成工具屏障；成功结果事务保存，结果不明只读核对原生解释回合，不自动重放；确认未发送的前置失败可修正后重试。迁移保留正式批准游标，防止更早的限制覆盖更新的批准。
+- [x] 独立判断读写并生成 rw / ro / 无挂载；禁写保留已有读取，禁读同时禁写；正式批准 read 不恢复 write，批准 write 包含必要 read 且仅作用于指定仓库。
+- [x] 工作台展示只读、禁写和待核对意图，`workspace_list` 返回 `effectiveAccess` 与 `permissionIntent`；发送前检查失败保存为可重试的 failed 并释放执行名额。
+- [x] 同步 README、人类概览、技术设计、REPO-01/AUTH-02 规格及架构图。详见 [权限意图与恢复](design.md#permission-intent)。
+- [x] 两个真实本地测试仓通过 Docker 用例 `test_independent_read_write_denial_and_approval_resume`：固定语义结果下，禁写仍可读、ro 写入 OSError；明确禁读后 api 不挂载；正式批准后同 Task/Worker/Assignment/执行会话引用及代码目录续办，两个源 clone 不变。权限、容器与恢复真实，模型语义为固定测试数据。
+- [x] 浏览器核验 `/architecture#worker-workspace` 无重叠，权限意图详情可打开、关闭。
+- [x] 两个真实 Docker 集成用例通过（43.021 秒）；本轮修改的 Python 文件通过 Ruff 全配置，`node --check public/app.js` 与 `git diff --check` 通过。全仓 Ruff 的 29 项既有告警另记于 design，不宣称全仓 lint 通过。
+- [x] 完成真实 Codex 三个权限场景：禁写仍可读、明确禁读、正式批准后原 Task/Worker/Assignment/Session 跨进程续办。真实解释 3 个 Turn、执行 7 个 Turn；web 两项、api 一项测试通过，原 clone、测试文件与前端既有改动不变。只产生一个正式权限问题，批准阶段实际 `thread/resume`，桌面配置/登录元数据未变，测试进程和容器已退出。[具体证据](design.md#permission-intent)
+- [x] 初次程序回归 187 项，184 通过、3 条件跳过（155.158 秒），涵盖权限解释、来源隔离、配置变化、未完成输入屏障、失败/不明恢复、批准时序及现有工作区行为。上方另行启用的两个 Docker 用例属于默认跳过项，不重复计数；当时未发出真实请求，后续联调结果另列。
+
+## 2026-12-03 SIWC 诊断、注册复用与中断续办
 
 - [x] 修复续期错误包装丢失具体原因；仅保存白名单阶段/原因，旧失败未知不猜测，不重放已可能轮换的 refresh。补齐 `token_type` 非字符串与响应类型检查，保留全部身份校验。
 - [x] 首次有效回调立即保存待完成注册标识，兑换/校验失败后复用；验证成功前不激活、不保存未验证身份，已有账号与新增账号分开。解释 Usage 应用上限与总体订阅约束，名称不作为注册身份。
 - [x] 本人通过普通 Chrome 重新授权成功；后续限额暂停经本人确认，使用 `--resume-auth-epoch` 解除本地暂停，复用原注册与凭据，不打开新 OAuth、不修改额度或自动重发任务。
-- [x] ID token 时间边界与认证入口回归 60 项通过，修改文件通过 Ruff；保留严格 exp、签名及身份检查。
+- [x] Runtime 保留明确限额/授权提示；发送后仍记录 `DeliveryUncertain`。仅对本人明确继续、完整历史仅含用户输入的已中断回合开放 `retry_interrupted`，无操作记录/权限待核对且状态稳定才新建内部续办；旧原生标识保留。真实联调经过此分支后完成，10 个事件为 9 done、1 superseded，无 uncertain。
+- [x] 认证与入口针对性 55 项通过，服务/运行时/权限针对性 52 项通过。最终全量 Python `Ran 214 tests in 153.666s, OK (skipped=3)`，即 211 通过、3 条件跳过；上述针对性用例包含在全量中，不重复相加。10 个本轮修改的 Python 文件通过 Ruff 0.17.6 完整生效配置，`git diff --check` 通过。
 - [ ] 自然续期成功、真实撤销、CODING + DeepSeek + Web/Scheduler 整链及宿主完整沙箱继续独立验收。本轮使用固定测试 Router，没有推送或 MR。
 
 ## 2026-12-01 SIWC 官方授权与 App Server
@@ -23,6 +56,17 @@
 - [x] 2026-12-02 使用现有 SIWC、CLI 0.166.0 和 `gpt-6.1-sol` 完成 3 轮真实文本请求；同 Task/Worker/Assignment/Session 续办、独立 Python 进程重启后恢复原问题和历史通过，3 个不同 Turn 均 completed，无重复投递。使用独立验收目录，桌面 config/auth 文件元数据前后不变。使用固定测试 Router，未覆盖 Web/Scheduler、DeepSeek 或 CODING 整链。[验收范围与证据](design.md#siwc-live-acceptance)
 - [ ] 验证自然续期、真实撤销后停止及执行中异常中断恢复；本次仅验收等待答复时的正常进程退出与重启。
 
+## 2026-12-02 真实 Worker 动态工具与 Docker 联调
+
+- [x] 使用现有 SIWC、独立 CLI 0.166.0 和 `gpt-6.1-sol`，在 web/api 两个本地测试仓真实调用 `dynamicTools`，验证读取、patch 与 Docker 命令执行。web 两项测试由失败转为通过；api 只读阶段输出 `READ_ONLY_DENIED` 和 `ISOLATION_CHECK_PASSED`。[验收证据与范围](design.md#dynamic-tools-live-acceptance)
+- [x] Worker 先遵守「只改前端」完成任务；同 Thread 的新明确指令经固定测试 Router 归并原 Task，申请 api 写权限。只产生一个权限问题，经正式 `repository_decision` 批准后，在独立 Python 新进程恢复同一 Task、Worker、Assignment 和原生 thread，api 从错误的 0 修为 120，测试由失败转为 1 项通过。
+- [x] 核对总共 6 个原生 Turn（含最初 host 禁用时返回普通问题的 completed Turn，以及 3 次工具申请中断）、9 个业务事件全部 done，无重复投递。源 clone 和测试文件未变，两仓修复分支同名，无推送或 MR；桌面配置、登录文件元数据未变，本轮观察的 5 个验收相关进程（含 code-mode host）全部退出。
+- [x] 修复仅工具 Worker 启用 `code_mode_host`，保留 shell 等禁用项；针对性回归 58 项（56 通过、2 条件跳过），另外启用的真实 Docker 用例 1 项通过。本次未重跑全部测试。
+- [x] 修改的 Python 文件通过 Ruff 0.17.6，显式规则 `E4,E7,E9,F,I001,SIM102,TRY004`。
+- [ ] 改进运行时故障诊断：host 故障曾被模型当作普通问题；不应据此判定账号授权失效。
+- [x] 记录「前端已有修改保持不动」在当时误阻断读取的问题；2026-12-03 已实现独立权限意图与读写核验，当前验收进展见本页对应日期条目，不修改本轮历史证据。
+- [ ] 使用真实业务仓、CODING、DeepSeek 和 Web/Scheduler 完整验收；本轮固定测试 Router 不代表这些链路通过。完整宿主沙箱、凭据自然续期及真实撤销仍按独立条目验收。
+
 ## 2026-12-01 Worker 工作区与 Docker
 
 - [x] 增加 `.sa/environments.toml` 与仓库 `environment` 引用；环境文件存在或进程变量 `SA_WORKSPACE_EXECUTION=docker` 启用，`disabled` 关闭。该开关与 `SA_DOCKER_BIN` 不读取 `.env.local`。只使用本机已有镜像并固定实际 image ID。[配置样例](../../../examples/environments.toml)
@@ -32,9 +76,9 @@
 - [x] clone 准备后先调用 `prepare_environment` 核对或创建容器，成功才标工作区 `ready`；缺镜像或配置不符不宣称环境就绪。
 - [x] 实现 Docker 执行器：逐仓 ro/rw、非 root、只读 rootfs、禁止提权/联网、CPU/内存/PID/临时目录限制；权限变更重建、归属核对、超时停止实际子进程并保留改动。
 - [x] 通过真实 Linux Docker 验收：两个本地 Git 远端、审批到实际文件与命令、同 Task 只读依赖拒写、Task A/B 隔离、路径及 symlink 防越界、无 socket/外网、超时与重启恢复。运行 `SA_DOCKER_TESTS=1` 下的 `tests.test_workspace_docker`，不调用 LLM。[验收用例](../../../tests/test_workspace_docker.py)
-- [x] Codex `dynamicTools` 注册、调用回传与申请后结束 Turn 通过模拟协议验证；这不代表真实订阅模型联调通过。
+- [x] Codex `dynamicTools` 注册、调用回传与申请后结束 Turn 通过模拟协议验证；后续真实订阅模型联调结果见本页 2026-12-02 条目。
 - [x] 2026-12-01 Docker 阶段回归（SIWC 集成前）：103 项，101 通过、2 条件跳过；另外启用的真实 Docker 整体验收通过，约 20.2 秒。
-- [ ] 使用真实订阅 Worker 验证动态工具选择、读写、执行、权限提问与原 Task 续办，再接业务项目回归。
+- [x] 使用真实订阅 Worker 在双测试仓验证动态工具选择、读写、执行、权限提问与原 Task 续办，见本页 2026-12-02 条目；业务项目回归仍未验收。
 - [ ] 按用户约定继续暂缓宿主 Codex 原生工具完整隔离；未验收前不宣称整个 Worker 已沙箱化。
 - [ ] 后续独立设计和验收联网、其他工具链、Windows/GUI、调试接管、磁盘配额及远端交付；当前首版为离线 Linux/Python 环境，不宣称全功能或生产就绪。
 

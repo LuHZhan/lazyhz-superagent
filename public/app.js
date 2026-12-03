@@ -4,11 +4,11 @@ $('preview-bar').hidden = !preview;
 $('preview-link').hidden = preview;
 if (preview) document.querySelector('.strip-mark').href = '/?preview=1';
 const hash = location.hash.slice(1);
-if (hash) {
-  sessionStorage.setItem('sac-token', hash);
+// Remove obsolete access credentials without treating ordinary page anchors as secrets.
+try { sessionStorage.removeItem('sac-token'); } catch { /* Storage may be disabled. */ }
+if (/^[a-f0-9]{64}$/i.test(hash)) {
   history.replaceState(null, '', location.pathname + location.search);
 }
-const token = sessionStorage.getItem('sac-token');
 const labels = { queued: '排队中', running: '执行中', waiting: '等待回复', completed: '本轮完成', paused: '已暂停', uncertain: '待核对', failed: '失败' };
 const outcomes = { queued: '任务正在排队。', running: 'SA 正在处理这项任务。', completed: '本轮已完成，可在上方查看对话记录。', paused: '任务已暂停。', uncertain: '需要核对原会话的执行结果。', failed: '本次执行失败。' };
 const roles = { user: '你', assistant: 'SA', system: '系统' };
@@ -18,6 +18,10 @@ const viewKey = selectionKey + '-view';
 let selected = sessionStorage.getItem(viewKey) === 'thread' ? sessionStorage.getItem(selectionKey) : null;
 let canCreate = false;
 let creating = false;
+let runtimeMode;
+let localProjects = [];
+let projectsSnapshot;
+const creationAttempts = new Map();
 let listSnapshot;
 let previousMessages = [];
 let repositorySnapshot;
@@ -108,10 +112,10 @@ async function api(path, body) {
   if (preview) return previewApi(path, body);
   const response = await fetch(path, {
     method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (response.status === 403) throw new Error('请使用后台启动时输出的完整链接打开工作台。');
+  if (response.status === 403) throw new Error('请求来源被拒绝，请从本机工作台地址直接打开页面。');
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? '请求失败');
   return result;
@@ -122,6 +126,52 @@ function node(tag, text, className) {
   element.textContent = text;
   if (className) element.className = className;
   return element;
+}
+
+function renderLocalProjects(projects) {
+  localProjects = projects.filter(project => typeof project.id === 'string' && project.id);
+  const signature = JSON.stringify(localProjects);
+  if (signature === projectsSnapshot) return;
+  projectsSnapshot = signature;
+  for (const id of ['start-project', 'create-project']) {
+    const select = $(id);
+    const previous = select.value;
+    const options = localProjects.map(project => {
+      const option = node('option', project.description ? `${project.id} · ${project.description}` : project.id);
+      option.value = project.id;
+      return option;
+    });
+    if (!options.length) {
+      const option = node('option', '尚未配置可用的仓库项目');
+      option.value = '';
+      options.push(option);
+    }
+    select.replaceChildren(...options);
+    if (localProjects.some(project => project.id === previous)) select.value = previous;
+  }
+}
+
+async function createTask(input, formKey) {
+  const realWorker = runtimeMode === 'worker';
+  if (realWorker && !localProjects.some(project => project.id === input.project)) {
+    throw new Error('请先选择已配置的仓库项目。');
+  }
+  const body = realWorker
+    ? { project: input.project, title: input.title, instruction: input.instruction, description: input.description ?? '' }
+    : { title: input.title, instruction: input.instruction, description: input.description ?? '', issue: input.issue };
+  const path = realWorker ? '/api/tasks' : '/api/demo';
+  const signature = JSON.stringify([path, body]);
+  let attempt = creationAttempts.get(formKey);
+  if (attempt?.signature !== signature) {
+    const eventId = crypto.randomUUID();
+    attempt = { signature, body: { ...body, eventId } };
+    if (!realWorker && !attempt.body.issue) attempt.body.issue = 'DEMO-' + eventId.slice(0, 8);
+    creationAttempts.set(formKey, attempt);
+  }
+  // A connection error does not prove that task creation failed. Reuse its event ID on retry.
+  const result = await api(path, attempt.body);
+  creationAttempts.delete(formKey);
+  return result;
 }
 
 function openTask(id) {
@@ -194,7 +244,7 @@ function renderRepositories(task, switched) {
   const list = $('repository-list');
   list.hidden = !repositories.length;
   if (switched) list.open = true;
-  const signature = JSON.stringify(repositories);
+  const signature = JSON.stringify([repositories, task?.permissions, task?.permissionsPending]);
   if (!switched && signature === repositorySnapshot) return;
   repositorySnapshot = signature;
   $('repository-count').textContent = `任务仓库（${repositories.length}）`;
@@ -205,7 +255,11 @@ function renderRepositories(task, switched) {
     const heading = node('div', '', 'repository-heading');
     heading.append(node('strong', repo.repoId), node('span', statusNames[repo.status] ?? repo.status, 'badge'));
     item.append(heading, node('p', repo.reason));
-    if (repo.access) item.append(node('p', `申请：${repo.access === 'read' ? '读取' : '修改'} · 已授予：${repo.grantedAccess === 'write' ? '读写' : repo.grantedAccess === 'read' ? '只读' : '无'} · ${repo.workspaceKind === 'clone' ? '独立 clone' : 'worktree'}`));
+    if (repo.access) item.append(node('p', `申请：${repo.access === 'read' ? '读取' : '修改'} · 原授权：${repo.grantedAccess === 'write' ? '读写' : repo.grantedAccess === 'read' ? '只读' : '无'} · ${repo.workspaceKind === 'clone' ? '独立 clone' : 'worktree'}`));
+    const permission = task?.permissions?.find(value => value.repositoryId === repo.repoId);
+    const effects = { allow: '允许', deny: '禁止', ask: '需确认' };
+    if (task?.permissionsPending) item.append(node('p', '新指令权限待核对，工作区操作暂停'));
+    else if (permission) item.append(node('p', `当前指令范围：读取${effects[permission.read]} · 修改${effects[permission.write]}；操作还须满足仓库配置和授权`));
     if (repo.branch) {
       const branch = repo.baseSha ? `${repo.branch} · 基线 ${repo.baseSha.slice(0, 12)}` : repo.branch;
       item.append(node('code', branch));
@@ -255,7 +309,8 @@ function render() {
   $('status').textContent = labels[task?.status] ?? task?.status ?? '';
   $('empty').hidden = Boolean(task?.messages.length);
   $('empty-title').textContent = task ? '等待第一条消息' : '还没有任务对话';
-  $('empty-description').textContent = task ? '' : $('new-task').hidden ? '接入的任务会显示在任务列表中。' : '创建一项演示任务，开始与 SA 对话。';
+  $('empty-description').textContent = task ? '' : !canCreate ? '接入的任务会显示在任务列表中。' : runtimeMode === 'worker' ? '选择仓库项目，创建真实 Codex 任务。' : '创建一项演示任务，开始与 SA 对话。';
+  $('empty-create').textContent = runtimeMode === 'worker' ? '＋ 创建真实任务' : '＋ 创建演示任务';
   $('empty-create').hidden = Boolean(task) || !canCreate;
   const pausedQuestion = task?.status === 'paused' && task.questionId;
   const awaiting = task?.status === 'waiting' || pausedQuestion;
@@ -303,16 +358,36 @@ async function refresh() {
     const data = await api('/api/state');
     if (version !== refreshVersion) return;
     tasks = data.tasks;
-    $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', live: 'DeepSeek Router · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
-    canCreate = ['preview', 'demo'].includes(data.mode);
-    $('start-mode').textContent = canCreate ? '演示任务' : '信源任务';
-    $('executor-name').textContent = preview ? '本地模拟执行器' : 'SA 工作区';
+    const modeChanged = runtimeMode !== data.mode;
+    runtimeMode = data.mode;
+    const realWorker = runtimeMode === 'worker';
+    renderLocalProjects(data.localProjects ?? []);
+    $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', worker: '真实 Codex Worker · 使用已授权订阅', live: 'DeepSeek Router · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
+    canCreate = ['preview', 'demo'].includes(runtimeMode) || (realWorker && data.canCreateLocalTask === true && localProjects.length > 0);
+    $('start-mode').textContent = realWorker ? '真实 Codex · 使用订阅额度' : canCreate ? '演示任务' : '信源任务';
+    $('executor-name').textContent = realWorker ? 'Codex Worker · Docker 工作区' : preview ? '本地模拟执行器' : 'SA 工作区';
     $('online-dot').hidden = Boolean(data.sourceError);
-    $('start-hint').textContent = canCreate ? '可直接开始演示对话，也可以继续已有任务' : '从左侧选择已接入的任务，继续与 SA 对话';
+    $('start-hint').textContent = realWorker
+      ? canCreate ? '选择仓库项目后发送任务；真实工具结果和权限请求会显示在对话中' : '尚无可用的仓库项目，请先配置 repositories.toml 中的项目和仓库'
+      : canCreate ? '可直接开始演示对话，也可以继续已有任务' : '从左侧选择已接入的任务，继续与 SA 对话';
     $('hint-action').textContent = canCreate ? '任务详情' : '查看任务';
     $('start-text').disabled = !canCreate || creating;
-    $('start-text').placeholder = canCreate ? '聊聊你的想法，或交给 SA 一件事' : '请选择已有任务，进入对话后回复 SA';
+    $('start-text').placeholder = realWorker ? canCreate ? '描述要处理的问题、预期结果和允许修改的范围…' : '请先配置可用的仓库项目' : canCreate ? '聊聊你的想法，或交给 SA 一件事' : '请选择已有任务，进入对话后回复 SA';
     $('start-details').hidden = !canCreate;
+    $('start-project-field').hidden = $('project-hint').hidden = $('create-project-field').hidden = !realWorker;
+    $('start-project').disabled = $('create-project').disabled = !realWorker || !canCreate || creating;
+    $('create-project').required = realWorker;
+    $('create-issue-field').hidden = realWorker;
+    $('create-form').elements.issue.disabled = realWorker;
+    $('create-title').textContent = realWorker ? '创建真实 Codex 任务' : '创建演示任务';
+    $('create-hint').textContent = realWorker ? '任务由真实 Codex Worker 执行并使用订阅额度。请明确目标和允许修改的范围。' : '使用本地模拟数据验证问答流程。';
+    if (modeChanged && realWorker) {
+      $('create-form').elements.title.value = '';
+      $('create-form').elements.title.placeholder = '简述本次任务目标';
+      $('task-instruction').value = '';
+      $('task-instruction').placeholder = '描述问题、预期结果和允许修改的范围';
+    }
+    $('create-form').querySelector('[type=submit]').disabled = !canCreate || creating;
     updateStartSend();
     $('source').textContent = data.source;
     $('scan').textContent = data.lastScan ? `最近扫描 · ${new Date(data.lastScan).toLocaleString()}` : '';
@@ -411,13 +486,14 @@ $('back-chat').onclick = () => {
   $('workbench').classList.remove('list-open');
   ($('detail').hidden ? $('home-list') : $('chat-title')).focus({ preventScroll: true });
 };
-function openDemoForm() {
+function openCreateForm() {
   if (!canCreate) return;
   $('create-error').textContent = '';
+  if (runtimeMode === 'worker') $('create-project').value = $('start-project').value;
   $('create').showModal();
 }
 $('new-task').onclick = showHome;
-$('empty-create').onclick = openDemoForm;
+$('empty-create').onclick = openCreateForm;
 function collapseList(collapsed) {
   $('workbench').classList.toggle('list-collapsed', collapsed);
   const label = collapsed ? '展开任务列表' : '收起任务列表';
@@ -468,8 +544,8 @@ $('filter-tasks').onclick = () => {
   renderList();
 };
 $('task-search').oninput = $('task-filter').onchange = renderList;
-$('hint-action').onclick = $('card-new').onclick = () => canCreate ? openDemoForm() : browseTasks();
-$('start-details').onclick = openDemoForm;
+$('hint-action').onclick = $('card-new').onclick = () => canCreate ? openCreateForm() : browseTasks();
+$('start-details').onclick = openCreateForm;
 $('card-continue').onclick = () => {
   const task = tasks.findLast(t => t.status === 'waiting') ?? tasks.at(-1);
   if (task) openTask(task.id);
@@ -496,8 +572,7 @@ $('start-form').onsubmit = async event => {
   updateStartSend();
   $('start-error').textContent = '';
   try {
-    const eventId = crypto.randomUUID();
-    const result = await api('/api/demo', { eventId, issue: 'DEMO-' + eventId.slice(0, 8), title: Array.from(instruction).slice(0, 60).join(''), instruction });
+    const result = await createTask({ project: $('start-project').value, title: Array.from(instruction).slice(0, 60).join(''), instruction }, 'start');
     $('start-text').value = '';
     await refresh();
     openTask(result.taskId);
@@ -512,11 +587,16 @@ $('start-form').onsubmit = async event => {
 $('cancel').onclick = () => $('create').close();
 $('create-form').onsubmit = async event => {
   event.preventDefault();
+  if (!canCreate || creating) return;
   const form = event.target;
   const submit = form.querySelector('[type=submit]');
+  creating = true;
   submit.disabled = true;
+  updateStartSend();
   try {
-    const result = await api('/api/demo', { ...Object.fromEntries(new FormData(form)), eventId: crypto.randomUUID() });
+    const input = Object.fromEntries(new FormData(form));
+    input.project = $('create-project').value;
+    const result = await createTask(input, 'detail');
     $('create').close();
     $('workbench').classList.remove('list-open');
     await refresh();
@@ -524,7 +604,9 @@ $('create-form').onsubmit = async event => {
   } catch (error) {
     $('create-error').textContent = error.message;
   } finally {
-    submit.disabled = false;
+    creating = false;
+    submit.disabled = !canCreate;
+    updateStartSend();
   }
 };
 async function poll() {

@@ -42,9 +42,20 @@ class SessionRecorder(Protocol):
 
 
 class WorkerRuntime(Protocol):
-    """Persist each attempt's session before sending; record the native turn ID on acknowledgement."""
+    """Persist each attempt's session before sending; record the native turn ID on acknowledgement.
+
+    Optional confirm_interrupted(task, session_id, turn_id) -> bool reads an exact
+    interrupted Turn and confirms full history contains only user input. It must
+    validate the account/session binding and never send or resume a Turn.
+    """
 
     def run_turn(self, task: dict, text: str, session_id: str | None,
                  save_session: SessionRecorder) -> WorkerOutput: ...
 
     def read_turn(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None: ...
+
+    def interpret_permissions(self, task: dict, context: dict, save_session: SessionRecorder) -> dict: ...
+
+    def read_permissions(self, task: dict, session_id: str, turn_id: str) -> dict | None: ...
+
+    def close(self) -> None: ...

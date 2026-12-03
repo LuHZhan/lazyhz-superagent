@@ -78,6 +78,8 @@ class WorkspaceTools:
         if (row is None or row["run_id"] != task.get("runId") or not row["run_id"]
                 or row["status"] != "running" or row["hold_reason"]):
             raise ValueError("此 Worker Turn 已结束或任务已暂停，工具调用被拒绝")
+        if self.workspaces.permissions.pending(db, row):
+            raise ValueError("新指令的权限意图尚未核对，工作区工具已暂停")
         return row
 
     def _mounts(self, db, row, environment):
@@ -96,7 +98,11 @@ class WorkspaceTools:
                                      "decision": request["granted_decision"],
                                      "decision_cursor": request["granted_cursor"]}
             if not self.workspaces._permitted(db, row, repo, grant):
-                continue
+                # A write restriction is not a read revocation. Rebuild the
+                # effective mounts as ro when the independent read grant survives.
+                grant["access"] = "read"
+                if not self.workspaces._permitted(db, row, repo, grant):
+                    continue
             path = Path(request["worktree_path"]).resolve()
             root = self.workspaces.clone_root
             if not root or not path.is_relative_to(root.resolve()) or path == root.resolve():
@@ -118,6 +124,7 @@ class WorkspaceTools:
             if value is not None:
                 value["newInstruction"] = self.workspaces.instruction_cursor(db, row) > value["request_cursor"]
             return repo, mount, mounts, value
+
 
     def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
         definition = next((d for d in TOOLS if d["name"] == name), None)
@@ -141,8 +148,12 @@ class WorkspaceTools:
         with self.store.transaction() as db:
             row = self._active(db, task)
             if name == "workspace_list":
+                repos = self.workspaces._repositories(row)
+                access = {mount.repository_id: mount.access for environment in {r.environment for r in repos.values()}
+                          for mount in self._mounts(db, row, environment)}
                 return {"repositories": [{"id": repo.id, "description": repo.description,
-                        "environment": repo.environment} for repo in self.workspaces._repositories(row).values()],
+                        "environment": repo.environment, "effectiveAccess": access.get(repo.id, "none"),
+                        "permissionIntent": self.workspaces.permissions.effects(db, row, repo)} for repo in repos.values()],
                         "requests": self.store.task_view(db, row)["repositories"]}
         if name == "workspace_process":
             if arguments["action"] == "stop":

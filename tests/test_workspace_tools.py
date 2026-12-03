@@ -1,6 +1,5 @@
 """Business authorization and durable tool results without a model or Docker daemon."""
 
-import json
 import tempfile
 import threading
 import unittest
@@ -12,6 +11,7 @@ from sa.routing.router import RoutingDecision
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
+from sa.workers.demo import DemoWorker
 from sa.workers.runtime import WorkerOutput, WorkerToolDeferred
 from tests.test_repository_workflow import git
 from tests.test_service import command
@@ -37,6 +37,9 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.router = Mock()
         self.router.route.return_value = RoutingDecision("new", None, "新任务")
         self.worker = Mock()
+        permission_worker = DemoWorker()
+        self.worker.interpret_permissions.side_effect = permission_worker.interpret_permissions
+        self.worker.read_permissions.side_effect = permission_worker.read_permissions
         self.service = TaskService(self.store, self.router, self.worker, RepositoryCatalog({"project": repos}))
         self.service.workspaces.source_projects["coding:team/project"] = "project"
         self.service.workspaces.clone_root = self.root / "workspaces"
@@ -72,6 +75,13 @@ class WorkspaceToolsTest(unittest.TestCase):
         task = self.store.tasks()[0]
         self.assertEqual(task["repositories"][-1]["status"], "ready", task)
 
+    def claim_tools(self):
+        """Direct tool tests still pass the same permission step as service.execute."""
+        run = self.service.claim(True)
+        self.assertIsNotNone(run)
+        self.assertTrue(self.service.resolve_permissions(run))
+        return run
+
     def test_two_authorized_repositories_are_independent_and_same_branch(self):
         self.accept()
         self.request("web")
@@ -82,7 +92,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.assertEqual(entries[0]["branch"], entries[1]["branch"])
         self.assertTrue(all(r["workspaceKind"] == "clone" for r in entries))
         self.assertTrue(all(Path(r["worktreePath"], ".git").is_dir() for r in entries))
-        run = self.service.claim(True)
+        run = self.claim_tools()
         response = self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-V"]}, "exec-1")
         self.assertEqual(response["result"]["exitCode"], 0)
         mounts = self.executor.execute.call_args.args[2]
@@ -96,7 +106,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.accept("只改前端")
         self.request("api", "read")
         self.prepare()
-        run = self.service.claim(True)
+        run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "read")
         with self.assertRaisesRegex(ValueError, "读取权限"):
             self.tools.call(run.task, "workspace_apply_patch", {"repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after"}, "patch")
@@ -112,7 +122,7 @@ class WorkspaceToolsTest(unittest.TestCase):
             self.service.workspaces.request(db, task["id"], "api", "相同申请", "write")
         self.assertEqual(self.store.tasks()[0]["questionId"], question)
         self.service.repository_decision(task["id"], question, "deny")
-        run = self.service.claim(True)
+        run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "after-deny")
         result = self.tools.call(run.task, "workspace_request", {"repository_id": "api", "access": "write", "reason": "再申请"}, "again")
         self.assertEqual(result["status"], "denied")
@@ -122,7 +132,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.accept()
         self.request("web")
         self.prepare()
-        run = self.service.claim(True)
+        run = self.claim_tools()
         with self.assertRaisesRegex(ValueError, "未登记"):
             self.tools.call(run.task, "workspace_request", {"repository_id": "unknown", "access": "read", "reason": "x"}, "a")
         result = self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["ls"], "cwd": "C:/Users"}, "b")
@@ -135,7 +145,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.accept()
         self.request("web")
         self.prepare()
-        run = self.service.claim(True)
+        run = self.claim_tools()
         entered, stopped = threading.Event(), threading.Event()
         def execute(*args, **kwargs):
             entered.set()
@@ -156,7 +166,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.accept()
         self.request("web")
         self.prepare()
-        run = self.service.claim(True)
+        run = self.claim_tools()
         self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-V"]}, "recover")
         with self.store.transaction() as db:
             db.execute("UPDATE workspace_operations SET state='running',result=NULL")
@@ -171,7 +181,7 @@ class WorkspaceToolsTest(unittest.TestCase):
 
     def test_finished_turn_cannot_start_a_delayed_tool(self):
         self.accept()
-        run = self.service.claim(True)
+        run = self.claim_tools()
         self.tools.finish_turn(run.task)
         self.tools.finish_turn(run.task)
         with self.assertRaisesRegex(ValueError, "Turn 已结束"):
@@ -180,7 +190,7 @@ class WorkspaceToolsTest(unittest.TestCase):
 
     def test_deferred_request_survives_disconnect_and_matches_native_turn(self):
         self.accept()
-        run = self.service.claim(True)
+        run = self.claim_tools()
         with self.store.transaction() as db:
             db.execute("UPDATE tasks SET session_id='native'")
             db.execute("UPDATE events SET native_session='native',native_turn='turn-1' WHERE run_id=?", (run.id,))

@@ -32,7 +32,7 @@ def workbench(directory):
 
 def request(server, path, data=None, headers=None):
     client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
-    arguments = {"Authorization": f"Bearer {server.access_token}", "Content-Type": "application/json"}
+    arguments = {"Content-Type": "application/json"}
     arguments.update(headers or {})
     try:
         client.request("GET" if data is None else "POST", path,
@@ -60,6 +60,14 @@ def await_task(server, status, task_id=None):
 
 
 class WorkbenchTest(unittest.TestCase):
+    def test_non_object_json_returns_client_error_without_creating_task(self):
+        with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
+            for body in ([], "text", 42, True):
+                with self.subTest(body=body):
+                    self.assertEqual(request(server, "/api/demo", body),
+                                     (400, {"error": "请求正文应为 JSON 对象"}))
+            self.assertEqual(server.app.store.tasks(), [])
+
     def test_clarification_response_identifies_the_assigned_task(self):
         with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
             data = {"issue": "3", "title": "标题", "instruction": "排查", "eventId": "first"}
@@ -71,34 +79,52 @@ class WorkbenchTest(unittest.TestCase):
                 RoutingDecision("existing", original["id"], "归入原任务"),
             ]
             server.app.service.router = router
-            status, draft = request(server, "/api/demo", dict(data, eventId="second", instruction="补充说明"))
+            supplement = "复现步骤：从第二章的存档进入后退出"
+            status, draft = request(server, "/api/demo", dict(data, eventId="second", instruction=supplement))
             self.assertEqual(status, 200)
             task = await_task(server, "waiting", draft["taskId"])
             answer = {"text": "是", "questionId": task["questionId"]}
             status, result = request(server, f"/api/tasks/{task['id']}/reply",
                                      answer)
             self.assertEqual((status, result["taskId"]), (200, draft["taskId"]))
-            existing = await_task(server, "waiting")
+            # The answer identifies the target; the actual reproduction steps
+            # must continue the original Worker session, without asking again.
+            existing = await_task(server, "completed")
             self.assertEqual(existing["id"], original["id"])
+            self.assertEqual(existing["threadId"], original["threadId"])
+            self.assertIsNone(existing["questionId"])
             self.assertIn(result["taskId"], existing["mergedTaskIds"])
+            self.assertIn(supplement, existing["messages"][-1]["text"])
+            self.assertIn("user：是", existing["messages"][-1]["text"])
+            texts = [message["text"] for message in existing["messages"]]
+            self.assertEqual(texts.count(original["messages"][-1]["text"]), 1)
+            self.assertEqual(texts.count("这条补充是给原任务的吗？"), 1)
+            self.assertEqual(sum(message["role"] == "assistant" for message in existing["messages"]), 3)
             status, duplicate = request(server, f"/api/tasks/{task['id']}/reply", answer)
             self.assertEqual((status, duplicate["taskId"]), (200, original["id"]))
+            after_duplicate = await_task(server, "completed", original["id"])
+            self.assertEqual(after_duplicate["messages"], existing["messages"])
+            self.assertEqual(router.route.call_count, 2)
 
     def test_access_and_restart_with_pending_question(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             with workbench(directory) as server:
+                self.assertEqual(server.server_address[0], "127.0.0.1")
+                self.assertEqual(server.access_url, server.origin + "/")
+                self.assertEqual(request(server, "/")[0], 200)
+                self.assertEqual(request(server, "/api/state")[0], 200)
+                self.assertEqual(request(server, "/api/state", headers={"Origin": server.origin})[0], 200)
                 self.assertEqual(request(server, "/api/state", headers={"Origin": "https://example.org"})[0], 403)
-                self.assertEqual(request(server, "/api/state", headers={"Authorization": ""})[0], 403)
+                self.assertEqual(request(server, "/api/state", headers={"Origin": "null"})[0], 403)
                 self.assertEqual(request(server, "/api/state", headers={"Host": "other.local"})[0], 403)
                 self.assertIn('id="module-flow"', request(server, "/architecture")[1])
                 payload = {"issue": "123", "title": "读档后角色位置错误", "instruction": "排查复现条件", "eventId": "c1"}
                 self.assertEqual(request(server, "/api/demo", payload)[0], 200)
                 self.assertEqual(request(server, "/api/demo", payload)[0], 200)
                 before = await_task(server, "waiting")
-                first_token = server.access_token
             with workbench(directory) as server:
-                self.assertEqual(request(server, "/api/state", headers={"Authorization": "Bearer " + first_token})[0], 403)
+                self.assertEqual(request(server, "/api/state")[0], 200)
                 reopened = await_task(server, "waiting")
                 self.assertEqual(reopened["questionId"], before["questionId"])
                 reply_path = f"/api/tasks/{before['id']}/reply"
@@ -153,12 +179,14 @@ class WorkbenchTest(unittest.TestCase):
             path = "/api/tasks/test/reconcile"
             with patch.object(server.app.service, "reconcile", side_effect=BackendError("请先登录专用 CLI")):
                 self.assertEqual(request(server, path, {}), (502, {"error": "请先登录专用 CLI"}))
-            with self.assertLogs("sa.web", level="ERROR") as logs, patch.object(
-                    server.app.service, "reconcile", side_effect=RuntimeError("internal detail")):
-                status, response = request(server, path, {})
-            self.assertEqual(status, 500)
-            self.assertNotIn("internal detail", response["error"])
-            self.assertIn("RuntimeError: internal detail", logs.output[0])
+            for error_type in (RuntimeError, TypeError):
+                with self.subTest(error_type=error_type):
+                    with self.assertLogs("sa.web", level="ERROR") as logs, patch.object(
+                            server.app.service, "reconcile", side_effect=error_type("internal detail")):
+                        status, response = request(server, path, {})
+                    self.assertEqual(status, 500)
+                    self.assertNotIn("internal detail", response["error"])
+                    self.assertIn(f"{error_type.__name__}: internal detail", logs.output[0])
 
 
 if __name__ == "__main__":

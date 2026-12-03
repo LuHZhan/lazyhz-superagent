@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import os
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterator
 
 
 def identifier() -> str:
@@ -19,7 +19,7 @@ def identifier() -> str:
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 SCHEMA = """
@@ -74,6 +74,22 @@ CREATE TABLE IF NOT EXISTS workspace_operations (
     state TEXT NOT NULL, result TEXT, started_at TEXT NOT NULL, finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS workspace_operations_by_task ON workspace_operations(task_id);
+CREATE TABLE IF NOT EXISTS permission_progress (
+    task_id TEXT PRIMARY KEY REFERENCES tasks(id), cursor INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS repository_permissions (
+    task_id TEXT NOT NULL REFERENCES tasks(id), repo_id TEXT NOT NULL, config TEXT NOT NULL,
+    read_effect TEXT NOT NULL, write_effect TEXT NOT NULL, revision INTEGER NOT NULL,
+    read_revision INTEGER NOT NULL DEFAULT 0, write_revision INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(task_id,repo_id)
+);
+CREATE TABLE IF NOT EXISTS permission_batches (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), run_id TEXT NOT NULL,
+    cursor INTEGER NOT NULL, context TEXT NOT NULL, configs TEXT NOT NULL,
+    state TEXT NOT NULL, native_session TEXT, native_turn TEXT, result TEXT,
+    question_id TEXT, error TEXT
+);
+CREATE INDEX IF NOT EXISTS permission_batches_by_task ON permission_batches(task_id,state);
 """
 
 
@@ -104,7 +120,7 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3):
+            if version not in (0, 1, 2, 3, 4, 5):
                 raise ValueError("无法识别此 SA 数据库版本")
             self._db.executescript(SCHEMA)
             with self.transaction() as db:
@@ -118,8 +134,13 @@ class Store:
                         db.execute(f"ALTER TABLE repository_requests ADD COLUMN {name} {definition}")
                 db.execute("UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL")
                 db.execute("UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL")
+                permission_columns = {r[1] for r in db.execute("PRAGMA table_info(repository_permissions)")}
+                for name in ("read_revision", "write_revision"):
+                    if name not in permission_columns:
+                        db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+                        db.execute(f"UPDATE repository_permissions SET {name}=revision")
                 db.execute("UPDATE workspace_operations SET state='uncertain' WHERE state='running'")
-                db.execute("PRAGMA user_version=3")
+                db.execute("PRAGMA user_version=5")
                 self._recover_claims(db)
         except BaseException:
             self.close()
@@ -127,9 +148,8 @@ class Store:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        with self._guard:
-            with self._db:
-                yield self._db
+        with self._guard, self._db:
+            yield self._db
 
     def listening_since(self, source_instance: str) -> float:
         with self.transaction() as db:
@@ -163,7 +183,13 @@ class Store:
                             FROM tasks t LEFT JOIN events e ON e.task_id=t.id AND e.run_id=t.run_id
                             WHERE t.run_id IS NOT NULL""").fetchall()
         for claim in claims:
-            if claim["state"] == "running" and claim["native_session"] is None:
+            permission = db.execute("SELECT * FROM permission_batches WHERE task_id=? AND run_id=? AND state='running'",
+                                    (claim["id"], claim["run_id"])).fetchone()
+            permission_sent = permission is not None and permission["native_session"] is not None
+            if permission:
+                db.execute("UPDATE permission_batches SET state=? WHERE id=?",
+                           ("uncertain" if permission_sent else "failed", permission["id"]))
+            if claim["state"] == "running" and claim["native_session"] is None and not permission_sent:
                 state = "superseded" if claim["status"] == "queued" else "ready"
                 status = "paused" if claim["hold_reason"] else "queued"
                 error = claim["hold_reason"]
@@ -186,6 +212,8 @@ class Store:
         evidence = db.execute("""SELECT 1 FROM events WHERE task_id=? AND state='uncertain'
                               AND native_session=? AND native_turn IS NOT NULL AND run_id IS NOT NULL LIMIT 1""",
                               (row["id"], row["session_id"])).fetchone()
+        permission_evidence = db.execute("""SELECT 1 FROM permission_batches WHERE task_id=?
+            AND state='uncertain' AND native_session IS NOT NULL AND native_turn IS NOT NULL""", (row["id"],)).fetchone()
         messages = db.execute(
             "SELECT id,role,text,at FROM messages WHERE task_id=? ORDER BY rowid", (row["id"],)
         )
@@ -203,10 +231,13 @@ class Store:
             "title": row["title"], "instruction": row["instruction"], "description": row["description"],
             "status": row["status"], "error": row["error"],
             "retryable": row["status"] == "failed",
-            "reconcilable": row["status"] == "uncertain" and bool(evidence),
+            "reconcilable": row["status"] == "uncertain" and bool(evidence or permission_evidence),
             "workerId": row["worker_id"], "assignmentId": row["assignment_id"],
             "threadId": row["session_id"], "questionId": row["question_id"],
             "repositories": repositories, "questionKind": "repository" if repository_question else None,
+            "permissions": [dict(item) for item in db.execute(
+                """SELECT repo_id AS repositoryId,read_effect AS read,write_effect AS write,revision
+                   FROM repository_permissions WHERE task_id=? ORDER BY repo_id""", (row["id"],))],
             "workspaceOperations": [dict(op) | {"result": json.loads(op["result"]) if op["result"] else None}
                 for op in db.execute("""SELECT id,tool,state,result,started_at AS startedAt,finished_at AS finishedAt
                                       FROM workspace_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 30""", (row["id"],))],

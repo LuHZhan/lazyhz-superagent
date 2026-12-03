@@ -106,6 +106,11 @@ summary { cursor: pointer; }
 .online-dot { width: 6px; height: 6px; border-radius: 50%; background: #338e86; }
 .input-box, #reply-form { padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: white; box-shadow: 0 6px 22px #20356706; }
 .input-box:focus-within, #reply-form:focus-within { border-color: #9caeff; box-shadow: 0 0 0 2px var(--tint); }
+.project-picker { display: flex; align-items: center; gap: 10px; padding: 4px 5px; color: var(--soft); font-size: 13px; }
+.project-picker select { flex: 1; min-width: 0; }
+.project-picker select, #create-project { padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: white; color: var(--ink); }
+.project-hint { margin: 4px 5px 9px; font-size: 12px; }
+#create-project { display: block; width: 100%; margin-top: 4px; }
 #start-text, #reply-text { display: block; width: 100%; min-height: 75px; max-height: 20dvh; field-sizing: content; border: 0; padding: 5px; outline: none; resize: none; background: transparent; color: var(--ink); font: inherit; }
 .input-tools { min-height: 33px; color: var(--soft); font-size: 12px; }
 .key-hint { margin-left: auto; }

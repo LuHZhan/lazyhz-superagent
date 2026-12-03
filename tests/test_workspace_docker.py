@@ -1,6 +1,5 @@
 """Opt-in acceptance against a real Linux Docker engine; never calls an LLM."""
 
-import json
 import os
 import threading
 import time
@@ -8,16 +7,76 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from sa.web import Workbench
 from sa.workers.docker import DockerExecutor, WorkspaceMount
 from sa.workers.environments import Environment, EnvironmentCatalog
 from sa.workers.runtime import WorkerOutput
-from sa.web import Workbench
+from tests import test_permission_workflow as permission_fixtures
 from tests import test_workspace_tools as fixtures
 from tests.test_workbench import request
 
 
 @unittest.skipUnless(os.environ.get("SA_DOCKER_TESTS") == "1", "设置 SA_DOCKER_TESTS=1 才启动真实 Docker 验收")
 class DockerAcceptance(unittest.TestCase):
+    def test_independent_read_write_denial_and_approval_resume(self):
+        # Model interpretation is explicit fixture data; all repository files,
+        # permission checks, Docker mounts and commands below are real.
+        fixture = permission_fixtures.PermissionWorkflow()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        executor = DockerExecutor(fixture.root / "containers", EnvironmentCatalog({
+            "default": Environment("default", "python:3.13-slim")}))
+        self.addCleanup(executor.close)
+        fixture.executor = executor
+        fixture.tools.executor = executor
+        fixture.ready_both()
+        before = fixture.service.tasks()[0]
+        fixture.later("前端已有修改保持不动")
+        run = fixture.claim_tools()
+        read = fixture.tools.call(run.task, "workspace_read", {"repository_id": "web", "path": "app.txt"}, "read")
+        self.assertEqual(read["result"]["text"], "before")
+        with self.assertRaisesRegex(ValueError, "读取权限"):
+            fixture.tools.call(run.task, "workspace_apply_patch", {
+                "repository_id": "web", "path": "app.txt", "old_text": "before", "new_text": "bad"}, "patch")
+        probe = "from pathlib import Path\nassert Path('app.txt').read_text()=='before'\ntry:\n Path('bad').write_text('x')\nexcept OSError:\n print('READ_OK_WRITE_DENIED')\nelse:\n raise AssertionError('write allowed')"
+        result = fixture.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-c", probe]}, "ro")
+        self.assertEqual(result["result"]["exitCode"], 0, result)
+        self.assertIn("READ_OK_WRITE_DENIED", result["result"]["stdout"])
+        fixture.service.execute(run)
+        fixture.later("禁止读取后端")
+        run = fixture.claim_tools()
+        with self.assertRaisesRegex(ValueError, "有效权限"):
+            fixture.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "denied")
+        result = fixture.tools.call(run.task, "workspace_exec", {
+            "repository_id": "web", "argv": ["python3", "-c", "from pathlib import Path; assert not Path('/workspace/api').exists(); print('API_NOT_MOUNTED')"]}, "none")
+        self.assertEqual(result["result"]["exitCode"], 0, result)
+        fixture.service.execute(run)
+        fixture.later("申请修改后端，等待我批准")
+        fixture.request("api", "write")
+        waiting = fixture.service.tasks()[0]
+        self.assertEqual(waiting["status"], "waiting")
+        question = waiting["questionId"]
+        fixture.reopen()
+        fixture.service.repository_decision(waiting["id"], question, "approve")
+        fixture.prepare()
+        run = fixture.claim_tools()
+        result = fixture.tools.call(run.task, "workspace_apply_patch", {
+            "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after"}, "approved")
+        self.assertTrue(result["result"]["changed"])
+        result = fixture.tools.call(run.task, "workspace_exec", {
+            "repository_id": "api", "argv": ["python3", "-c", "from pathlib import Path; assert Path('app.txt').read_text()=='after'; assert Path('/workspace/web/app.txt').read_text()=='before'; print('RESUMED')"]}, "verify")
+        self.assertEqual(result["result"]["exitCode"], 0, result)
+        fixture.worker.run_turn.side_effect = fixture.finish_worker
+        fixture.service.execute(run)
+        after = fixture.service.tasks()[0]
+        for key in ("id", "workerId", "assignmentId", "threadId"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(fixture.effects("web"), {"read": "allow", "write": "deny"})
+        self.assertEqual(fixture.effects("api"), {"read": "allow", "write": "allow"})
+        self.assertEqual(len([m for m in after["messages"] if "是否允许" in m["text"]]), 1)
+        self.assertEqual(Path(fixture.root, "web", "app.txt").read_text(), "before")
+        self.assertEqual(Path(fixture.root, "api", "app.txt").read_text(), "before")
+
     def test_workspace_to_actual_output_and_isolation(self):
         fixture = fixtures.WorkspaceToolsTest()
         fixture.setUp()

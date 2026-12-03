@@ -2,16 +2,18 @@
 
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
 from .repositories import RepositoryCatalog
 from .routing.deepseek import DeepSeekRouter
 from .routing.demo import DemoRouter
-from .sources.coding.source import CodingSource
+from .routing.local import LocalRouter
 from .sources.coding.env import project_values
+from .sources.coding.source import CodingSource
 from .sources.pipeline import SourcePipeline
+from .sources.trigger import Trigger
 from .tasks.scheduler import Scheduler
 from .tasks.service import TaskService
 from .tasks.store import Store
@@ -73,32 +75,37 @@ class Application:
         self.auth = None
         self.auth_mode = "disabled"
         catalog = RepositoryCatalog.load(project_root / ".sa" / "repositories.toml")
+        self.local_projects = catalog.local_projects() if mode == "worker" else []
         environment_file = project_root / ".sa" / "environments.toml"
         execution = env.get("SA_WORKSPACE_EXECUTION") or ("docker" if environment_file.is_file() else "disabled")
         if execution not in ("docker", "disabled"):
             raise ValueError("SA_WORKSPACE_EXECUTION 可选 docker 或 disabled")
+        if mode == "worker" and execution != "docker":
+            raise ValueError("本地真实 Worker 模式需要配置 Docker 工作区（.sa/environments.toml）")
         self.workspace_tools = None
         self.workspace_executor = None
         if mode == "demo":
             router, worker = DemoRouter(), DemoWorker()
-        elif mode == "live":
-            if not env.get("DEEPSEEK_API_KEY") or not env.get("SA_CODEX_BIN"):
+        elif mode in ("live", "worker"):
+            if mode == "live" and (not env.get("DEEPSEEK_API_KEY") or not env.get("SA_CODEX_BIN")):
                 raise ValueError("live 模式需要 DEEPSEEK_API_KEY 和 SA_CODEX_BIN")
             binary, home = codex_settings(env)
             self.auth_mode = auth_mode(env)
             self.auth = siwc_auth() if self.auth_mode == "siwc" else None
-            router = DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash")
-            worker = CodexWorker(str(binary), home, directory / "worker", auth=self.auth,
-                                 model=env.get("SA_CODEX_MODEL") or None)
+            router = (LocalRouter() if mode == "worker" else
+                      DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash"))
+            worker = CodexWorker(str(binary), home, directory / "worker",
+                                 auth=self.auth, model=env.get("SA_CODEX_MODEL") or None)
         else:
-            raise ValueError("SA_MODE 可选 demo 或 live")
+            raise ValueError("SA_MODE 可选 demo、worker 或 live")
         self.store = Store(directory)
         try:
+            self.worker = worker
             self.service = TaskService(self.store, router, worker, catalog)
             if execution == "docker":
-                from .workers.environments import EnvironmentCatalog
-                from .workers.docker import DockerExecutor
                 from .tasks.workspace_tools import WorkspaceTools
+                from .workers.docker import DockerExecutor
+                from .workers.environments import EnvironmentCatalog
                 environments = EnvironmentCatalog.load(environment_file)
                 self.workspace_executor = DockerExecutor(directory / "containers", environments,
                                                           docker_bin=env.get("SA_DOCKER_BIN") or "docker")
@@ -114,16 +121,29 @@ class Application:
                 self.service.workspaces.source_projects[self.source.config.source_instance] = self.source.config.project
             elif mode == "demo":
                 self.service.workspaces.source_projects["demo"] = "demo"
+            elif mode == "worker":
+                self.service.workspaces.source_projects.update(
+                    {"local:" + project["id"]: project["id"] for project in self.local_projects})
         except BaseException:
             if self.workspace_executor:
                 self.workspace_executor.close()
             self.store.close()
             raise
-        self.worker = worker
         self._stop = threading.Event()
         self._poller = None
         self.last_scan = None
         self.source_error = ""
+
+    def create_local_task(self, *, event_id: str, project: str, title: str,
+                          instruction: str, description: str = "") -> str:
+        if self.mode != "worker" or project not in {item["id"] for item in self.local_projects}:
+            raise ValueError("请从当前后台配置的仓库项目中选择；本地创建仅适用于真实 Worker 模式")
+        trigger = Trigger(source="local", source_instance="local:" + project, event_id=event_id,
+                          thread_id="local:" + event_id, issue="LOCAL-" + event_id,
+                          title=title, actor_id="owner", content=instruction, description=description)
+        task_id = self.inputs.accept(trigger)
+        self.scheduler.wake()
+        return task_id
 
     def start(self) -> None:
         self.scheduler.start()
@@ -137,7 +157,7 @@ class Application:
             started = monotonic()
             try:
                 self.source.poll()
-                self.last_scan = datetime.now(timezone.utc).isoformat()
+                self.last_scan = datetime.now(UTC).isoformat()
                 self.source_error = ""
                 failures = 0
             except (ValueError, RuntimeError, OSError) as exc:
@@ -162,10 +182,13 @@ class Application:
             except (RuntimeError, OSError, ValueError):
                 authentication.update(authenticated=False, suspended=True, reason="credential_store_error")
             authentication["restartRequired"] = getattr(self.worker, "auth_restart_required", False) is True
-        return {"runtime": "python", "mode": self.mode, "source": "CODING" if self.source else "未配置",
+        return {"runtime": "python", "mode": self.mode,
+                "source": "CODING" if self.source else "localhost" if self.mode == "worker" else "未配置",
+                "canCreateLocalTask": self.mode == "worker" and bool(self.local_projects),
+                "localProjects": self.local_projects,
                 "sourceError": self.source_error, "lastScan": self.last_scan,
                 "authentication": authentication,
-                "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": self.store.tasks()}
+                "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": self.service.tasks()}
 
     def close(self) -> None:
         self._stop.set()
@@ -174,12 +197,14 @@ class Application:
             self.source.close()
         if self._poller:
             self._poller.join()
-        self.worker.close()
         try:
-            if self.workspace_executor:
-                self.workspace_executor.close()
+            self.worker.close()
         finally:
             try:
-                self.scheduler.close()
+                if self.workspace_executor:
+                    self.workspace_executor.close()
             finally:
-                self.store.close()
+                try:
+                    self.scheduler.close()
+                finally:
+                    self.store.close()

@@ -6,9 +6,10 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from sa.errors import BackendError
 from sa.workers.codex import CodexWorker, _AccessBlocked, _auth_problem
@@ -213,6 +214,72 @@ class SiwcRuntimeTests(unittest.TestCase):
         error = _AccessBlocked("SENSITIVE provider body")
         self.assertEqual(error.reason, "access_blocked")
         self.assertNotIn("SENSITIVE", str(error))
+
+    def test_permission_limit_after_delivery_retains_reason_and_native_ids(self):
+        context = {
+            "messages": [{"id": "event:1", "text": "只读前端"}],
+            "repositories": [{"id": "web", "role": "frontend", "description": "前端"}],
+            "current": [{"repository_id": "web", "read": "allow", "write": "ask"}],
+        }
+        rpc = Mock(account="test-account", check_auth=None)
+        rpc.rpc = AsyncMock(side_effect=[
+            {"thread": {"id": "permission-native"}, "modelProvider": self.worker.provider},
+            {"data": []}, {"turn": {"id": "permission-turn"}},
+        ])
+        rpc.output = AsyncMock(side_effect=_AccessBlocked("rate_limited"))
+        saved = []
+
+        @asynccontextmanager
+        async def connection(*, permission_only=False):
+            self.assertTrue(permission_only)
+            yield rpc
+
+        with patch.object(self.worker, "_connection", connection), self.assertRaises(DeliveryUncertain) as error:
+            self.worker.interpret_permissions(self.task, context, lambda *ids: saved.append(ids))
+        self.assertIn("rate_limited", str(error.exception))
+        self.assertIn("订阅额度受到限制", str(error.exception))
+        self.assertIn("原输入不会自动重发", str(error.exception))
+        self.assertEqual(saved[-1], ("permission-native", "permission-turn"))
+        self.assertEqual([call.args[0] for call in rpc.rpc.call_args_list],
+                         ["thread/start", "mcpServerStatus/list", "turn/start"])
+        rpc.output.assert_awaited_once()
+
+    def test_interrupted_confirmation_requires_full_input_only_history(self):
+        task = self.task | {"threadId": "native-siwc"}
+        turn = {"id": "interrupted-1", "status": "interrupted", "itemsView": "full",
+                "error": None, "items": [{"type": "userMessage", "content": []}]}
+        thread = {"id": "native-siwc", "modelProvider": self.worker.provider, "turns": [turn]}
+        rpc = Mock(account="bound-account")
+        rpc.rpc = AsyncMock(return_value={"thread": thread})
+
+        @asynccontextmanager
+        async def connection():
+            yield rpc
+
+        variants = [turn | {"status": "inProgress"}, turn | {"status": "completed"},
+                    turn | {"itemsView": "partial"}, {key: value for key, value in turn.items() if key != "itemsView"},
+                    turn | {"items": []}, turn | {"error": {"code": "unknown"}}]
+        variants += [turn | {"items": turn["items"] + [{"type": kind}]}
+                     for kind in ("agentMessage", "dynamicToolCall", "reasoning", "unknown")]
+        with patch.object(self.worker, "_connection", connection), patch.object(self.worker, "_account_binding") as binding:
+            self.assertTrue(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
+            binding.assert_called_once_with(task, "native-siwc", "bound-account")
+            for rejected in variants:
+                rpc.rpc.return_value = {"thread": thread | {"turns": [rejected]}}
+                self.assertFalse(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
+            for rejected in (thread | {"id": "other"}, thread | {"modelProvider": "other"},
+                             thread | {"turns": [turn, turn]}):
+                rpc.rpc.return_value = {"thread": rejected}
+                self.assertFalse(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
+            self.assertTrue(all(call.args == ("thread/read", {"threadId": "native-siwc", "includeTurns": True})
+                                for call in rpc.rpc.call_args_list))
+            rpc.rpc.reset_mock()
+            self.assertFalse(self.worker.confirm_interrupted(task, "other-session", "interrupted-1"))
+            rpc.rpc.assert_not_called()
+            binding.side_effect = BackendError("账号或任务不匹配")
+            with self.assertRaisesRegex(BackendError, "账号或任务不匹配"):
+                self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1")
+            rpc.rpc.assert_not_called()
 
     def test_error_classification_ignores_model_and_tool_text(self):
         misleading = {"method":"item/completed", "params": {"item": {

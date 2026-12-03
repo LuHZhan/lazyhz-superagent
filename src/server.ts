@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage } from 'node:http';
-import { randomBytes } from 'node:crypto';
 import { mkdirSync, openSync, closeSync, unlinkSync, readFileSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { Store } from './store.js';
@@ -25,7 +24,6 @@ const store = new Store(directory);
 const engine = mode === 'demo' ? new DemoEngine() : new CodexEngine(
   process.env.SAC_CODEX_BIN ?? 'codex', localDirectory('codex-home'), localDirectory('worker'));
 const scheduler = new Scheduler(store, engine);
-const token = randomBytes(32).toString('hex');
 const origin = `http://127.0.0.1:${port}`;
 let sourceError = '';
 let source: CodingSource | undefined;
@@ -77,7 +75,7 @@ const server = createServer(async (request, response) => {
       response.setHeader('Content-Type', type);
       response.end(readFileSync(new URL(`../public/${file}`, import.meta.url))); return;
     }
-    if (request.headers.authorization !== `Bearer ${token}` || (request.headers.origin && request.headers.origin !== origin)) {
+    if (request.headers.origin && request.headers.origin !== origin) {
       response.writeHead(403).end(); return;
     }
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -101,7 +99,7 @@ const server = createServer(async (request, response) => {
 const timer = setInterval(() => { void poll(); }, 1000);
 server.on('error', error => { console.error(error.message); shutdown(); process.exitCode = 1; });
 server.listen(port, '127.0.0.1', () => {
-  console.log(`SAC ${mode} · ${origin}/#${token}`);
+  console.log(`SAC ${mode} · ${origin}/`);
   scheduler.tick(); void poll();
 });
 function shutdown() { clearInterval(timer); scheduler.stop(); server.close(); }

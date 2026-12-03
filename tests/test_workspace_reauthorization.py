@@ -14,6 +14,7 @@ class WorkspaceReauthorization(unittest.TestCase):
     accept = fixtures.WorkspaceToolsTest.accept
     request = fixtures.WorkspaceToolsTest.request
     prepare = fixtures.WorkspaceToolsTest.prepare
+    claim_tools = fixtures.WorkspaceToolsTest.claim_tools
 
     def finish_feedback(self):
         self.worker.run_turn.side_effect = None
@@ -105,7 +106,7 @@ class WorkspaceReauthorization(unittest.TestCase):
         self.prepare()
         task = self.store.tasks()[0]
         self.assertEqual(task["repositories"][0]["worktreePath"], original_path)
-        run = self.service.claim(True)
+        run = self.claim_tools()
         result = self.tools.call(run.task, "workspace_apply_patch", {
             "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after",
         }, "patch-after-renewal")

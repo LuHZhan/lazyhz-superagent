@@ -1,10 +1,8 @@
 """Loopback-only HTTP interface used by the existing workbench."""
 
-import hmac
 import json
 import logging
 import re
-import secrets
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,7 +11,6 @@ from urllib.parse import urlsplit
 from .errors import BackendError
 from .sources.trigger import Trigger
 
-
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/architecture": ("architecture.html", "text/html; charset=utf-8"),
@@ -21,6 +18,11 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
+
+
+
+class InvalidRequestBody(TypeError):
+    """A client supplied JSON with an unsupported root type."""
 
 
 def required(data: dict, field: str, limit: int = 12_000) -> str:
@@ -36,7 +38,6 @@ class Workbench(ThreadingHTTPServer):
 
     def __init__(self, app, port: int):
         self.app = app
-        self.access_token = secrets.token_hex(32)
         package = Path(__file__).resolve().parent
         self.assets = package / "web_assets"
         if not self.assets.is_dir():
@@ -46,7 +47,7 @@ class Workbench(ThreadingHTTPServer):
 
     @property
     def access_url(self) -> str:
-        return f"{self.origin}/#{self.access_token}"
+        return f"{self.origin}/"
 
 
 class WorkbenchRequest(BaseHTTPRequestHandler):
@@ -79,7 +80,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             raise ValueError("请求正文大小无效")
         data = json.loads(self.rfile.read(size).decode("utf-8"))
         if not isinstance(data, dict):
-            raise ValueError("请求正文应为 JSON 对象")
+            raise InvalidRequestBody("请求正文应为 JSON 对象")
         return data
 
     def _handle(self) -> None:
@@ -92,13 +93,22 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             name, mime = ASSETS[path]
             self._response(200, (self.server.assets / name).read_bytes(), mime)
             return
-        token = self.headers.get("Authorization", "").encode("utf-8")
-        if (self.headers.get("Origin", self.server.origin) != self.server.origin
-                or not hmac.compare_digest(token, f"Bearer {self.server.access_token}".encode())):
-            self._json(403, {"error": "请使用后台启动时的本地访问链接"})
+        if self.headers.get("Origin", self.server.origin) != self.server.origin:
+            self._json(403, {"error": "仅允许从本地工作台访问"})
             return
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
+            return
+        if self.command == "POST" and path == "/api/tasks" and app.mode == "worker":
+            data = self._body()
+            description = data.get("description", "")
+            if not isinstance(description, str) or len(description) > 12_000:
+                raise ValueError("任务描述最多 12000 个字符")
+            task_id = app.create_local_task(
+                event_id=required(data, "eventId", 100), project=required(data, "project", 200),
+                title=required(data, "title", 200), instruction=required(data, "instruction"),
+                description=description)
+            self._json(200, {"taskId": task_id})
             return
         if self.command == "POST" and path == "/api/demo" and app.mode == "demo":
             data = self._body()
@@ -150,7 +160,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
     def _dispatch(self) -> None:
         try:
             self._handle()
-        except (ValueError, KeyError) as exc:
+        except (InvalidRequestBody, ValueError, KeyError) as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return

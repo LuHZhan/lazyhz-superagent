@@ -67,6 +67,8 @@
         <div class="start-notice"><svg class="ui-icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span id="start-hint">正在读取工作区</span><button id="hint-action" type="button">查看任务</button></div>
         <div class="context-strip"><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span id="executor-name">SA 工作区</span><span class="online-dot" id="online-dot" hidden></span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><button id="choose-task" type="button"><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg> 选择任务</button></div>
         <form id="start-form" class="input-box">
+          <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-describedby="project-hint" disabled></select></label>
+          <p id="project-hint" class="muted project-hint" hidden>Worker 只能使用所选项目中已配置的仓库，额外权限会在任务内询问。</p>
           <textarea id="start-text" aria-label="新任务指令" maxlength="12000" rows="2" placeholder="聊聊你的想法，或交给 SA 一件事" required disabled></textarea>
           <div class="input-tools"><button type="button" class="icon-btn" id="start-details" aria-label="填写详细任务信息" title="填写详细任务信息"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg></button><span id="start-mode"></span><span class="key-hint">Ctrl / ⌘ + Enter</span><button id="start-send" type="submit" class="send-arrow" aria-label="发送新任务" disabled><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button></div>
         </form>
@@ -137,10 +139,11 @@
     <form id="create-form">
       <h2 id="create-title">创建演示任务</h2>
       <p id="create-error" class="error" role="alert"></p>
-      <p class="muted">使用本地模拟数据验证问答流程。</p>
-      <label>BUG 编号<input name="issue" required value="DEMO-123" maxlength="80"></label>
+      <p id="create-hint" class="muted">使用本地模拟数据验证问答流程。</p>
+      <label id="create-project-field" hidden>仓库项目<select id="create-project" name="project" disabled></select></label>
+      <label id="create-issue-field">BUG 编号<input name="issue" required value="DEMO-123" maxlength="80"></label>
       <label>标题<input name="title" required value="读取存档后角色位置错误" maxlength="200"></label>
-      <label>BUG 描述（选填）<textarea name="description" rows="2" maxlength="12000"></textarea></label>
+      <label>任务描述（选填）<textarea name="description" rows="2" maxlength="12000"></textarea></label>
       <label for="task-instruction">指令</label>
       <textarea id="task-instruction" name="instruction" required>排查读档后角色位置错误，先确认复现步骤。</textarea>
       <div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit">创建任务</button></div>

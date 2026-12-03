@@ -68,10 +68,12 @@ def account_action(action: str, settings, *, expected_epoch: int | None = None) 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="LazyHz SuperAgent 本地工作台")
-    parser.add_argument("--mode", choices=("demo", "live"), default=os.getenv("SA_MODE", "demo"))
+    parser.add_argument("--mode", choices=("demo", "worker", "live"), default=os.getenv("SA_MODE", "demo"))
     parser.add_argument("--port", type=int, default=os.getenv("SA_PORT", "4310"))
     parser.add_argument("--data-dir", type=Path, default=os.getenv("SA_DATA_DIR"))
-    parser.add_argument("--open", action="store_true", help="在浏览器中打开带本人访问凭据的工作台")
+    parser.add_argument("--project-dir", type=Path, default=Path.cwd(),
+                        help="读取该目录的 .sa 仓库/环境配置和 .env.local；不改变任务工作目录")
+    parser.add_argument("--open", action="store_true", help="在浏览器中打开本地工作台")
     setup = parser.add_mutually_exclusive_group()
     setup.add_argument("--login", action="store_true", help="通过 OpenAI 官方 SIWC 登录并授权订阅额度")
     setup.add_argument("--auth-status", action="store_true", help="查看本地授权状态，不发起模型请求")
@@ -85,14 +87,14 @@ def main() -> int:
     app = None
     try:
         if args.save_coding_token:
-            prompt_project_token(Path.cwd())
+            prompt_project_token(args.project_dir.resolve())
             return 0
-        settings = runtime_settings(os.environ, Path.cwd())
+        settings = runtime_settings(os.environ, args.project_dir)
         if args.login or args.auth_status or args.logout or args.resume_auth_epoch is not None:
             action = "resume" if args.resume_auth_epoch is not None else "login" if args.login else "logout" if args.logout else "status"
             return account_action(action, settings, expected_epoch=args.resume_auth_epoch)
         directory = (args.data_dir or state_root() / args.mode).resolve()
-        app = Application(args.mode, directory, settings)
+        app = Application(args.mode, directory, settings, project_root=args.project_dir)
         with Workbench(app, args.port) as server:
             app.start()
             print(f"LazyHz SuperAgent {args.mode} · {server.access_url}", flush=True)

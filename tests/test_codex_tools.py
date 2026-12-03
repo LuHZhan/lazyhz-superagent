@@ -13,7 +13,6 @@ from sa.errors import BackendError
 from sa.workers.codex import CodexWorker
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput, WorkerToolDeferred
 
-
 DEFINITION = {
     "type": "function", "name": "workspace_read", "description": "读取当前任务已授权的文件",
     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}},
@@ -198,6 +197,19 @@ class CodexToolsTests(unittest.TestCase):
         self.assertNotEqual(self.tools.thread_ids[0], threading.get_ident())
         self.assertEqual(self.tools.finishes, [self.task])
         self.assertEqual(self.saved, [("tool-session",), ("tool-session", "tool-turn")])
+
+    def test_dynamic_tools_enable_host_without_enabling_native_tools(self):
+        args = self.worker._argv()
+        switches = {args[index + 1]: value for index, value in enumerate(args[:-1])
+                    if value in ("--enable", "--disable")}
+        self.assertEqual(switches["code_mode_host"], "--enable")
+        for feature in ("code_mode", "shell_tool", "unified_exec", "apps", "plugins",
+                        "hooks", "multi_agent", "browser_use", "computer_use"):
+            self.assertEqual(switches[feature], "--disable")
+        self.assertIn("mcp_servers={}", args)
+        self.worker.set_tools(None)
+        args = self.worker._argv()
+        self.assertEqual(args[args.index("code_mode_host") - 1], "--disable")
 
     def test_tool_request_before_start_ack_waits_for_native_turn_binding(self):
         self.assertEqual(self.run_peer("early").kind, "result")

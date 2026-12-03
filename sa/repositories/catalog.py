@@ -23,7 +23,8 @@ class Repository:
 
 def _table(value: object, location: str) -> dict:
     if not isinstance(value, dict):
-        raise ValueError(f"仓库配置 {location} 必须是 TOML 表")
+        # Invalid external configuration is a startup validation failure.
+        raise ValueError(f"仓库配置 {location} 必须是 TOML 表")  # noqa: TRY004
     return value
 
 
@@ -99,3 +100,9 @@ class RepositoryCatalog:
 
     def for_project(self, project: str) -> dict[str, Repository]:
         return self._projects.get(project, {}).copy()
+
+    def local_projects(self) -> list[dict[str, str]]:
+        """Expose selectable project descriptions without host paths or remotes."""
+        return [{"id": project, "description": "；".join(
+                    f"{repo.id}：{repo.description}" for repo in repositories.values())}
+                for project, repositories in sorted(self._projects.items()) if repositories]

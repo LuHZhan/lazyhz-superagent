@@ -1,8 +1,46 @@
 # LazyHz SuperAgent 信源与 Agent 后端行为增量
 
-ARCH-01、STATE-01、BACKEND-01、TRACE-01、RELATION-01、ROUTE-02 和下述修订后的 DELIVERY-01 已确认。首轮 Python 实现覆盖 CODING 受理、分派、本地问答与恢复。2026-12-01 已实现 REPO-01 读写申请及 AUTH-02 的受控 Docker 执行，通过真实容器验收；Codex 动态工具仅通过模拟协议测试，宿主原生工具完整隔离仍暂缓。交付、Trace 和通用订阅进展见 tasks.md。Router 只负责分发和必要的重新分派；Worker 负责 Task 内事务。ROUTE-01、CTX-01 与具体广播/退订机制仍为候选。
+ARCH-01、STATE-01、BACKEND-01、TRACE-01、RELATION-01、ROUTE-02 和下述修订后的 DELIVERY-01 已确认。首轮 Python 实现覆盖 CODING 受理、分派、本地问答与恢复。2026-12-01 已实现 REPO-01 读写申请及 AUTH-02 的受控 Docker 执行，通过真实容器验收；2026-12-02 又通过真实 Codex Worker 的双仓 dynamicTools 读取、修改、执行、只读拒写、申请升级与原任务跨进程续办。2026-12-03 已实现 Worker 权限意图、SA 持久化与独立读写核验，固定语义结果下的三个双仓真实 Docker 场景通过。本人重新授权后，真实 Codex 的三个权限场景与原会话跨进程续办已通过，见 [design](../../design.md#permission-intent)。限额中断经本人确认和只读核对后显式续办，旧记录保留；自然续期成功仍待验收，宿主原生工具完整隔离仍暂缓。交付、Trace 和通用订阅进展见 tasks.md。Router 只负责分发和必要的重新分派；Worker 负责 Task 内事务。ROUTE-01、CTX-01 与具体广播/退订机制仍为候选。
 
 ## ADDED Requirements
+
+### Requirement: UI-03 本地真实 Worker 交互
+
+实现与验证状态（2026-12-03）：本地入口和下述业务行为已实现，HTTP/Git 程序回归通过。真实 4311 页面已完成创建、web 修复与工具展示，答复已进入原任务；续办遇到 `rate_limited` 后按本人选择保持暂停，正式批准后的真实执行仍待完成。此状态不修改下述要求，也不表示完整真实闭环已通过。[证据](../../design.md#local-worker-workbench)
+
+SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口。本人在工作台明确新建任务时，SA SHALL 从当前配置中核对仓库项目，持久化统一输入后交给真实 Worker；无需为明确的新任务调用模型 Router。此入口 SHALL 复用 SA 独立授权、工作区权限与 Docker 执行，不启动 CODING 或 DeepSeek，也不读取桌面 Codex 登录缓存。
+
+2026-12-04 本地访问修订：工作台 SHALL 支持不带随机访问密钥的本地 URL，SHALL NOT 生成或要求工作台 Bearer 凭据。服务 SHALL 保留 loopback 监听和 Host/Origin 检查。当前不提供本地用户认证；本地输入的 owner 是部署约定，不是操作人身份验证。任务授权、仓库权限、CODING 作者验证和 SIWC 授权 SHALL 保持原规则。
+
+#### Scenario: 直接打开工作台
+- GIVEN SA 在 `127.0.0.1` 启动
+- WHEN 用户直接打开工作台，没有本地访问密钥或 Authorization 请求头
+- THEN 页面可以读取对应业务数据；同一端口的后台重启后仍可使用原 URL，不要求重新领取密钥。
+
+#### Scenario: 保留本地来源限制
+- WHEN 请求 Host 不匹配服务地址和端口，或 API 请求携带的 Origin 与服务 origin 不一致
+- THEN SA SHALL 拒绝该请求；移除访问密钥不得改变本机监听地址或允许跨来源请求。
+
+#### Scenario: 从本地创建真实任务
+- GIVEN 本地真实 Worker 模式已启用 Docker，当前配置中存在有仓库的项目
+- WHEN 本人通过 localhost 入口选择项目并提交新任务，且本地来源检查通过
+- THEN SA 创建唯一 Task、保留输入与来源关联，调度真实 Worker；页面明确标示真实执行和已授权订阅。不存在的项目、来源检查失败或缺失必要工作区配置不得开始该任务。
+
+#### Scenario: 重复提交与内容冲突
+- WHEN 客户端因响应丢失重试相同来源实例、事件 ID 和内容
+- THEN SA 返回原任务，不重复派发。相同事件 ID 携带不同已接受内容时 SHALL 拒绝，而不是静默替换任务或授权文字。
+
+#### Scenario: 查看、回答与批准原任务
+- WHEN Worker 产生问题、仓库权限申请或执行结果
+- THEN 工作台从同一业务数据库展示相应记录；本人答复和批准绑定原 Task 及问题，SA 核对权限后继续原任务和执行会话。关闭网页不结束后台，正常重启保留原问题和会话引用，结果不明不得自动重放。
+
+#### Scenario: 区分业务进度和完整轨迹
+- WHEN 用户在工作台查看执行过程
+- THEN 页面约每 2 秒刷新业务对话、状态、授权及最近 30 条工作区操作的状态和结果，SHALL NOT 将其描述为逐字输出、完整 Codex 原生事件或完整 Trace。不同数据目录的记录不自动同步；没有 Trace 时上述业务流程仍可运行。
+
+#### Scenario: 保留现有授权停止规则
+- WHEN 真实 Worker 遇到授权或额度限制
+- THEN SA 保存任务并显示实际阻塞；本地页面轮询不得触发自动重试、重新注册、切换账号或计费路径。已完成任务的自由追加消息和完整 Trace 不属于本次交付范围。
 
 ### Requirement: ARCH-01 统一信源入口
 
@@ -104,6 +142,13 @@ SA SHALL 按用户预设规则和已核验指令确定每个 Task 的 Authorizat
 - WHEN Worker 原生会话恢复成功
 - THEN SA 仍核对任务和发送记录，不能据此认定评论已送达或推送获准。
 
+#### Scenario: 本人明确续办已确认无动作的中断回合
+- GIVEN 原投递结果曾不明，本人明确要求继续，且后台已只读核对精确原生回合
+- WHEN 原回合为已中断、完整历史只有用户输入，业务记录没有本回合工具操作、待申请或未核对权限，核对期间状态未变
+- THEN SA 保留旧投递与原生标识，再创建内部续办输入，沿用原 Task、Worker、Assignment、Session 及已核对权限；不得将此操作等同于重新授权。
+- WHEN 历史不完整、有执行内容、目标不唯一、账号不匹配或后端无法提供核对能力
+- THEN SA 保留原任务并拒绝重新发送，普通 reconcile 与 Scheduler 不自动重跑。
+
 ### Requirement: RELATION-01 Task 与 Thread 多对多
 
 SA SHALL 区分目标任务 Task 与信源讨论 Thread，并支持两者多对多关联。SA SHALL NOT 将同一 Thread 或 BUG 身份作为只能存在一个活动 Task 的依据。关联或订阅 SHALL NOT 本身授予执行权限；信息共享和行动目标遵循 ROUTE-02。
@@ -181,6 +226,44 @@ Worker SHALL 负责具体任务的提问、结果和交付请求；SA SHALL 校�
 
 进入代码修复阶段后，SA SHALL 按所属项目读取 `.sa/repositories.toml` 配置的自动修复仓库名单。Worker 确认需要修改另一个仓库时，SA SHALL 同时核对该名单和本 Task 当前授权。读取和写入 SHALL 分别核验，`write` 包含 `read`；自动读取范围由 `auto_read` 指定，未配置时沿用 `auto_repair`。列出仓库元数据 SHALL NOT 自动授予源码访问权限。
 
+Worker SHALL 理解本人指令中的仓库权限意图，SA SHALL 校验其来源引用、结构、仓库身份和配置范围，保存独立读取与写入规则；Router SHALL NOT 负责 Task 内权限审批。解释结果 SHALL NOT 代替项目配置上限或正式仓库批准，也 SHALL NOT 被视为自然语言语义正确性的程序证明。
+
+#### Scenario: 禁止修改仍可读取
+- GIVEN Task 已获前端仓库读取和写入权限，并已有未提交改动
+- WHEN 本人说「前端已有修改保持不动」，Worker 将其解释为禁止写入而未禁止读取
+- THEN SA 保存独立的写入限制，保留读取；工具仍可读取前端，修改失败，Docker 挂载降为只读，已有改动保留。
+
+#### Scenario: 明确禁止读取
+- GIVEN Task 已能读取前端仓库，另有获准的后端仓库
+- WHEN 本人明确要求前端也不要读取，且该指令已通过权限解释和 SA 校验
+- THEN SA 同时禁止前端读取和写入，不再向容器挂载前端；前端工具请求失败，后端按原授权继续。已经进入模型执行上下文的信息不能由卸载目录撤回。
+
+#### Scenario: 正式批准只改变指定访问范围
+- GIVEN 某仓库读取与写入均受限，Task 等待该仓的权限批准
+- WHEN 本人经正式入口批准 `read`
+- THEN SA 只恢复该仓读取，不恢复写入、不改变其他仓库；同一 Task、Worker、Assignment 和执行会话可继续读取。
+- AND 本人另行批准该仓 `write` 时才恢复写入及必要读取；较早的历史限制不能覆盖较新的正式批准。
+
+#### Scenario: 普通续办不撤销旧限制
+- GIVEN 当前任务已有某仓库的写入或读取限制
+- WHEN 本人只说「继续修」，没有明确解除这些限制
+- THEN Worker 保持原权限意图，SA 按原范围续办；不能因收到新消息、Worker 请求或任务重启而自动解禁。
+
+#### Scenario: 权限解释仅使用可信输入
+- WHEN Worker 解释某 Task 的权限意图
+- THEN 使用独立解释会话，仅提供本人输入、仓库元数据、当前权限及 SA 保存的权限澄清；BUG 正文、代码、执行历史、工具输出、自动项目指令和跨会话记忆不作为本轮授权依据，且该会话不具备工作区工具。
+- AND SA 核对有序消息 ID、已登记仓库、原文证据片段及结果状态；引用错误、无效结构或配置身份变化不产生权限更新。真实路径不得以正则语义规则代替失败的解释。
+
+#### Scenario: 新本人消息先阻断旧权限的使用
+- GIVEN Worker 正在执行，SA 已为该 Task 归属一条尚未解析的本人消息
+- WHEN 旧回合继续调用工作区工具或返回权限申请
+- THEN SA 阻止它按旧权限继续执行或发布过期申请；解释成功并保存后再重新核验工具范围。未完成输入不得跳过，已有代码改动保留。
+
+#### Scenario: 权限解释结果不明后恢复
+- GIVEN SA 已记录解释批次、原文引用及原生会话/回合，解释请求的结果尚不明确
+- WHEN SA 恢复或本人要求核对
+- THEN SA 只读核对原解释回合，不自动重发；得到完成结果且通过校验后，在同一事务保存权限与输入进度，再继续原 Task 的执行会话。证据不足或校验失败保持阻塞，不替换原执行会话。
+
 #### Scenario: 第二个仓库在自动修复范围内
 - GIVEN 前端和后端均在本项目的自动修复名单内，用户只说「修这张 BUG」，此前也没有限定只能修改前端
 - WHEN Worker 指出后端也需要修复并说明原因
@@ -214,7 +297,7 @@ Worker SHALL 负责具体任务的提问、结果和交付请求；SA SHALL 校�
 
 ### Requirement: AUTH-02 运行时落实工作区隔离
 
-SA SHALL 按 Task 的有效授权向 WorkerRuntime 提供工作区范围，WorkerRuntime SHALL 在实际文件和命令执行位置落实隔离。首版 Docker 路径 SHALL 按 Task、仓库准备独立 clone，并按仓分别只读或可写挂载。恢复、权限变化、工具执行和结果保存 SHALL NOT 依赖 Trace。
+SA SHALL 按 Task 的有效授权向 Worker 提供工具访问范围。Runtime SHALL 通过绑定身份的工具接口请求操作，SA 工具执行层 SHALL 在实际文件和命令执行位置落实隔离。首版 Docker 路径 SHALL 按 Task、仓库准备独立 clone，并按仓分别只读或可写挂载。恢复、权限变化、工具执行和结果保存 SHALL NOT 依赖 Trace。
 
 此要求当前验收范围为受控工作区工具和容器内项目进程；宿主 Codex 原生工具是否可以旁路访问其他资源仍暂缓验证，SHALL NOT 因 Docker 测试通过就宣称完整 Worker 已隔离。
 

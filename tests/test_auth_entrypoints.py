@@ -114,7 +114,8 @@ class AuthenticationEntrypoints(unittest.TestCase):
                 snapshot = app.snapshot()
                 self.assertEqual(snapshot['authentication']['email'], 'owner@example.test')
                 self.assertNotIn('token', json.dumps(snapshot['authentication']))
-                app.worker.auth_restart_required = True
+                runtime = Mock(auth_restart_required=True)
+                app.worker = runtime
                 self.assertTrue(app.snapshot()['authentication']['restartRequired'])
                 app.auth.status.side_effect = RuntimeError('private error body')
                 failed = app.snapshot()['authentication']

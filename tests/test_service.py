@@ -12,6 +12,7 @@ from sa.sources.trigger import Trigger
 from sa.tasks.scheduler import Scheduler
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
+from sa.workers.demo import DemoWorker
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 
 
@@ -33,6 +34,9 @@ class ServiceTest(unittest.TestCase):
         self.router = Mock()
         self.router.route.return_value = RoutingDecision("new", None, "建立任务")
         self.worker = Mock()
+        permission_worker = DemoWorker()
+        self.worker.interpret_permissions.side_effect = permission_worker.interpret_permissions
+        self.worker.read_permissions.side_effect = permission_worker.read_permissions
         self.open()
 
     def open(self):
@@ -308,6 +312,105 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(task["status"], "waiting")
         self.assertEqual([m["text"] for m in task["messages"]].count("请补充章节"), 1)
         self.worker.run_turn.assert_called_once()
+
+    def interrupted_task(self):
+        tid = self.route(command())
+
+        def interrupted(task, content, previous, save):
+            save("native-retry", "turn-interrupted")
+            raise DeliveryUncertain("已中断，待核对")
+
+        self.worker.run_turn.side_effect = interrupted
+        run = self.service.claim(True)
+        self.service.execute(run)
+        self.worker.confirm_interrupted.return_value = True
+        return tid, run
+
+    def test_explicit_interrupted_retry_preserves_old_attempt_and_identity(self):
+        tid, old_run = self.interrupted_task()
+        original = self.store.tasks()[0]
+        self.worker.read_turn.return_value = None
+        self.assertFalse(self.service.reconcile(tid))
+        self.assertIsNone(self.service.claim(True))
+        self.assertEqual(self.service.retry_interrupted(tid, "turn-interrupted"), tid)
+        with self.store.transaction() as db:
+            rows = [dict(row) for row in db.execute("SELECT * FROM events WHERE task_id=? ORDER BY rowid", (tid,))]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0]["state"], rows[0]["run_id"], rows[0]["native_session"], rows[0]["native_turn"]),
+                         ("superseded", old_run.id, "native-retry", "turn-interrupted"))
+        self.assertEqual((rows[1]["source_instance"], rows[1]["state"], rows[1]["worker_input"]),
+                         ("sa:continuation", "ready", old_run.text))
+        self.assertIsNone(rows[1]["native_turn"])
+        with self.assertRaises(ValueError):
+            self.service.retry_interrupted(tid, "turn-interrupted")
+        current = self.store.tasks()[0]
+        for key in ("id", "workerId", "assignmentId", "threadId"):
+            self.assertEqual(current[key], original[key])
+        continued = self.run_turn("result", "已续办")
+        self.assertEqual(continued.task["threadId"], "native-retry")
+        self.assertEqual(continued.text, old_run.text)
+        self.assertEqual(self.store.tasks()[0]["status"], "completed")
+
+    def test_interrupted_retry_requires_exact_turn_and_native_confirmation(self):
+        tid, _ = self.interrupted_task()
+        with self.assertRaises(ValueError):
+            self.service.retry_interrupted(tid, "different-turn")
+        self.worker.confirm_interrupted.assert_not_called()
+        for confirmation in (False, None, Mock()):
+            self.worker.confirm_interrupted.return_value = confirmation
+            with self.assertRaises(BackendError):
+                self.service.retry_interrupted(tid, "turn-interrupted")
+        self.worker.confirm_interrupted = None
+        with self.assertRaises(BackendError):
+            self.service.retry_interrupted(tid, "turn-interrupted")
+        self.assertEqual(self.store.tasks()[0]["status"], "uncertain")
+
+    def test_interrupted_retry_rejects_any_recorded_tool_operation(self):
+        tid, run = self.interrupted_task()
+        with self.store.transaction() as db:
+            db.execute("""INSERT INTO workspace_operations
+                (id,task_id,run_id,tool,arguments,state,started_at) VALUES (?,?,?,'workspace_request','{}','pending','now')""",
+                ("operation", tid, run.id))
+        with self.assertRaisesRegex(ValueError, "含操作"):
+            self.service.retry_interrupted(tid, "turn-interrupted")
+        self.worker.confirm_interrupted.assert_not_called()
+
+    def test_interrupted_retry_rejects_new_input_and_concurrent_changes(self):
+        tid, _ = self.interrupted_task()
+
+        def change_task(*args):
+            with self.store.transaction() as db:
+                self.store.add_message(db, tid, "user", "新的人工说明")
+            return True
+
+        self.worker.confirm_interrupted.side_effect = change_task
+        with self.assertRaisesRegex(ValueError, "核对期间"):
+            self.service.retry_interrupted(tid, "turn-interrupted")
+        self.worker.confirm_interrupted.side_effect = None
+        with self.store.transaction() as db:
+            self.service.workspaces._enqueue(db, db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone(),
+                                             "sa:workspace", "新的补充")
+            db.execute("UPDATE tasks SET status='uncertain' WHERE id=?", (tid,))
+        self.worker.confirm_interrupted.reset_mock()
+        with self.assertRaisesRegex(ValueError, "已有新输入"):
+            self.service.retry_interrupted(tid, "turn-interrupted")
+        self.worker.confirm_interrupted.assert_not_called()
+
+    def test_interrupted_retry_does_not_reinterpret_applied_permissions(self):
+        repo = Repository("web", "前端", "frontend", self.directory / "web", "local-web.git", "dev", True)
+        self.service.workspaces.catalog = RepositoryCatalog({"project": {repo.id: repo}})
+        self.service.workspaces.source_projects[command().source_instance] = "project"
+        tid, _ = self.interrupted_task()
+        self.assertEqual(self.worker.interpret_permissions.call_count, 1)
+        with self.store.transaction() as db:
+            before = [tuple(row) for row in db.execute("SELECT * FROM permission_progress WHERE task_id=?", (tid,))]
+            permissions = [tuple(row) for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=?", (tid,))]
+        self.service.retry_interrupted(tid, "turn-interrupted")
+        self.run_turn("result", "已续办")
+        self.assertEqual(self.worker.interpret_permissions.call_count, 1)
+        with self.store.transaction() as db:
+            self.assertEqual(before, [tuple(row) for row in db.execute("SELECT * FROM permission_progress WHERE task_id=?", (tid,))])
+            self.assertEqual(permissions, [tuple(row) for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=?", (tid,))])
 
     def test_slow_router_does_not_block_intake_or_human_reply(self):
         first = self.route(command("first", "123"))

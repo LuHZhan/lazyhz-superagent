@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import re
-from pathlib import Path
 from dataclasses import asdict
+from pathlib import Path
 
 from ..repositories import Repository, RepositoryCatalog, prepare_worktree
 from ..sources.trigger import Trigger
-from ..workers.scope import allows_repository, reply_allows_repository
+from .permissions import TaskPermissions
 from .store import Store, identifier
-
 
 PREPARE = "sa:prepare"
 FEEDBACK = "sa:workspace"
@@ -30,56 +28,45 @@ class TaskWorkspaces:
         self.source_projects: dict[str, str] = {}
         self.clone_root: Path | None = None
         self.prepare_environment = None
+        self.permissions = TaskPermissions(store, self._repositories)
 
     def _repositories(self, task: sqlite3.Row) -> dict[str, Repository]:
         project = self.source_projects.get(task["source_instance"])
         return self.catalog.for_project(project) if project and self.catalog else {}
 
-    def worker_context(self, row, task: dict) -> None:
+    def worker_context(self, row, task: dict, db=None) -> None:
+        if db is None:
+            with self.store.transaction() as connection:
+                self.worker_context(row, task, connection)
+            return
         repos = self._repositories(row)
         if repos:
             task["repositoryCatalog"] = [
                 {"id": r.id, "description": r.description, "role": r.role, "environment": r.environment} for r in repos.values()
             ]
+        task["permissions"] = [{"repositoryId": repo.id, **self.permissions.effects(db, row, repo)}
+                               for repo in repos.values()]
+        task["permissionsPending"] = self.permissions.pending(db, row)
         task["repositoryRequests"] = [
             {"repositoryId": r["repoId"], "status": r["status"], "reason": r["reason"],
              "access": r["access"], "grantedAccess": r["grantedAccess"]}
             for r in task["repositories"]
         ]
 
-    @staticmethod
-    def instruction_cursor(db, task) -> int:
-        return db.execute("""SELECT COALESCE(MAX(rowid),0) FROM events WHERE task_id=?
-                          AND source_instance IN (?, 'localhost')""",
-                          (task["id"], task["source_instance"])).fetchone()[0]
+    def instruction_cursor(self, db, task) -> int:
+        return self.permissions.head(db, task)
 
     def _permitted(self, db, task, repo, request) -> bool:
+        if self.permissions.pending(db, task):
+            return False
         approved = request is not None and request["decision"] == "approve"
         access = request["access"] if request is not None else "write"
-        if not ((repo.auto_read if access == "read" else repo.auto_repair) or approved):
+        effects = self.permissions.effects(db, task, repo)
+        if effects["read"] != "allow":
             return False
-        after = request["decision_cursor"] if approved else 0
-        rows = db.execute("""SELECT source_instance,data FROM events WHERE task_id=? AND rowid>?
-                             AND source_instance IN (?, 'localhost') ORDER BY rowid""",
-                          (task["id"], after, task["source_instance"]))
-        commands = []
-        for row in rows:
-            text = json.loads(row["data"])["content"]
-            if access == "read":
-                # A write-only restriction does not prohibit reading dependencies.
-                # Explicit read restrictions are deferred to a repository-specific approval.
-                if re.search(r"(?:只|仅|不许|不准|不得|不要|不可|不能|禁止|别|停止|暂停).{0,24}"
-                             r"(?:看|查|读|访问|操作|接触|打开|使用)|"
-                             r"\b(?:do not|don't|must not|forbid|only).{0,32}(?:read|access|open|use)\b", text, re.I):
-                    return False
-                continue
-            if row["source_instance"] == "localhost":
-                # Material supplied in an ordinary reply may narrow, never grant, write access.
-                if not reply_allows_repository(text, repo.id, repo.role):
-                    return False
-            else:
-                commands.append(text)
-        return True if access == "read" else (allows_repository(commands, repo.id, repo.role) if commands else approved)
+        if access == "read":
+            return repo.auto_read or repo.auto_repair or approved
+        return effects["write"] == "allow" and (repo.auto_repair or approved)
 
     @staticmethod
     def _enqueue(db, task, source: str, text: str) -> None:
@@ -160,6 +147,9 @@ class TaskWorkspaces:
         if request["status"] != "pending" or task["question_id"] != question:
             raise ValueError("该仓库请求已处理或问题已变更")
         repo_id = request["repo_id"]
+        repo = self._repositories(task).get(repo_id)
+        if repo is None or request["config"] != _config_identity(repo):
+            raise ValueError("仓库配置已改变，不能将原申请批准到新的仓库配置")
         approved = decision == "approve"
         verb = "读取" if request["access"] == "read" else "修改"
         message = ("允许" if approved else "拒绝") + f"这张任务{verb}仓库 {repo_id}"
@@ -168,6 +158,7 @@ class TaskWorkspaces:
         db.execute("""UPDATE repository_requests SET decision=?,decision_cursor=?,status=?
                       WHERE task_id=? AND repo_id=?""",
                    (decision, cursor, "preparing" if approved else "denied", task_id, repo_id))
+        self.permissions.decide(db, task, repo, request["access"], approved)
         self._enqueue(db, task, PREPARE if approved else FEEDBACK, repo_id if approved else message)
 
     def prepare(self, run) -> None:
@@ -219,4 +210,5 @@ class TaskWorkspaces:
                        WHERE task_id=? AND repo_id=?""",
                        (workspace.branch, workspace.base_sha, str(workspace.path), task_id, repo_id))
             db.execute("UPDATE events SET state='done' WHERE run_id=?", (run.id,))
-            self._enqueue(db, task, FEEDBACK, f"仓库 {repo_id} 的工作区已准备。基线 {workspace.base_sha}。")
+            self._enqueue(db, task, FEEDBACK,
+                          f"仓库 {repo_id} 的工作区已准备，已批准 {request['access']} 权限。基线 {workspace.base_sha}。")

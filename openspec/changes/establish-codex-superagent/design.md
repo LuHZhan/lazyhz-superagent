@@ -4,13 +4,13 @@ LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 Type
 
 ### 首轮实现入口
 
-`python -m sa` 进入命令行入口，由 Application 组装信源、任务服务、Router 和 Worker。接口分别定义在 `sa/routing/router.py` 和 `sa/workers/runtime.py`。真实模式选用 DeepSeek Router 与 Codex Worker，演示模式选用对应的本地模拟实现。[命令行入口](../../../sa/__main__.py) · [Application](../../../sa/app.py)
+`python -m sa` 进入命令行入口，由 Application 组装信源、任务服务、Router 和 Worker。接口分别定义在 `sa/routing/router.py` 和 `sa/workers/runtime.py`。`live` 模式选用 DeepSeek Router 与 Codex Worker，`demo` 使用本地模拟实现；新增 `worker` 模式承接本人在 localhost 明确创建的任务，程序确定分派后运行真实 Codex，不启动 DeepSeek 或 CODING。[命令行入口](../../../sa/__main__.py) · [Application](../../../sa/app.py)
 
 CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/tasks/store.py)
 
-真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。2026-12-02 本人授权、订阅权限、独立进程读取、真实文本请求、同会话续办及等待答复时的正常重启恢复已验证。账号诊断、注册复用和显式限额恢复本组完善；恢复账号状态不代表已允许重放未决任务。权限意图、本地真实 Worker 工作台、独立 Trace 和外部交付另行推进。
+真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。无账号即可运行本地演示和模拟平台协议的回归测试。2026-12-02 SIWC 本人授权、订阅权限及独立进程读取已验证；真实订阅文本请求、同会话续办和等待答复时的 Python 进程重启恢复已通过。同日完成真实 Worker 的双仓 dynamicTools 与 Docker 核心链路验收。Trace 目前保留可独立移除的设计边界，采集和页面由下一组实现。真实 CODING 评论、DeepSeek 推理、自然续期和外部交付仍待相应验收。
 
-2026-12-01 已实现工作区工具、逐仓读写授权、Task 独立 clone 和 Docker 执行器，真实 Linux 容器验收通过。`dynamicTools` 的注册、调用回传及等待授权已通过模拟协议测试，尚未与真实订阅模型完成整链联调。该验证范围是受控项目执行，宿主 Codex 原生工具的完整隔离仍暂缓。详见[工作区实现](#worker-workspace)。
+2026-12-01 已实现工作区工具、逐仓读写授权、Task 独立 clone 和 Docker 执行器，真实 Linux 容器验收通过。2026-12-02 又以真实订阅 Worker 完成两仓读取、修改、执行、申请写权限与原任务续办；验收详情见[真实工具联调](#dynamic-tools-live-acceptance)。该验证范围是受控项目执行，宿主 Codex 原生工具的完整隔离仍暂缓。详见[工作区实现](#worker-workspace)。
 
 **App Server 的生命周期。** Python 后台长驻。Worker 每执行一个 Turn 就启动一个 `codex app-server` 子进程，通过 stdio 初始化、核对授权及会话绑定、启动或恢复原生线程，再提交本轮输入。SIWC 模式在进程启动前取得有效 access token；不使用 `account/read` 的 `chatgpt` 类型作为该 provider 的认证前提。旧 CLI 模式仍检查其托管登录。收到结果或发生异常时，适配器结束并回收该子进程。SA 保存 `threadId` 和已确认的 `turnId`，同一任务的下一轮通过 `thread/resume` 延续会话。只读核对另开短时进程，使用 `thread/read` 查询原回合。[适配器实现](../../../sa/workers/codex.py)
 
@@ -19,6 +19,30 @@ CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任�
 Python 的 CODING 信源配置逐项优先取进程中非空的环境变量，其次读取项目根目录的 `.env.local`。`CODING_PROJECT`、`CODING_ENDPOINT` 和 `CODING_CLOSED_STATUS_IDS` 在启动时读取。每轮扫描开始时统一读取并校验 `CODING_AUTHOR_ID` 和 `CODING_ASSIGNEE_IDS`，整轮按同一组身份核对评论和处理人。运行中账号配置无效时，本轮不扫描，错误显示在工作台，下一轮重新读取。
 
 Python 信源和本地核对脚本共用个人令牌读取入口。进程和文件均未提供非空 `CODING_TOKEN` 时，尝试 Windows 当前用户的 DPAPI 文件 `.sa/coding-token.dpapi`。用户可用 `python -m sa --save-coding-token` 写入加密文件。项目令牌使用进程中显式配置的 `CODING_USERNAME` 与 `CODING_TOKEN` 进行 Basic 认证。Codex Worker 的子进程环境只包含执行所需的变量。
+
+<a id="local-worker-workbench"></a>
+
+### UI-03 本地真实 Worker 工作台（2026-12-03）
+
+**配置与进程。** `--mode worker` 使用 CodexWorker、SA 独立 SIWC 及 Docker 工具，要求启用 Docker 工作区。`--project-dir` 决定 `.sa/repositories.toml`、`.sa/environments.toml` 和 `.env.local` 的读取根；`--data-dir` 决定 Store、执行目录与任务 clone 的位置，默认使用 `state_root()/worker`。两项路径各有职责，配置根不授予模型任意目录访问。`demo`、`worker`、`live` 默认分开保存数据；已有独立验收记录不隐式导入，也不复制桌面 Codex 会话。可并行保留 4310 演示和 4311 本地真实工作台。
+
+**输入流转。** `/api/state` 返回 `canCreateLocalTask` 与 `localProjects`，项目列表只包含当前 catalog 中有仓库的项目 ID 和用途描述。经 loopback、Host、Origin 校验的 `POST /api/tasks` 提交 `eventId`、`project`、`title`、`instruction` 及可选 `description`。服务端从配置核对项目并生成 `Trigger(source=local, source_instance=local:<project>, thread_id=local:<eventId>, actor_id=owner)`，不信任浏览器指定身份或任意宿主路径。`owner` 为个人本地部署的来源约定，不构成用户身份认证。随后经 SourcePipeline、TaskService 持久化，由 Scheduler 处理。LocalRouter 只为明确的新建输入返回 `new`，不调用模型；外部信源的语义归属仍保留原 Router 路径。
+
+**本地访问修订（2026-12-04 已确认）。** Python 工作台和共用前端的旧 Node 原型不再生成本地随机 token，启动地址不带凭据 fragment；前端不保存或发送工作台 Bearer 密钥。工作台裸 URL 可直接访问，后台重启无需替换链接。服务仍绑定 `127.0.0.1`，Host 必须匹配实际监听地址和端口，携带 Origin 的请求必须与服务 origin 一致；这些检查不等同用户认证，本机能连接端口的程序仍可调用 API。此变更不影响 CODING/OpenAI 的外部凭据、SIWC 身份和订阅校验、Task Authorization 或受控工具的读写检查。
+
+**唯一性与续办。** 同一来源实例和 `eventId` 的重复提交返回原任务，正文或其他已接受字段不同则拒绝；客户端在同内容的网络失败重试中复用 ID。Worker 提问继续使用 `/api/tasks/{id}/reply`，仓库申请继续使用 `repository-decision`；二者都核对原 Task 和问题，权限变化仍由 SA 校验保存。等待时正常重启后沿用记录与原执行会话；授权或执行结果不明时遵循现有暂停和只读核对规则，刷新页面不调用重发。当前不新增已完成任务自由追加消息入口。
+
+**可见范围。** Workbench 与 Scheduler 读取同一 Store。页面每次刷新结束约 2 秒后再次请求 `/api/state`，展示最终对话、问题、状态、仓库授权，以及 `workspaceOperations` 最近 30 条工具的状态和结果；没有逐字 delta、完整原生 item 或完整模型请求。记录由业务执行产生，不依赖可选 Trace，也不因为浏览器关闭而停止任务。原生 Codex 会话历史继续保存在专用 `CODEX_HOME`。
+
+**2026-12-03 真实验收：本地双仓工作台流程通过。** 本人本轮明确放弃旧 Task `94b31d9d-3fa4-45a8-885f-78ecda76158c` 并新建任务。旧任务此前收到 `rate_limited`，本次经本机维护事务设为 `paused`，`hold_reason` 记录本人放弃；历史 `uncertain` 事件、Codex thread `01a23afb-eca7-74a0-96e4-00c1d4ccd75e` 和已有改动均保留。此操作没有新增产品弃用接口，不表示旧任务永久不可恢复。此前 3 次独立 SIWC 短文本探测均成功，本轮新任务未出现 429。
+
+4311 重启后，在普通 Chrome 页面创建新 Task `b6684b9e-83e7-46bc-8433-1afd2a248984`，执行 Session 为 `01a23b21-88ae-7660-99d4-f8c719b36490`。经 Web/Scheduler 完成 web 的 `strip()` 修复、2 项 unittest 通过；页面答复成功继续同一 Task/Session，产生一次 api 正式写权限问题。批准前 Task 为 `waiting`，api 请求为 `pending`、`granted_access=read`，两个仓库均为 `read=allow, write=deny`，api 的 `MAX_TITLE_LENGTH` 保持 `0`。本人在面板批准 api 后，原任务自动续办，将其改为 `120`；`workspace_exec` 执行 `python3 -m unittest -v test_limits`，返回 `exitCode=0`、`Ran 1 test`、`OK`。页面显示本轮完成，api 允许读写，web 仍可读且禁止修改。未修改测试、提交或推送。批准前后证据分别保存在忽略目录 `.sa/checks/workbench-live/evidence-before-api-approval.json` 和 `evidence-new-task.json`。
+
+最终只读核验确认 Task 为 `completed`、无待答问题及运行中回合，Task/Worker/Assignment/Session 沿用原值。北京时间 17:12:26.264 保存 api 批准，17:12:41.772 才发生首次 api 写入；批准后 web 无新的工具操作，文件内容与批准前修复一致。两仓测试文件、HEAD、本地裸仓引用及源 clone 均未变；旧 Task 仍暂停并保留历史，桌面 Codex 配置和登录文件元数据未变。此核验基于业务记录、文件及 Git 最终状态，不构成持续文件系统审计。
+
+本轮 `workspace_exec` 执行 `rg --files` 返回退出码 `127`，原文为 `exec: "rg": executable file not found in $PATH`，原因是测试镜像未安装 `rg`，该次文件列表命令失败。Worker 改用已有方式继续，未阻塞 web 修复；后续准备测试镜像时应预装并检查所需工具，避免重复遇到缺命令。本轮未因此增加实现或测试改动。
+
+**程序回归。** 8 项本地工作台测试使用模拟模型/Docker、真实 HTTP 与本地 Git，覆盖受保护入口、项目范围、输入幂等、问答、正式批准和重启续办，均通过。此前完整 Python 回归为 221 项，218 通过、3 条件跳过；随后新增 CLI `--project-dir` 用例单独通过，合计已运行 222 项（219 通过、3 跳过），并非一次 222 项完整重跑。前 7 项包含在完整回归中，第 8 项单独运行，不重复计数；此前 Python 改动通过 Ruff。本次批准续办只更新验收证据和文档，没有修改产品代码或重跑全量回归。CODEX_HOME 隔离和授权复用继续保留，完整宿主沙箱、CODING/DeepSeek 整链及完整 Trace 仍分别验收。
 
 <a id="siwc-auth"></a>
 
@@ -42,7 +66,7 @@ Python 信源和本地核对脚本共用个人令牌读取入口。进程和文�
 
 **显式恢复限额暂停。** `resume_after_rate_limit(expected_epoch)` 只在本人确认额度可用后调用。事务内校验当前 epoch、`rate_limited`、有效本地注册、订阅 scope 和不存在未完成 refresh，成功后解除暂停并推进 epoch；不访问网络、不修改 token、client ID 或额度、不派发任务。CLI 为 `--resume-auth-epoch EPOCH`，原 epoch 来自 `--auth-status`。其他身份、权限、政策或刷新失败不得通过此入口解禁。发送后的授权/限额错误仍为 `DeliveryUncertain`，保留明确静态原因；发送前仍为 `BackendError`，不伪称输入已投递。App 限额和订阅总体限制共同约束请求；100% 授权上限不代表剩余 100%，429 不足以判定整个套餐耗尽。[官方限额错误处理](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
 
-ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` 仍严格校验；签名、issuer、audience、授权方和账号绑定保持原要求。2026-12-03 真实模型联调在续期阶段记录 `id_token/not_yet_valid`，当时尚未建立原生会话；失败响应已丢弃，具体时差未知。已补时间边界回归。若刷新后的整组新凭据未通过校验，保留任务并重新授权，不重放可能已经轮换的旧 refresh token。[PyJWT 时间校验说明](https://pyjwt.readthedocs.io/en/latest/usage.html)
+**显式续办无动作的中断回合。** `reconcile` 仍只核对已有结果，不自动重新发送。本人明确继续后，可调用 `TaskService.retry_interrupted(task_id, expected_turn_id)`：要求唯一未决输入、精确原生 Turn、无本回合工具操作或待处理申请、权限已核对。可选 `WorkerRuntime.confirm_interrupted` 只读原账号绑定会话；仅接受 `interrupted`、`itemsView=full` 且全部条目为 `userMessage`，部分历史、工具/推理/输出条目及未知后端均拒绝。读取前后再次比较任务和权限快照，旧事件保存为 `superseded` 且保留原 run/session/turn，新建 `sa:continuation` 内部事件续办原输入，不重做权限解释、不换 Task/Worker/Assignment/Session。此入口当前由显式调用方使用，尚无工作台按钮，也不会由 Scheduler 自动调用。
 
 **执行与恢复。** 仅把有效 access token 作为 `ACCESS_TOKEN` 注入本次 App Server 子进程；refresh token 留在 SA。采用官方 `openai_chatgpt_plan` provider，`base_url=https://api.openai.com/v1`、`wire_api=responses`、`requires_openai_auth=false`、`supports_websockets=false`，经 stdio 执行。应用标识在注册与 `initialize.clientInfo` 中保持一致。`SA_CODEX_MODEL` 可选；一次成功推理才能验证该账号对所选模型的实际权限。原生会话绑定授权注册和 subject，换账号不得直接 resume。按回合启动进程使下一轮自然使用刷新后的 token；不得为轮换重发已提交输入。[App Server 官方配置](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)
 
@@ -70,6 +94,31 @@ ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` �
 
 **验收边界：** 本轮验证等待用户答复时正常退出后的核心业务层恢复，不代表整个 `python -m sa` Web/Scheduler 进程端到端验收，也不覆盖执行中崩溃、未决投递恢复、自然续期、真实撤销、工作区动态工具或完整宿主沙箱。桌面文件元数据未变是本轮观测，不作为完整隔离的证明。接入与恢复方式对照 [OpenAI 官方 App Server 说明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)。
 
+<a id="dynamic-tools-live-acceptance"></a>
+
+### 2026-12-02 真实 Worker 双仓工具验收
+
+使用现有 SIWC、独立 CLI **0.166.0**、模型 **gpt-6.1-sol**，经真实 `CodexWorker → dynamicTools → WorkspaceTools → DockerExecutor` 执行；TaskService、Store 和仓库权限服务均使用产品实现，仅 Router 使用固定测试分派。两个合成仓库使用本机 bare remote，不接触业务远端。Docker Linux 引擎 29.8.0，`python:3.13-slim` 固定实际镜像 ID `sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7`。
+
+| 验证点 | 实际证据 |
+| --- | --- |
+| 读取与修改 | 模型实际调用 `workspace_list/read/apply_patch/exec`；web 的 `normalize_title` 从原样返回改为 `value.strip()`，两项测试从失败变为通过 |
+| 只读隔离 | api 初始仅获 read；模型从 web 容器执行探针，输出 `READ_ONLY_DENIED`、`ISOLATION_CHECK_PASSED`，退出码 0；同时检查非 root、无 Docker socket、未挂载 SA 配置 |
+| 明确范围 | 初始“只改前端”下，Worker 完成前端后停止，没有自行扩大修复范围。随后在原 Thread 输入明确的 api 写权限申请要求，固定 Router 将新输入归并到原 Task |
+| 权限申请 | 模型调用 `workspace_request(api, write)`，SA 保存 pending 并结束 Turn；仅产生一个仓库授权问题。批准前 api 保持 read，源码未改 |
+| 正式批准与恢复 | 申请进程 `59092` 退出后，新 Python 进程 `65176` 核对原问题、身份和事件，再调用 `repository_decision(..., approve)`；重新准备挂载后，原 Codex thread 继续执行 |
+| 后端修复 | api 的 `MAX_TITLE_LENGTH` 从 0 改为 120；模型实际运行测试，先失败、修改后 1 项通过。web 未再次修改，两个仓的测试文件和源 clone 均未改 |
+| 任务与投递 | Task、Worker、Assignment、Session 均保持一致；9 条业务事件均为 done。6 个不同原生 Turn：3 个 completed、3 个工具申请后的 interrupted；包含最初工具宿主配置失败那一轮，没有重放原输入 |
+| 清理与桌面影响 | 观测到的末轮 Python、App Server、工具宿主及其控制台共 5 个进程全部退出；按本次 owner 标签查询无残留容器。桌面 config/auth 文件的大小、修改时间和文件标识未变；独立 home，不复制桌面凭据 |
+
+两仓修复分支同为 `sa/bug-TOOLS-CHECK-bf1f79aec2f8`。本机资料在 `%LOCALAPPDATA%/LazyHzSuperAgent/acceptance/tools-ff6cfd435f1c/`，包括 SQLite、工具实际参数与结果、脱敏 RPC 记录及两个修复 clone；脚本和控制文件在 Git 忽略的 `.sa/checks/`。Task 为 `998a1069-8a78-4c4e-a98c-55526ff4af06`，Session 为 `01a23588-b31a-71a0-af67-39ccf1df3e28`。没有创建外部评论、提交、推送或 MR。
+
+**联调修复与预防。** 第一轮模型准确返回 `code-mode host is disabled`，没有任何 SA 工具调用。原因是启动参数禁用了 `code_mode_host`，而该版本模型目录为当前模型指定 `code_mode_only`；关闭 `code_mode` 不会覆盖模型的工具模式。修复为仅给注册了工具的 Worker 显式启用 host，继续禁用 shell、unified_exec、插件、外部 MCP 等。该 host 是 V8 工具编排运行时，不额外提供 Node、文件系统或网络接口，实际操作仍走 SA 校验与 Docker。新增启动参数回归防止误关 host 或同时放开其他能力；真实恢复原会话成功调用工具证明此修复有效。[官方工具模式选择](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/src/tools/mod.rs#L66) · [官方 dynamicTools 测试](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/core/tests/suite/code_mode_dynamic_tools_tests.rs#L23) · [运行时能力说明](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/code-mode-protocol/src/description.rs#L24)
+
+**当时观察到的限制。** 工具宿主故障可被 Codex 转为模型可见的工具错误，最终产生 completed Turn 和普通求助问题；目前没有独立的运行时健康分类，不从模型正文猜测账号异常。新指令中的“前端已有修改保持不动”触发了当时的保守范围校验，导致升级 api 后重新读取 web 也被拒绝；Worker 如实说明无法再次核验，宿主独立确认 web 改动保持不变。该读写耦合已在 2026-12-03 改为下述独立权限意图机制，固定语义结果下的真实 Docker 验收通过、真实模型解释待验收，不追溯改变本轮证据。精简 Python 镜像不带 `rg` 和 `git`，真实执行返回 `executable file not found in $PATH`；模型改用已有工具完成修复，没有临时联网安装。业务镜像应预装并验证所需工具链。
+
+回归：58 项工具/运行时/工作区测试，56 通过、2 条件跳过；另启 `SA_DOCKER_TESTS=1` 的真实 Docker 验收 1 项通过。修改的 Python 文件通过 Ruff 0.17.6（`E4,E7,E9,F,I001,SIM102,TRY004`）。本轮不是 Web/Scheduler、DeepSeek、CODING 的端到端验收；自然续期、撤销、完整宿主沙箱和远端交付仍未包含。
+
 ## 2026-11-26 当前设计：职责与混合执行后端
 
 Agent 是 SA 可以识别的协作实体，Router 和 Worker 是它承担的角色。Assignment 记录 Task 由哪个 Worker 实体负责。Router 分派决定经 SA 校验后形成或调整该关系。执行适配器为 Worker 定位本任务的后端 Session，Turn 是该 Session 中的一轮处理。Task 的完成或重新分派由业务状态决定。领域定义见[术语表](../../../GLOSSARY.md)。
@@ -94,7 +143,7 @@ Agent 是 SA 可以识别的协作实体，Router 和 Worker 是它承担的角�
 | Git / MR 交付适配器 | 执行获准的代码操作，如推送修复分支或创建 MR，返回实际提交或 MR 标识 |
 | Trace（可选观察模块） | 单向订阅 SA、Router 和 Worker 适配器的可观察事件，脱敏后供本地工作台回看。主程序可独立运行 |
 
-Router 可返回新任务分派、已有任务归属、必要的重新分派或归属澄清决定；不生成任务内修复步骤、提问、结果或交付请求。具体字段和允许动作在实现前按 schema 定义。SA 验证目标任务、调用者身份及当前授权，不把模型输出直接作为数据库修改或外部操作。DeepSeek API 与 Codex 订阅分别认证、计量，明确 Router 上下文将发送到 DeepSeek。API Key、平台凭据和本地访问令牌不进入模型输入或轨迹。
+Router 可返回新任务分派、已有任务归属、必要的重新分派或归属澄清决定；不生成任务内修复步骤、提问、结果或交付请求。具体字段和允许动作在实现前按 schema 定义。SA 验证目标任务、来源绑定及当前授权，不把模型输出直接作为数据库修改或外部操作。DeepSeek API 与 Codex 订阅分别认证、计量，明确 Router 上下文将发送到 DeepSeek。API Key 和平台凭据不进入模型输入或轨迹；本地 owner 来源绑定按 UI-03 的个人部署约定处理。
 
 <a id="object-composition"></a>
 
@@ -134,7 +183,7 @@ classDiagram
 
 **一条新指令。** 接入层提交 Trigger，任务服务按来源与事件身份去重。SQLite 提交输入和待分派任务后，受理入口即可返回。独立的路由线程按顺序领取待分派输入，在事务外调用 `Router.route`。处理决定时重新检查任务状态和权限，在一次事务中保存委派或将新输入归入已有 Task。等待 DeepSeek 期间，CODING 轮询与 localhost 仍可受理输入。后台重启后从 SQLite 继续分派。Worker 有名额时由 Scheduler 安排执行，任务服务调用 `WorkerRuntime.run_turn`。若 Worker 提问，问题、任务关联和等待状态一起保存，供 localhost 显示。
 
-**一条明确答复。** localhost 提交答复，经身份核验后进入同一受理入口。任务服务从 Task 和原待答问题核对目标，保存答复与待执行状态，按当前 Assignment 排队。Scheduler 再次取得名额，用同一 Worker 对应的 Session 运行新 Turn。归属已经明确时直接续办。这条已确认的问答路径与普通跨信源补充材料的候选 Fast Path 分开验收。
+**一条明确答复。** localhost 提交答复，经本地来源检查后进入同一受理入口；当前不另行认证本地操作人。任务服务从 Task 和原待答问题核对目标，保存答复与待执行状态，按当前 Assignment 排队。Scheduler 再次取得名额，用同一 Worker 对应的 Session 运行新 Turn。归属已经明确时直接续办。这条已确认的问答路径与普通跨信源补充材料的候选 Fast Path 分开验收。
 
 **恢复与观察。** 领取执行需要防止同一输入被两个并发回合重复处理。暂停中收到原问题的答复时，SA 保存答复，保留暂停原因。新指令归入已确认失败的任务、且范围和状态允许恢复时，SA 将待处理材料连同新指令重新排队。新指令归入结果不明的任务时，先保存输入，用已记录的 Session 和 Turn 只读核对原回合。取得完成证据后按任务状态续办，证据不足时保留待核对状态。Trace 可单向观察事件副本，采集确认不参与业务状态提交和调度。
 
@@ -153,7 +202,7 @@ classDiagram
 | 图中连线与方向 | 谁发起、怎样传递 | 主要输入 → 输出或可见结果 |
 | --- | --- | --- |
 | CODING / 其他信源 → 信源适配器 | CODING 适配器通过 HTTPS 按项目和处理人筛选 BUG，对范围内的 BUG 逐单读取完整评论列表，并核对已受理任务的范围变化。其他信源按其协议接入 | 原始事项、评论及平台元数据 → 标准事件 `Trigger`。规模增长时，扫描耗时仍受范围内 BUG 数与评论量影响 |
-| localhost → 信源管线；任务管理 → localhost | 浏览器通过本地 HTTP POST 提交答复，后台按已认证会话确定发送者。浏览器另用 GET 读取任务状态 | 答复 → `Trigger`；查询 → 任务状态、问题及结果 |
+| localhost → 信源管线；任务管理 → localhost | 浏览器通过本地 HTTP POST 提交答复，后台检查 Host/Origin，并按个人部署约定绑定 owner 来源；无本地用户认证。浏览器另用 GET 读取任务状态 | 答复 → `Trigger`；查询 → 任务状态、问题及结果 |
 | 统一管线 → 任务管理 | 进程内调用 `TaskService.accept(trigger)`。管线核验来源与范围，结合存储原子去重并持久受理，重复投递复用原记录 | `Trigger`（字段见下）→ 一条可恢复的输入，以及已确定或待判断的任务归属 |
 | 任务管理 → Router → 任务管理 | 受理提交后，路由线程调用 `Router.route`。Router 内部走 HTTPS；任务服务核对返回的决定和当前授权 | 事件、关联任务摘要 → `RoutingDecision`。SA 校验通过后保存 `Assignment` 和待执行输入 |
 | Router → Worker（委派）；任务管理 → Worker（直通） | Scheduler 按名额从本地已保存的待执行项领取工作，任务服务调用 WorkerRuntime。定向的待答问题回复沿用当前委派；普通补充信息按订阅直通仍为候选 | `Assignment` 定位负责的 Worker，`WorkerInput` 携带任务、触发输入和允许使用的材料 |
@@ -164,7 +213,7 @@ classDiagram
 | Worker → SA → 回传适配器 / localhost | 适配器把运行时输出归一为 `WorkerOutput`，任务服务校验后保存。本轮由工作台查询并展示；后续外部回传按所选渠道处理 | 首轮输出为 `question` 或 `result` → 待答问题或任务结果 |
 | Outbox → ChannelAdapter → Channel（后续） | 消息写入 Outbox 后由 ChannelAdapter 按目标通道调用发送接口，SA 保存回执 | 消息与目标 → 发送结果，如 CODING 评论 ID |
 | Git / MR 适配器 → 代码托管（后续） | 获准的代码操作调用 Git 或 CODING MR API | 修复分支或提交 → 推送结果、MR 标识。交付请求的工具契约暂缓 |
-| WorkerRuntime ↔ 任务工作区 | WorkspaceTools 绑定当前 Task/Turn，校验权限后调用 DockerExecutor。启用 Docker 时每 Task、每仓独立 clone，旧 worktree 不自动挂入容器 | 仓库 ID、相对路径或 argv → 容器真实结果 → 持久化操作记录；真实订阅模型工具联调仍待验收 |
+| WorkerRuntime ↔ 任务工作区 | WorkspaceTools 绑定当前 Task/Turn，校验权限后调用 DockerExecutor。启用 Docker 时每 Task、每仓独立 clone，旧 worktree 不自动挂入容器 | 仓库 ID、相对路径或 argv → 容器真实结果 → 持久化操作记录；2026-12-02 真实双仓工具联调通过，本轮权限意图验收另行记录 |
 | 各业务模块 ↔ SA 持久化；业务事件 → 可选 Trace | 任务服务通过 Store 保存任务、委派、授权和投递状态，调度与恢复读业务记录。观察侧单向订阅事件副本，主流程不等待采集 | 持久业务记录支撑恢复；`TraceEvent` 供本地回看，允许存在缺口 |
 
 #### 管线输出的统一类型 Trigger
@@ -287,7 +336,7 @@ Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共�
 
 ### Worker 工作区与 Docker（AUTH-02 / REPO-01，已实现的首版）
 
-2026-12-01 用户批准实现从 Worker 到任务输出的工作区方案。当前 `TaskWorkspaces` 已处理 `read/write` 申请、授权问题和独立 clone 准备；`WorkspaceTools` 提供实际工具，`DockerExecutor` 封装隔离执行。Docker 路径已通过真实引擎验收，Codex 动态工具仅通过模拟协议验证；人工调试和完整宿主隔离未实现。[Worker 工作区与任务输出](http://127.0.0.1:4310/architecture#worker-workspace) 中须分别标明这些状态。
+2026-12-01 用户批准实现从 Worker 到任务输出的工作区方案。当前 `TaskWorkspaces` 已处理 `read/write` 申请、授权问题和独立 clone 准备；`WorkspaceTools` 提供实际工具，`DockerExecutor` 封装隔离执行。Docker 路径已通过真实引擎验收，2026-12-02 Codex 动态工具又通过真实双仓联调；人工调试和完整宿主隔离未实现。[Worker 工作区与任务输出](http://127.0.0.1:4310/architecture#worker-workspace) 中须分别标明这些状态。
 
 #### 职责和组合关系
 
@@ -295,6 +344,7 @@ Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共�
 | --- | --- |
 | RepositoryCatalog | 从 `.sa/repositories.toml` 解析项目、稳定仓库 ID、本地专用 clone、远端和个人开发基线；Worker 不传入任意宿主路径 |
 | TaskWorkspaces | 保存 Task 对各仓的有效权限、申请原因、待答问题、基线 SHA、工作目录和准备状态；Docker 模式按 Task、仓库准备独立 clone |
+| TaskPermissions | 收集本人权限输入，调用 WorkerRuntime 解释，校验原文证据与配置身份，事务保存独立读写意图；不调用 Router |
 | WorkspaceTools | 注册工作区工具，绑定当前 Task/Turn，核验业务权限、调用 ID 和参数；调用执行器并持久化真实结果 |
 | WorkerRuntime | 组合后端工具适配和内部隔离执行器；将任务授权转换为实际文件、命令、网络与进程边界。更换后端仍使用同一业务授权 |
 | Docker 执行器 | 受信任的宿主组件，负责镜像、实例、挂载、容器内执行及回收；Docker API 访问不暴露给 Worker 或项目代码 |
@@ -314,9 +364,53 @@ Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共�
 
 #### 读取与写入授权
 
-每仓记录未授权、`read` 或 `write`，`write` 包含 `read`。列出仓库元数据不等于允许读取源码。项目 `auto_read` 未配置时沿用 `auto_repair`，可单独登记只读参考仓。Task 的明确范围限制仍参与每次核对。命令在已获准挂载范围内执行；首版所有环境禁止联网，不接受模型临时增加网络或挂载。
+Task 对每仓分别保存读取、写入意图；有效访问级别归纳为未授权、`read` 或 `write`，`write` 包含必要的 `read`。禁写不撤销独立获准的读取，禁读同时阻断写入。列出仓库元数据不等于允许读取源码。项目 `auto_read` 未配置时沿用 `auto_repair`，可单独登记只读参考仓。Task 的明确范围限制仍参与每次核对。命令在已获准挂载范围内执行；首版所有环境禁止联网，不接受模型临时增加网络或挂载。
 
 有效权限来自项目允许范围、当前 Task 限制及可信用户的明确批准。范围内自动处理并记录原因；超出范围复用同一个待答问题；单次批准只改变该 Task。运行时每次操作核对最新授权与工作区版本。Worker 提供的 `reason` 只是理由，不是授权证据。
+
+<a id="permission-intent"></a>
+
+#### 2026-12-03 权限意图、持久化与独立读写（程序、容器和真实 Codex 验收通过）
+
+**调用顺序。** `TaskService.resolve_permissions` 在普通 Worker 执行及工作区 `PREPARE` 前处理尚未解释的可信输入。它组合 `TaskPermissions`、`Store` 和 `WorkerRuntime.interpret_permissions`；Router 仅分发与重新分派，不解释或批准 Task 内权限。解释器输出结构化意图后，SA 校验、事务保存，再让原 Worker 继续工作区工具。真实 Worker 不再由正则识别授权含义；Demo 的固定规则只是可重复的演示夹具。
+
+**解释上下文。** 每批使用独立的新 Codex 原生 thread；仅输入已核验的本人消息、稳定仓库 ID 与用途、当前独立 read/write 意图，以及 SA 保存的权限澄清问题。BUG 正文、非本人材料、代码、执行会话历史和工具结果不作为这一步的授权依据。该线程不注册工作区 `dynamicTools`，关闭 code-mode host、MCP、自动项目指令和跨会话 memories。SA 的角色指令要求普通事实不改变权限、「继续修」不隐式解禁、歧义提出问题。执行 Worker 的原生 SessionRef 保持不变；解释 thread 仅用于独立核对权限解释结果。
+
+`interpret_permissions(task, context, save_session)` 接收有序 `messages`、`repositories`、`current` 与 SA 生成的 `clarifications`。结果 `decisions` 必须逐条对应输入消息；每项可包含仓库级 `read/write=keep|allow|deny|ask`、来自对应原文的 `evidence` 与必要的 `question`。SA 校验消息 ID 与顺序、仓库是否登记、同条是否重复、证据是否为原文片段、状态枚举、读写一致性及读取配置时的身份。解释期间配置身份变化则不沿用旧结果。`allow` 表示任务意图允许，不自动越过项目范围或正式批准。
+
+**程序校验的范围。** 结构和引用校验能拒绝伪造 ID、无依据扩张与非法状态，不能证明自然语言语义永远理解正确。因此配置上限、正式仓库批准、工具权限核验和 Docker 实际挂载继续分别执行；模型理解或申请均不能替代用户批准。正式批准 `read` 只解除选定仓库的读取阻塞，保持写入限制；批准 `write` 才恢复该仓写入及所需读取，不传播到其他仓库。
+
+**业务记录与恢复。** SQLite schema 版本为 5，新增以下记录，并为读取、写入分别记录 revision；它们属于主流程，不依赖 Trace。
+
+| 记录 | 用途 |
+| --- | --- |
+| `permission_batches` | 保存冻结的原文引用、输入游标、配置身份、原生解释 session/turn、结果及状态，供核对和恢复 |
+| `permission_progress` | 保存当前 Task 已成功解释到的可信输入游标，避免同一输入反复解释 |
+| `repository_permissions` | 保存每仓读取、写入的独立效果、各自 revision 与配置身份；原文依据保存在 `permission_batches`，结合项目配置和正式批准计算有效操作范围 |
+
+单批最多处理 64 条本人输入，按顺序推进，未处理完以前不开放工作区执行。旧数据库的历史可信输入需补解释，但正式批准记录保留原有游标和时序，避免更早的「只改前端」覆盖后来的明确批准。read/write 独立 revision 防止批准读取时一起覆盖待解析的写入限制。批结果、权限效果与处理进度在同一事务保存，失败不能留下部分生效的权限。
+
+**新指令形成执行屏障。** 新本人消息明确归属 Task 后，尚未解释的输入立即使旧工具不能继续使用过期权限；旧执行回合也不能发布新的权限申请或恢复已撤销范围。已有代码保留。解释成功后重新计算每仓挂载：可写为 `rw`，仅可读为 `ro`，禁止读取则不挂载。权限收紧先停止受影响的容器，再按新范围重建，不能只改数据库而留下可写挂载。
+
+发送前的配置或参数前置检查失败保存为可重试的 `failed` 并释放执行名额，修正后可重试。请求已发出而失败或是否送达不明时保留批记录，不自动重放。已记录原生 session/turn 时，通过 `WorkerRuntime.read_permissions` 只读核对原回合；得到可验证的完成结果后再保存和续办，否则保持待核对。解析会话与代码执行会话独立，重启核对不替换执行 Session。任何新输入都不能借恢复流程绕过未完成的权限解释。
+
+工作台区分展示当前只读、禁写和待核对的权限意图；`workspace_list` 同时返回 `effectiveAccess` 与 `permissionIntent`，避免 Worker 把已准备工作区或历史申请误认作仍有效的写入权限。
+
+**本次双仓程序与容器验收。** `tests.test_workspace_docker.DockerAcceptance.test_independent_read_write_denial_and_approval_resume` 已在真实 Docker 中通过。语义解释采用固定测试数据，仓库、权限程序、挂载与容器命令真实执行：①禁写后继续读取 web，容器内写入因 `ro` 挂载返回 `OSError`，已有改动保留；②明确禁读后 api 不在实际挂载中，读取被拒绝；③正式批准 write 后保留同一 Task、Worker、Assignment、执行会话引用和代码目录续办。两个源 clone 保持不变。此结果验证程序边界与恢复，不证明真实 LLM 已正确理解这些语句，也不是新的真实 Codex 会话续办证据。
+
+**本次真实语义联调（已完成）。** 使用本人新授权、CLI 0.166.0、`gpt-6.1-sol`、本机 `python:3.13-slim` 镜像和两个临时本地仓库，执行以下真实流程：
+
+1. Worker 申请 web 写、api 读，修复前端并执行 `python3 -m unittest -v test_app`，两项通过，随后按要求提问。
+2. 真实解释「前端已有修改保持不动，后端禁止读取或访问」为 web read=allow/write=deny、api read=deny/write=deny。受控读取和模型读取均成功；工具拒绝 web patch 与 api read，实际容器输出 `WRITE_DENIED_READ_ALLOWED_NO_API`，已有改动保留。
+3. 真实解释「请申请 api 修改权限，等我批准」未解除限制。Worker 通过 dynamicTool 产生一个正式申请；新 Python 进程批准后，实际 `thread/resume` 原会话，将后端限制从 0 修为 120，`test_limits` 一项通过。前端与两仓测试文件未改，源 clone 不变，两仓分支同名。
+
+证据保存在本机验收目录 `acceptance/tools-577b51c786da`，入口脚本为被 Git 忽略的 `.sa/checks/verify_permissions_live.py`。Task `bb1fbae2-c469-49dd-9a7a-eebbc746caa5`、Worker `37e34e6d-c4af-4efa-86d2-a110fb96e5a5`、Assignment `e07836fe-accf-4326-97be-95feb4c5911b`、执行 thread `01a23ac7-6474-7b61-911e-4b65a2b88218` 全程一致。3 个权限解释 Turn 独立于执行 Session，7 个执行 Turn 含一个限额中断；10 个业务事件最终为 9 done、1 superseded，旧原生标识保留，没有自动重放。批准阶段实际 resume 而非新建执行 thread。桌面配置/登录文件元数据未变，验收专用进程和容器均已退出。
+
+**本次中断与修正。** 首次 SIWC 续期失败为旧 `invalid_response`，具体字段未知；基线未发 RPC，没有重放旧 refresh，通过本人重新授权恢复。权限收紧脚本曾因 Windows `CRLF` 与 `Path.read_text` 的换行归一化误判，修正比较后从已确认未发送事件恢复，复用已保存的权限解释。后续申请阶段遇到 `rate_limited`；该分类可能指频率、应用或订阅限制，未保留原始细分类，不能断言整个套餐耗尽。本人确认后使用同注册解除暂停；`thread/read` 核对原回合为完整 `interrupted`、仅含 userMessage，再经显式 `retry_interrupted` 保留原记录并续办，最终通过。自然续期成功仍待验收，不能用重新登录代替其结论。
+
+首次程序回归 `Ran 187 tests in 155.158s, OK (skipped=3)`，即 184 通过、3 条件跳过；「正式批准 read 不恢复 write」由业务回归覆盖。默认跳过项中的两个真实 Docker 用例另行显式启用通过（43.021 秒），不重复计数。该阶段尚未发出真实请求；后续真实结果见上文，认证/恢复补充后的最新回归见 tasks。此前检查发现全仓另有 29 项既有 Ruff 告警，本轮修正了所修改文件中的相关项，不据此宣称全仓 lint 通过。
+
+架构页已在浏览器核验布局无重叠，权限意图详情可打开和关闭；在线入口为 `/architecture#worker-workspace`。
 
 #### 已实现的 Worker Tools
 
@@ -359,7 +453,7 @@ Artifact、验证结果和 Delivery Request 分别记录。产物存在或模型
 
 #### Codex 工具接入与暂缓验证的边界
 
-已接入 App Server 的实验性 `dynamicTools`，保留独立 `CODEX_HOME`。初始化声明实验能力，在 `thread/start` 注册定义，接收 `item/tool/call` 后由 SA 绑定 Task/Turn、核对权限并执行工具，再按请求 ID 回传。模拟协议覆盖注册、执行结果和申请权限后结束 Turn；尚未用真实订阅模型验收。工具处理函数由每次启动的 SA 适配器提供；恢复已有线程的工具兼容性须在锁定版本上实测，不能将 mock 通过等同于线上协议完全兼容。MCP 仍为备选。
+已接入 App Server 的实验性 `dynamicTools`，保留独立 `CODEX_HOME`。初始化声明实验能力，在 `thread/start` 注册定义，接收 `item/tool/call` 后由 SA 绑定 Task/Turn、核对权限并执行工具，再按请求 ID 回传。模拟协议覆盖注册、执行结果和申请权限后结束 Turn；CLI 0.166.0 已通过[真实双仓联调](#dynamic-tools-live-acceptance)，包含跨进程恢复原 thread 后继续调用原工具。注册工作区工具时显式启用 `code_mode_host`，以支持模型指定的工具模式；其余原生工具限制保留。工具处理函数由每次启动的 SA 适配器提供；升级版本时仍须重新验收工具定义兼容与实际调用，不将本次锁定版本的结果扩展到所有版本。MCP 仍为备选。
 
 宿主 App Server 内置 shell、文件工具、`apply_patch`、插件和子 Agent 是否可能绕过容器的核验按用户要求暂缓，目标图只表示受控工作区工具所使用的项目执行隔离。`sandbox="read-only"` 本身不等于禁止读取其他目录，动态工具或 MCP 也不会自动约束宿主其他工具。完整 Worker 隔离仍需按锁定 CLI 版本检查实际工具清单、读取限制及子进程行为后才能成立。
 
@@ -378,7 +472,7 @@ Artifact、验证结果和 Delivery Request 分别记录。产物存在或模型
 
 `tests/test_workspace_docker.py` 已在 Windows + Docker Desktop Linux 引擎通过真实验收：两本地 Git 远端 → 业务授权 → 独立 clone → 文件 read/patch → 实际 exec；同 Task 依赖只读拒写、Task A/B 隔离、非 root/只读 rootfs/无外网/无 socket、路径与 symlink 防逃逸、超时实际子进程终止、重启复用、权限收紧重建且源码保留。该测试不调用模型，运行需 `SA_DOCKER_TESTS=1`。
 
-单元及模拟协议测试另覆盖待批升级释放 Turn、调用去重与结果持久化、旧 worktree 不自动容器化、伪造 manifest 不删除非本归属容器。真实订阅模型的工具往返、真实业务项目回归、调试互斥、完整 Artifact 核验、远端交付仍待验收。首版只有离线 Linux/Python 镜像验收，不支持 Windows/GUI/调试接管或磁盘配额；Codex 宿主原生工具旁路验证继续暂缓，不能宣称完整 Worker 隔离或生产就绪。
+单元及模拟协议测试另覆盖待批升级释放 Turn、调用去重与结果持久化、旧 worktree 不自动容器化、伪造 manifest 不删除非本归属容器。真实订阅模型的工具往返已于 2026-12-02 通过双仓验收；本轮权限意图修正另行验收，真实业务项目回归、调试互斥、完整 Artifact 核验、远端交付仍待验收。首版只有离线 Linux/Python 镜像验收，不支持 Windows/GUI/调试接管或磁盘配额；Codex 宿主原生工具旁路验证继续暂缓，不能宣称完整 Worker 隔离或生产就绪。
 
 2026-12-01 Docker 阶段回归记录（SIWC 集成前）：当时全量 Python 共 103 项，其中 101 项通过、2 项条件跳过；单独启用的真实 Docker 整体验收通过，耗时约 20.2 秒。pending 工具申请持久化、原生 Turn 终态后的申请恢复、跨 run 的调用去重、新指令后的重新授权和容器准备完成才标 `ready` 均纳入当前实现核对。
 
@@ -808,7 +902,7 @@ SA 自己生成 deliveryId，并保存业务来源及正文摘要。0.166.0 的 
 
 ### 9.7 SEC-01 首轮权限与本人身份
 
-工程建议为 localhost 仅监听 loopback，使用本地会话凭证及 Origin/CSRF 校验，任务操作关联已验证的本人身份。CODING 作者身份与本地 Web 会话分别校验。
+2026-12-04 本人明确暂时移除工作台访问密钥，替代此前的本地会话凭证建议。localhost 仅监听 loopback 并检查 Host/Origin；当前没有本地用户认证，本地输入按 owner 来源约定处理，不能描述为已验证操作人的真实身份。CODING 作者身份仍按平台稳定 ID 校验，Task 授权与模型账号授权保持各自边界。
 
 Codex 的模型角色指令承载职责，文件、工具、网络权限由运行时和执行环境约束。Router 只需读取归一化输入并返回结构化决定。首轮 Worker 读取 BUG 与明确提供的资料，文件读取范围及所需命令在联调材料明确后配置。OAuth 与 CODING 凭据由后台持有，传给 App Server 的 token 需从工具子进程环境排除，并验证 Worker 对凭据目录、SA 状态库及其他进程信息的访问边界。read-only 文件权限本身无法证明这些隔离成立。
 

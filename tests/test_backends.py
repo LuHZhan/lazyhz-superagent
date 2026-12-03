@@ -86,7 +86,9 @@ for line in sys.stdin:
         if mode == 'repository':
             snapshot = json.loads(text)
             assert snapshot['repositoryCatalog'] == [{'id': 'web', 'description': 'browser'}, {'id': 'api', 'description': 'server'}]
-            assert snapshot['repositoryRequests'] == [{'repositoryId': 'web', 'status': 'ready'}]
+            assert snapshot['repositoryRequests'] == [{'repositoryId': 'web', 'status': 'ready',
+                                                       'access': 'write', 'grantedAccess': 'read'}]
+            assert snapshot['permissions'] == [{'repositoryId': 'web', 'read': 'allow', 'write': 'deny'}]
             assert params['outputSchema']['properties']['repository_id']['enum'] == [None, 'web', 'api']
             assert 'PRIVATE_PATH' not in text
             answer = {'kind': 'repository_request', 'text': 'server returns no result', 'repository_id': 'api'}
@@ -129,7 +131,9 @@ class CodexTests(unittest.TestCase):
         self.task.update({
             "repositoryCatalog": [{"id": "web", "description": "browser", "clone": "PRIVATE_PATH"},
                                   {"id": "api", "description": "server"}],
-            "repositoryRequests": [{"repositoryId": "web", "status": "ready", "path": "PRIVATE_PATH"}],
+            "repositoryRequests": [{"repositoryId": "web", "status": "ready", "path": "PRIVATE_PATH",
+                                    "access": "write", "grantedAccess": "read"}],
+            "permissions": [{"repositoryId": "web", "read": "allow", "write": "deny"}],
         })
         expected = WorkerOutput("repository_request", "server returns no result", "api")
         self.assertEqual(self.run_peer("repository", "native-1", lambda *ids: None), expected)
@@ -154,7 +158,7 @@ class CodexTests(unittest.TestCase):
             with self.subTest(status=status):
                 saved = []
                 with self.assertRaisesRegex(DeliveryUncertain, "Codex 已接收输入"):
-                    self.run_peer(status, None, lambda *ids: saved.append(ids))
+                    self.run_peer(status, None, lambda *ids, saved=saved: saved.append(ids))
                 self.assertEqual(saved[-1], ("native-1", "turn-1"))
 
     def test_read_turn_requires_confirmed_native_ids_and_complete_history(self):
