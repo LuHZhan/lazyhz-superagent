@@ -1,6 +1,5 @@
 """Exercise the real stdio boundary without using a real account or model."""
 
-import json
 import os
 import sys
 import tempfile
@@ -12,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from sa.errors import BackendError
-from sa.workers.codex import CodexWorker, _auth_problem
+from sa.workers.codex import CodexWorker, _AccessBlocked, _auth_problem
 from sa.workers.runtime import DeliveryUncertain
 
 
@@ -184,9 +183,16 @@ class SiwcRuntimeTests(unittest.TestCase):
                                           auth=self.auth, model="test-model")
                 self.addCleanup(self.worker.close)
                 previous = self.methods().count("turn/start")
+                saved = []
                 with self.assertRaises(DeliveryUncertain) as error:
-                    self.run_peer(mode)
+                    self.run_peer(mode, save=lambda *ids, saved=saved: saved.append(ids))
                 self.assertNotIn("SENSITIVE", str(error.exception))
+                self.assertIn(reason, str(error.exception))
+                self.assertIn("原输入不会自动重发", str(error.exception))
+                if reason == "rate_limited":
+                    self.assertIn("订阅额度受到限制", str(error.exception))
+                    self.assertIn("OpenAI Usage", str(error.exception))
+                self.assertEqual(saved[-1], ("native-siwc", "turn-siwc"))
                 self.assertEqual(self.auth.blocked, reason)
                 with patch("sa.workers.codex.asyncio.create_subprocess_exec") as spawn:
                     with self.assertRaises(BackendError):
@@ -199,8 +205,14 @@ class SiwcRuntimeTests(unittest.TestCase):
             self.run_peer("rpc403")
         self.assertNotIsInstance(error.exception, DeliveryUncertain)
         self.assertNotIn("SENSITIVE", str(error.exception))
+        self.assertIn("access_denied", str(error.exception))
         self.assertEqual(self.auth.blocked, "access_denied")
         self.assertNotIn("turn/start", self.methods())
+
+    def test_unknown_access_reason_never_becomes_provider_error_text(self):
+        error = _AccessBlocked("SENSITIVE provider body")
+        self.assertEqual(error.reason, "access_blocked")
+        self.assertNotIn("SENSITIVE", str(error))
 
     def test_error_classification_ignores_model_and_tool_text(self):
         misleading = {"method":"item/completed", "params": {"item": {
@@ -251,7 +263,7 @@ class SiwcRuntimeTests(unittest.TestCase):
                                           auth=self.auth, model="test-model")
                 self.addCleanup(self.worker.close)
                 acknowledged = threading.Event()
-                def saved(*ids):
+                def saved(*ids, acknowledged=acknowledged):
                     if len(ids) == 2:
                         acknowledged.set()
                 args = [sys.executable, "-u", "-c", PEER, "hold", str(self.log)]

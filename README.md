@@ -32,20 +32,30 @@ python -m sa --auth-status
 python -m sa --mode live --port 4311 --open
 ```
 
-3. `live` 表示用真实 CODING、DeepSeek 和 Codex 处理任务。打开的 Python 工作台地址为 `127.0.0.1:4311`。如果 Node 演示已占用默认端口 4310，两个工作台可以同时使用。端口号由启动参数决定。
+3. `live` 表示用真实 CODING、DeepSeek 和 Codex 处理任务。打开的 Python 工作台地址为 `127.0.0.1:4311`。如果已有工作台占用该端口，改用另一端口；4310 的演示可继续运行。端口号由启动参数决定，不能据端口判断是否为真实模式。
 4. 首次联调时，等 Python 工作台显示 CODING 的「最近成功扫描」时间，再由本人在范围内的开放 BUG 下发 `@SA 请排查读档崩溃`。首次监听会跳过更早的历史指令。Worker 需要补充材料时，在本地原任务回答。默认约 60 秒扫描一轮，普通执行名额由 `SA_WORKERS` 设置，默认 3 个，人工答复另有 1 个名额。
 
 SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows 使用当前用户 DPAPI 加密和访问权限保护；其他系统使用受限文件权限。凭据与源码、模型输入、浏览器存储、日志分离。SIWC 的 Codex 状态目录默认是同级 `codex-home-siwc`；显式配置 `SA_CODEX_HOME` 时使用其 `siwc` 子目录，不能指向桌面 Codex 目录。App Server 子进程只取得本次所需的 access token，续期由 SA 串行处理。DeepSeek 和 CODING 凭据只供各自适配器使用。四项 `SA_CODEX_*` 设置可写入 `.env.local`，进程环境优先，见[无凭据配置示例](examples/siwc.env)。
 
-`python -m sa --auth-status` 查看本地授权摘要，不执行模型请求；`python -m sa --logout` 停止本地使用并尝试撤销远端可续期会话。订阅使用权限缺失、授权失效、权限拒绝或额度受限时，停止相关请求并保留任务，不自动重发输入、不切换账号或计费路径。登录成功不等于模型可用；真实授权、短请求、续期与恢复仍需联调。
+`python -m sa --auth-status` 查看本地授权摘要，不执行模型请求；`python -m sa --logout` 停止本地使用并尝试撤销远端可续期会话。订阅使用权限缺失、授权失效、权限拒绝或额度受限时，停止相关请求并保留任务，不自动重发输入、不切换账号或计费路径。登录成功不等于模型可用；真实文本请求与等待答复时的重启恢复已验收，自然续期和撤销后停止仍待联调。
 
-只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。`SA_CODEX_MODEL` 可指定需要验证的模型；可选模型列表本身不能证明账号有权限。SIWC 实现与本地模拟回归已完成，真实本人授权推理尚未验收。未启用工作区工具时用于材料分析和本地问答；真实业务修复与 MR 交付仍待验收。
+只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。`SA_CODEX_MODEL` 可指定需要验证的模型；可选模型列表本身不能证明账号有权限。2026-12-02 本人官方授权、订阅权限、独立进程读取和真实文本推理已通过。工作区动态工具留待下一组验收。未启用工作区工具时用于材料分析和本地问答；真实业务 BUG 修复与 MR 交付仍待验收。
 
-运行中的 Worker 会检查本地授权变化，观察到退出、重登或暂停后终止本机 App Server。已经送达 OpenAI 的请求无法撤回。权限或额度问题解除后，重新授权并重启 SA；任务仍需手动继续，结果不明的回合先核对，不能直接重发。工作台「接入状态」显示授权及重启要求。
+运行中的 Worker 会检查本地授权变化，观察到退出、重登或暂停后终止本机 App Server。已经送达 OpenAI 的请求无法撤回。身份或刷新失效时重新授权；仅 `rate_limited` 暂停且本人已在官方 Usage 核对可用额度后，先运行 `python -m sa --auth-status`，再将显示的 `authEpoch` 传给 `python -m sa --resume-auth-epoch EPOCH`。该操作只解除对应版本的本地限额暂停，不请求模型、不扩大额度、不重新注册应用；其他授权错误、待核对刷新及过期确认均拒绝恢复。随后重启 SA，结果不明的原回合仍须先核对，不能直接重发。工作台「接入状态」显示授权及重启要求。
+
+同账号、同主机重新登录复用已签发的 client ID 和稳定 host ID。首次回调已收到 client ID、但身份校验尚未通过时，只保存待完成注册的标识，下次继续该注册，全部校验成功才激活。应用名称是显示文字，不能靠同名合并远端记录。SIWC 应用使用订阅额度，并另受应用限额约束；Usage 页面里的 `100%` 是允许上限，不是剩余额度，也不是每条同名应用各有一份套餐。[官方账号与额度说明](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
+
+认证失败仅保留白名单诊断阶段和原因码，如 `token_response/token_type`、`id_token/audience`，可从 `--auth-status` 查看；不保存响应正文、令牌或 claims。旧失败未记录的具体原因保持未知，不通过重放旧 refresh token 补采证据。
+
+ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` 仍严格校验；签名、issuer、audience、授权方和账号绑定保持原要求。2026-12-03 真实模型联调在续期阶段记录 `id_token/not_yet_valid`，当时尚未建立原生会话；失败响应已丢弃，具体时差未知。已补时间边界回归。若刷新后的整组新凭据未通过校验，保留任务并重新授权，不重放可能已经轮换的旧 refresh token。[PyJWT 时间校验说明](https://pyjwt.readthedocs.io/en/latest/usage.html)
 
 2026-12-01 验证：全量 Python 回归 148 项（146 通过、2 条件跳过），已包含最终停止顺序与入口集成变更；Node 原型 4 项通过。独立 CLI 0.166.0 的 SIWC 配置通过 strict 校验；wheel 构建通过。上述验证使用模拟 OAuth/stdio 与临时受保护文件，不代表真实订阅请求成功。
 
+2026-12-02 修复：真实登录曾在 `[audience]` 校验失败。现按 OIDC 支持字符串或数组形式的 `aud`，仍匹配 issued client ID；多接收方或存在 `azp` 时严格核对授权方。49 项认证及运行时回归通过，修复后的真实登录返回 `authenticated=true`、`planAuthorized=true`，独立进程读取一致。回调页面只表示已收到请求，最终结果以终端为准；失败仅输出静态原因码，不记录令牌。
+
 官方明确记录了[本地应用订阅授权](https://developers.openai.com/siwc/token-sharing-open-source)和[SIWC 接入 App Server](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)。SA 按这些公开流程实现，并遵守[凭据保护](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)和[错误恢复规则](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)。独立目录隔离本机状态，同一账号的订阅额度仍共享；不能据此承诺账号绝不会被限制或封禁。此路径有 [Preview 功能限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)，例如不支持 Responses `tool_search`。
+
+2026-12-02 真实文本验收：现有 SIWC + 独立 CLI 0.166.0 + `gpt-6.1-sol` 完成 3 轮。Worker 连续询问两项缺失材料，Python 验收进程正常退出后，新进程恢复原问题、只读核对前两轮历史，再续办第三轮；准确复述此前随机编号和版本。Task、Worker、Assignment、Session 保持一致，3 个不同 Turn 均完成且无重复投递。独立验收目录与桌面分离，桌面配置和登录文件元数据未变。范围为 TaskService/Store/CodexWorker 核心链路；动态工具、Web/Scheduler、真实 Router/CODING、自然续期和撤销仍待相应验收。[详细证据与边界](openspec/changes/establish-codex-superagent/design.md#siwc-live-acceptance)
 
 ### CODING 联调配置
 

@@ -13,10 +13,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..errors import BackendError
-from .runtime import DeliveryUncertain, SessionRecorder, WorkerOutput, WorkerToolDeferred, WorkerTools
+from .runtime import (
+    DeliveryUncertain,
+    SessionRecorder,
+    WorkerOutput,
+    WorkerToolDeferred,
+    WorkerTools,
+)
 
 if TYPE_CHECKING:
-    from ..auth import AccessGrant, SiwcAuth
+    from ..auth import SiwcAuth
 
 
 WORKER_INSTRUCTIONS = """你是 LazyHz SuperAgent 的 Worker，负责当前 Task 的只读 BUG 排查。
@@ -57,6 +63,20 @@ class _Rejected(BackendError):
 
 class _AccessBlocked(BackendError):
     """An authoritative provider error stopped this authorization's requests."""
+
+    def __init__(self, reason: str):
+        # Only locally defined categories reach the UI; provider error bodies may
+        # contain sensitive data and must never become task error messages.
+        details = {
+            "rate_limited": "请求频率或订阅额度受到限制，请查看 OpenAI Usage",
+            "auth_required": "授权无效或已过期，请核对授权状态",
+            "access_denied": "访问权限受限，请核对账号和授权范围",
+            "auth_changed": "授权状态已变更，请重新核对授权",
+            "access_blocked": "接入状态无法确认，请核对授权状态",
+        }
+        self.reason = reason if reason in details else "access_blocked"
+        super().__init__(f"ChatGPT {details[self.reason]}（{self.reason}）；"
+                         "SA 已停止后续请求，原输入不会自动重发。")
 
 
 def _auth_problem(message: dict) -> str | None:
@@ -157,11 +177,11 @@ class _StdioSession:
             raise EOFError("App Server 已关闭 stdio")
         message = json.loads(line)
         if not isinstance(message, dict):
-            raise ValueError("无效的 App Server 消息")
+            raise TypeError("无效的 App Server 消息")
         reason = _auth_problem(message) if self.on_auth_error is not None else None
         if reason is not None:
             await asyncio.to_thread(self.on_auth_error, reason)
-            raise _AccessBlocked("ChatGPT 授权、访问权限或额度受限，SA 已停止后续请求；请查看授权状态，原输入不会自动重发")
+            raise _AccessBlocked(reason)
         return message
 
     async def reject_request(self, message: dict) -> None:
@@ -244,7 +264,7 @@ class _StdioSession:
                     try:
                         result = await asyncio.to_thread(tools.call, task, params["tool"], params["arguments"], call_id)
                         if not isinstance(result, dict):
-                            raise ValueError("工具必须返回 JSON 对象")
+                            raise TypeError("工具必须返回 JSON 对象")
                         json.dumps(result, allow_nan=False)
                     except WorkerToolDeferred as pending:
                         deferred = pending.output
@@ -454,7 +474,7 @@ class CodexWorker:
             if self._closed:
                 raise BackendError("Codex Worker 已停止")
             if self._blocked_reason is not None:
-                raise _AccessBlocked("ChatGPT 接入已暂停；核对授权与额度后需重新启动 SA，原输入不会自动重发")
+                raise _AccessBlocked(self._blocked_reason)
 
     def _argv(self) -> list[str]:
         args = [self.binary, "app-server", "--listen", "stdio://", "--strict-config",
@@ -517,7 +537,7 @@ class CodexWorker:
                 if self._closed:
                     raise BackendError("Codex Worker 已停止")
                 if self._blocked_reason is not None:
-                    raise _AccessBlocked("ChatGPT 接入已暂停，不能启动新的执行回合")
+                    raise _AccessBlocked(self._blocked_reason)
                 self._processes[process] = asyncio.get_running_loop()
             rpc = _StdioSession(process, self._suspend_auth if self.auth is not None else None, account, check_auth)
             initialization = {"clientInfo": {
@@ -623,6 +643,8 @@ class CodexWorker:
                         raise ValueError("缺少 Codex Turn ID")
                     save_session(thread_id, turn_id)
                     return await rpc.output(thread_id, turn_id, task=task, tools=tools, definitions=definitions)
+            except _AccessBlocked as error:
+                raise DeliveryUncertain(f"{error} 已保留执行会话和投递记录，请核对原回合。") from error
             except (_Rejected, DeliveryUncertain):
                 raise
             except Exception as error:

@@ -8,7 +8,15 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from .app import Application, auth_mode, codex_settings, runtime_settings, siwc_auth, state_root
+from .app import (
+    Application,
+    auth_mode,
+    codex_settings,
+    runtime_settings,
+    siwc_auth,
+    state_root,
+)
+from .auth.errors import safe_diagnostic
 from .sources.coding.token import prompt_project_token
 from .web import Workbench
 
@@ -25,8 +33,10 @@ def cli_account(action: str, settings) -> int:
     return subprocess.run([str(binary), *arguments], cwd=home, env=env, check=False).returncode
 
 
-def account_action(action: str, settings) -> int:
+def account_action(action: str, settings, *, expected_epoch: int | None = None) -> int:
     if auth_mode(settings) == "cli":
+        if action == "resume":
+            raise ValueError("限额暂停恢复仅适用于 SA 自有 SIWC 授权")
         return cli_account(action, settings)
     auth = siwc_auth()
     if action == "login":
@@ -34,13 +44,25 @@ def account_action(action: str, settings) -> int:
         result = auth.login()
     elif action == "logout":
         result = auth.logout()
+    elif action == "resume":
+        if expected_epoch is None:
+            raise ValueError("请先查看 --auth-status，并提供本次确认的 authEpoch")
+        result = auth.resume_after_rate_limit(expected_epoch)
     else:
         result = auth.status()
     # Serialize only explicitly allowed, non-secret fields, even if the client adds fields later.
-    allowed = ("authenticated", "planAuthorized", "suspended", "reason", "email", "remoteRevocationConfirmed")
-    print(json.dumps({key: result[key] for key in allowed if key in result}, ensure_ascii=False, indent=2))
+    allowed = ("authenticated", "planAuthorized", "suspended", "reason", "email", "authEpoch",
+               "remoteRevocationConfirmed")
+    summary = {key: result[key] for key in allowed if key in result}
+    # 诊断只输出固定阶段与原因码，拒绝原始响应或未知嵌套字段。
+    diagnostic = safe_diagnostic(result.get("diagnostic"))
+    if diagnostic:
+        summary["diagnostic"] = diagnostic
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
     if action == "logout" and not result.get("remoteRevocationConfirmed", False):
         print("本地已停止使用凭据。若远端撤销未确认，请在 ChatGPT 设置中断开此应用。", flush=True)
+    if action == "resume":
+        print("已解除本地限额暂停；未发起请求或重新投递任务。请重启 SA 后先核对原回合。", flush=True)
     return 0
 
 
@@ -53,6 +75,8 @@ def main() -> int:
     setup = parser.add_mutually_exclusive_group()
     setup.add_argument("--login", action="store_true", help="通过 OpenAI 官方 SIWC 登录并授权订阅额度")
     setup.add_argument("--auth-status", action="store_true", help="查看本地授权状态，不发起模型请求")
+    setup.add_argument("--resume-auth-epoch", type=int, metavar="EPOCH",
+                       help="本人确认额度可用后，解除指定 authEpoch 的 SIWC 限额暂停；不重发任务")
     setup.add_argument("--logout", action="store_true", help="撤销 SA 授权会话并停止本地使用凭据")
     setup.add_argument("--save-coding-token", action="store_true", help="在当前项目加密保存 CODING 个人访问令牌")
     args = parser.parse_args()
@@ -64,9 +88,9 @@ def main() -> int:
             prompt_project_token(Path.cwd())
             return 0
         settings = runtime_settings(os.environ, Path.cwd())
-        if args.login or args.auth_status or args.logout:
-            action = "login" if args.login else "logout" if args.logout else "status"
-            return account_action(action, settings)
+        if args.login or args.auth_status or args.logout or args.resume_auth_epoch is not None:
+            action = "resume" if args.resume_auth_epoch is not None else "login" if args.login else "logout" if args.logout else "status"
+            return account_action(action, settings, expected_epoch=args.resume_auth_epoch)
         directory = (args.data_dir or state_root() / args.mode).resolve()
         app = Application(args.mode, directory, settings)
         with Workbench(app, args.port) as server:

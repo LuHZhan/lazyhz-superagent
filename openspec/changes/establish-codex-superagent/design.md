@@ -8,7 +8,7 @@ LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 Type
 
 CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/tasks/store.py)
 
-真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。无账号即可运行本地演示和模拟平台协议的回归测试。真实 CODING 评论、DeepSeek 推理、SIWC 本人授权、订阅推理和自然续期待真实环境验收。外部交付和可选 Trace 仍在后续范围。
+真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。2026-12-02 本人授权、订阅权限、独立进程读取、真实文本请求、同会话续办及等待答复时的正常重启恢复已验证。账号诊断、注册复用和显式限额恢复本组完善；恢复账号状态不代表已允许重放未决任务。权限意图、本地真实 Worker 工作台、独立 Trace 和外部交付另行推进。
 
 2026-12-01 已实现工作区工具、逐仓读写授权、Task 独立 clone 和 Docker 执行器，真实 Linux 容器验收通过。`dynamicTools` 的注册、调用回传及等待授权已通过模拟协议测试，尚未与真实订阅模型完成整链联调。该验证范围是受控项目执行，宿主 Codex 原生工具的完整隔离仍暂缓。详见[工作区实现](#worker-workspace)。
 
@@ -24,21 +24,51 @@ Python 信源和本地核对脚本共用个人令牌读取入口。进程和文�
 
 ### AUTH-05 当前实现方案：SA 自有 SIWC（2026-12-01）
 
-本节取代第 9.2 节中“SA 自有授权仍为候选”的状态；第 9.2 节的案例和已完成 CLI 核验保留为历史证据。代码和本地模拟回归已完成：全量 Python 148 项（146 通过、2 条件跳过），已包含最终变更。真实账号授权、推理、自然续期和撤销尚未验收。
+本节取代第 9.2 节中“SA 自有授权仍为候选”的状态；第 9.2 节的案例和已完成 CLI 核验保留为历史证据。代码和本地模拟回归已完成：全量 Python 148 项（146 通过、2 条件跳过），已包含最终变更。2026-12-02 真实账号授权、订阅权限和独立进程读取通过，另完成 49 项认证及运行时回归；同日完成 3 轮真实订阅文本请求与正常重启续办，自然续期和撤销尚未真实验收。
 
-**停止边界。** `AccessGrant.authorization_epoch` 与本地账号注册绑定，启动及发送 Turn 前核对授权；运行中每约 0.5 秒检查本地状态，退出、重登或暂停后终止本地 App Server。先设置进程内停止标记并调度终止，再持久化暂停，避免凭据锁延迟本机停止。不能撤回已发送的 HTTP 请求，状态读取也受系统与文件锁延迟影响，不承诺固定毫秒内完成。暂停后 `auth_restart_required` 由工作台展示，重新授权并重启 SA 后由用户手动继续；原投递结果不明时先 reconcile。
+**停止边界。** `AccessGrant.authorization_epoch` 与本地账号注册绑定，启动及发送 Turn 前核对授权；运行中每约 0.5 秒检查本地状态，退出、重登或暂停后终止本地 App Server。先设置进程内停止标记并调度终止，再持久化暂停，避免凭据锁延迟本机停止。不能撤回已发送的 HTTP 请求，状态读取也受系统与文件锁延迟影响，不承诺固定毫秒内完成。暂停后 `auth_restart_required` 由工作台展示。身份或刷新失效须重新授权；纯限额暂停可按下述显式恢复入口解除，再重启 SA。原投递结果不明时先 reconcile，恢复授权不代表允许重放。
 
 **对象与配置。** `sa/auth/` 独立管理本应用的身份和订阅授权。入口创建 `SiwcAuth` 并注入 Codex Worker；任务服务和 Router 不持有 OAuth token。`SA_CODEX_AUTH_MODE` 默认为 `siwc`，显式 `cli` 保留官方 CLI 托管登录。`python -m sa --login` 按模式发起登录；`--auth-status` 只读取安全摘要，`--logout` 停止使用并尝试撤销可续期会话。SIWC 默认凭据目录为 `%LOCALAPPDATA%/LazyHzSuperAgent/auth-siwc`，原生运行时目录为同级 `codex-home-siwc`；CLI 兼容模式仍使用 `codex-home`。目录分开不产生额外订阅额度，不自动迁移旧账号会话。
 
 **授权与校验。** 系统浏览器只打开 OpenAI 官方授权入口；SA 先监听 `127.0.0.1` 上的可用端口和固定 callback 路径。每次生成随机 state、nonce 和 PKCE，回调及 code exchange 使用完全相同的 redirect URI。初次动态注册使用真实应用标识 `lazyhz-superagent` 和持久 host ID，之后复用已签发 client ID。用标准 JWT 库和官方 JWKS 验证 ID token 的签名、issuer、audience、有效期、nonce 与 subject；将身份和 client ID 绑定，校验实际 scope 中的 `chatgpt.tokens.use.direct`。回调伪造、身份不符或权限不足均不得开始推理。[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
 
+**OIDC 兼容与诊断（2026-12-02）。** 真实登录在 `[audience]` 失败后，修复仅允许字符串 `aud` 的过度约束。`aud` 可以为字符串或字符串数组，但必须包含已签发的 client ID；多 audience 或出现 `azp` 时，`azp` 必须精确匹配该 client ID。保留 RS256、固定 issuer、有效期、nonce 和原账号 subject 校验，不关闭签名或扩大时钟容差。校验失败只输出静态原因码，不输出原始异常、JWT 或 claims。回调页明确提示后续仍须完成身份校验，终端才提供最终结果。修复后真实授权和独立进程读回成功；新增正反用例防止错误 audience/azp 被接受。[官方身份校验示例](https://developers.openai.com/siwc/website)
+
 **存储与续期。** Windows 使用当前用户 DPAPI 加密和 owner ACL，Unix 使用目录 `0700`、文件 `0600`；原子替换凭据，拒绝不安全路径。令牌不进入工作区、Git、浏览器存储、命令行参数、模型输入或日志。跨线程和进程串行刷新同一注册，按服务器允许的时间续期，整体替换 access token、refresh token、期限和 scope，防止轮换冲突。遇到永久刷新错误或明确撤销后停止使用；暂时网络故障不视为账号封禁。登出若无法确认远端撤销，清除本地可用凭据并如实提示远端状态未确认。[账号、续期与凭据保护](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
+
+**2026-12-03 诊断与注册复用修正。** 原 `access()` 将身份和响应校验错误统一包装为 `invalid_response`，丢失具体静态原因。现在 `AuthError.diagnostic` 与可选 `suspension_diagnostic` 仅保存白名单 `{stage, reason}`；`status()` 和 CLI 可以查看，重新打开状态仍保留。未知旧错误不猜测，成功重登、退出或新的暂停清除旧原因。`token_type` 先检查字符串类型，避免 null/数字触发未分类 `AttributeError`。签名、issuer、audience、nonce、subject、scope 和 replacement refresh 校验不放宽。
+
+初次回调通过 state 核对并取得 issued client ID 后，将 `{client_id, host_id}` 单独记录为 `pending_registration`，不保存未验证身份或令牌、不激活账号；无 active 注册的普通重登复用该标识。身份校验全部通过后才保存活跃记录并清除 pending。已成功注册仍沿用原 client ID；显式新增账号与原账号分开处理。注册名称不是身份，不能把远端同名条目自动合并。此补充避免“远端注册已创建、本地后续校验失败”时下一次又走首次动态注册。[官方回调与重登规则](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
+
+**显式恢复限额暂停。** `resume_after_rate_limit(expected_epoch)` 只在本人确认额度可用后调用。事务内校验当前 epoch、`rate_limited`、有效本地注册、订阅 scope 和不存在未完成 refresh，成功后解除暂停并推进 epoch；不访问网络、不修改 token、client ID 或额度、不派发任务。CLI 为 `--resume-auth-epoch EPOCH`，原 epoch 来自 `--auth-status`。其他身份、权限、政策或刷新失败不得通过此入口解禁。发送后的授权/限额错误仍为 `DeliveryUncertain`，保留明确静态原因；发送前仍为 `BackendError`，不伪称输入已投递。App 限额和订阅总体限制共同约束请求；100% 授权上限不代表剩余 100%，429 不足以判定整个套餐耗尽。[官方限额错误处理](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
+
+ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` 仍严格校验；签名、issuer、audience、授权方和账号绑定保持原要求。2026-12-03 真实模型联调在续期阶段记录 `id_token/not_yet_valid`，当时尚未建立原生会话；失败响应已丢弃，具体时差未知。已补时间边界回归。若刷新后的整组新凭据未通过校验，保留任务并重新授权，不重放可能已经轮换的旧 refresh token。[PyJWT 时间校验说明](https://pyjwt.readthedocs.io/en/latest/usage.html)
 
 **执行与恢复。** 仅把有效 access token 作为 `ACCESS_TOKEN` 注入本次 App Server 子进程；refresh token 留在 SA。采用官方 `openai_chatgpt_plan` provider，`base_url=https://api.openai.com/v1`、`wire_api=responses`、`requires_openai_auth=false`、`supports_websockets=false`，经 stdio 执行。应用标识在注册与 `initialize.clientInfo` 中保持一致。`SA_CODEX_MODEL` 可选；一次成功推理才能验证该账号对所选模型的实际权限。原生会话绑定授权注册和 subject，换账号不得直接 resume。按回合启动进程使下一轮自然使用刷新后的 token；不得为轮换重发已提交输入。[App Server 官方配置](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)
 
 **失败与边界。** 确认 401、403 或 429 后阻止后续订阅请求，保留任务和已提交回合引用；不循环 OAuth、不换账号或切换付费 API、不自动重放状态不明的输入。错误分类用于提示授权、政策/权限或额度问题，不能将这些错误笼统标为封号。用户处理后才恢复；不得从 429 猜测额度重置时间。官方 Preview 不支持 Responses `tool_search` 等能力，现有工具配置仍需实际验证。认证安全不等于宿主工具完整隔离；工作区沙箱和受控工具继续按 AUTH-02 验收。[错误与恢复](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery) · [Preview 限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
 **验证。** 模拟测试覆盖错误/重复回调、ID token 签名与字段、scope 缺失、跨进程刷新互斥及轮换失败、受保护持久化、退出/撤销、账号绑定、401/403/429 阻断和未知发送状态不重放。真实验收由本人在官方页面授权后完成短请求、同会话续办、自然续期及撤销；两类结果在 tasks 中分别记录。官方支持接入路径不代表 SA 已获安全认证，也不构成账号免封保证。
+
+<a id="siwc-live-acceptance"></a>
+
+### 2026-12-02 真实 Worker 文本验收
+
+使用已有 SIWC 授权，组合真实 `TaskService + Store + CodexWorker` 和固定测试 Router；未启动 CODING、DeepSeek、Web 或 Scheduler。验收脚本仅记录 RPC 名称、进程与回合标识，不替换模型响应。由任务服务持久化输入、问题及回复，并按正常领取/执行接口推进。
+
+| 核验项 | 实际证据与结论 |
+| --- | --- |
+| 模型与接入 | CLI `0.166.0`，模型 `gpt-6.1-sol`，provider `openai_chatgpt_plan`。3 次 `turn/start` 均收到 `turn/completed` 且状态为 `completed`；不是仅凭 `model/list` 判定有权限 |
+| 同会话续办 | 先询问客户端版本，答复 `1.2.3` 后询问复现频率；Task、Worker、Assignment 与原生 Session 始终不变，Turn ID 不同 |
+| 进程重启 | 第一 Python 进程 `63816` 正常关闭 Worker/Store，新进程 `59728` 打开相同数据目录，核对原身份、消息、待答问题及事件完全一致 |
+| 历史核对 | 新进程先做两次 `thread/read`，核对前两轮结果；此阶段没有 `turn/start`。随后通过 `thread/resume` 在原 Session 提交第三轮 |
+| 上下文保留 | 第三轮只补充频率 `100%`，未重新给出记录编号和版本；模型准确返回原随机编号 `SA-d064ca9cbc69` 和 `1.2.3` |
+| 无重复投递 | 业务库只有 3 个事件，均为 `done`；对应同一 Session、3 个不同 Turn，末尾无待领取输入。正常重启没有重放前两轮 |
+| 桌面影响检查 | 本轮子进程 `CODEX_HOME`、`CODEX_SQLITE_HOME` 均在专用验收目录，工作目录为空；未复制桌面凭据。桌面 `config.toml`/`auth.json` 的大小、修改时间与文件标识前后不变，未停止桌面进程 |
+
+本机验收资料位于 `%LOCALAPPDATA%/LazyHzSuperAgent/acceptance/siwc-86518e985ee1/`，包含业务 SQLite、独立 Codex home 和两阶段脱敏 RPC 记录；验收脚本与控制文件位于 Git 忽略的 `.sa/checks/`。原生 Session 为 `01a234e3-9e0c-7fc1-90de-67bfab82a9cf`，Task 为 `46c7cec6-a6d0-4ae6-a45c-3136e9734ee0`。不提交凭据或原始会话文件。
+
+**验收边界：** 本轮验证等待用户答复时正常退出后的核心业务层恢复，不代表整个 `python -m sa` Web/Scheduler 进程端到端验收，也不覆盖执行中崩溃、未决投递恢复、自然续期、真实撤销、工作区动态工具或完整宿主沙箱。桌面文件元数据未变是本轮观测，不作为完整隔离的证明。接入与恢复方式对照 [OpenAI 官方 App Server 说明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)。
 
 ## 2026-11-26 当前设计：职责与混合执行后端
 

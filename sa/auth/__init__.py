@@ -3,4 +3,4 @@
 from .client import AccessGrant, SiwcAuth
 from .errors import AuthError
 
-__all__ = ["AccessGrant", "SiwcAuth", "AuthError"]
+__all__ = ["AccessGrant", "AuthError", "SiwcAuth"]

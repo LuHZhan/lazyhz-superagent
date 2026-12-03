@@ -13,7 +13,6 @@ from pathlib import Path
 
 from .errors import AuthError
 
-
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 

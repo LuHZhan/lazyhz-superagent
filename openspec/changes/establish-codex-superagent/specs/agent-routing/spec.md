@@ -47,6 +47,15 @@ SA SHALL 默认使用本应用独立的 Sign in with ChatGPT 授权，校验本�
 - WHEN SA 保存凭据或启动 App Server
 - THEN 凭据保存在仓库外的受保护目录，Windows 使用当前用户 DPAPI 和 owner ACL，Unix 使用受限目录及文件权限；App Server 子进程仅取得所需 access token，refresh token 不进入该子进程。任何令牌不得进入模型输入、浏览器存储、日志或 Git。
 
+#### Scenario: 首次注册在身份校验阶段失败
+- GIVEN 有效授权回调已返回 issued client ID，但后续兑换或身份校验未通过
+- WHEN 用户在同一主机继续该未完成注册
+- THEN SA 复用保存的待完成注册标识，不再次创建同名应用；该标识不代表身份或订阅授权，完整校验成功前不得激活。已有活跃账号与显式新增账号不自动合并。
+
+#### Scenario: 校验失败后的安全诊断
+- WHEN 凭据响应或身份校验失败
+- THEN SA 仅持久化白名单阶段及静态原因，重启可查看；不输出响应正文、token 或 claims。旧记录缺少证据时保持原因未知，禁止重放可能已轮换的 refresh token 补采诊断。
+
 #### Scenario: 并发回合需要刷新同一授权
 - WHEN 多个 Worker 同时遇到接近到期的同一组凭据
 - THEN SA 串行刷新并原子保存最新令牌，后续回合读取最新结果；不得重复使用已经轮换的 refresh token，不得因轮换自动重放已经提交的任务输入。
@@ -65,6 +74,11 @@ SA SHALL 默认使用本应用独立的 Sign in with ChatGPT 授权，校验本�
 - THEN SA 只显示本地安全摘要，不触发模型推理或泄漏令牌。
 - WHEN 用户退出授权
 - THEN SA 停止本地使用并尝试撤销远端可续期会话；远端撤销无法确认时明确提示，不宣称已完全断开远端访问。
+
+#### Scenario: 本人确认限额可用后恢复
+- GIVEN SA 因 `rate_limited` 暂停，本人已核对官方 Usage 并明确要求继续
+- WHEN 提交与当前授权版本一致的恢复操作
+- THEN SA 在注册、订阅范围和刷新状态有效时仅解除本地限额暂停，保留原 client ID 和凭据；不触发网络请求、不增加额度、不重放任务。过期版本、身份/政策暂停或未完成刷新不得解禁；原投递结果不明仍先核对。
 
 #### Scenario: 区分实现与真实验收
 - WHEN 模拟认证与 App Server 协议用例通过

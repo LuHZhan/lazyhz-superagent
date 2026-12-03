@@ -42,12 +42,28 @@ class AuthenticationEntrypoints(unittest.TestCase):
             run.assert_not_called()
 
     def test_cli_requires_explicit_mode_and_only_receives_dedicated_home(self):
-        with tempfile.TemporaryDirectory() as temporary, patch('sa.app.state_root', return_value=Path(temporary)):
-            with patch('sa.__main__.subprocess.run', return_value=SimpleNamespace(returncode=0)) as run:
-                account_action('login', {'SA_CODEX_BIN': sys.executable, 'SA_CODEX_AUTH_MODE': 'cli'})
-                self.assertEqual(run.call_args.args[0], [sys.executable, 'login'])
-                self.assertEqual(Path(run.call_args.kwargs['env']['CODEX_HOME']), Path(temporary) / 'codex-home')
-                self.assertNotIn('ACCESS_TOKEN', run.call_args.kwargs['env'])
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch('sa.app.state_root', return_value=Path(temporary)),
+              patch('sa.__main__.subprocess.run', return_value=SimpleNamespace(returncode=0)) as run):
+            account_action('login', {'SA_CODEX_BIN': sys.executable, 'SA_CODEX_AUTH_MODE': 'cli'})
+            self.assertEqual(run.call_args.args[0], [sys.executable, 'login'])
+            self.assertEqual(Path(run.call_args.kwargs['env']['CODEX_HOME']), Path(temporary) / 'codex-home')
+            self.assertNotIn('ACCESS_TOKEN', run.call_args.kwargs['env'])
+
+    def test_status_prints_only_allowlisted_diagnostic(self):
+        diagnostic = {'stage': 'token_response', 'reason': 'token_type'}
+        for value in (diagnostic, {**diagnostic, 'body': 'secret-body'},
+                      {'stage': 'token_response', 'reason': 'secret-reason'}, None):
+            with self.subTest(diagnostic=value):
+                auth = Mock()
+                auth.status.return_value = {'suspended': True, 'reason': 'invalid_response',
+                                             'diagnostic': value, 'access_token': 'secret-access'}
+                output = io.StringIO()
+                with patch('sa.__main__.siwc_auth', return_value=auth), contextlib.redirect_stdout(output):
+                    account_action('status', {})
+                result = json.loads(output.getvalue())
+                self.assertNotIn('secret-', output.getvalue())
+                self.assertEqual(result.get('diagnostic'), diagnostic if value == diagnostic else None)
 
     def test_logout_reports_actual_remote_revocation_confirmation(self):
         for confirmed in (True, False):
@@ -59,6 +75,23 @@ class AuthenticationEntrypoints(unittest.TestCase):
                     account_action('logout', {})
                 self.assertEqual('远端撤销未确认' in output.getvalue(), not confirmed)
                 self.assertIn('"remoteRevocationConfirmed": ' + str(confirmed).lower(), output.getvalue())
+
+    def test_explicit_rate_limit_resume_does_not_login_or_invoke_cli(self):
+        auth = Mock()
+        auth.resume_after_rate_limit.return_value = {'suspended': False, 'authEpoch': 5}
+        with (patch('sa.__main__.siwc_auth', return_value=auth),
+              patch('sa.__main__.subprocess.run') as run,
+              contextlib.redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(account_action('resume', {}, expected_epoch=4), 0)
+            auth.resume_after_rate_limit.assert_called_once_with(4)
+            auth.login.assert_not_called()
+            auth.access.assert_not_called()
+            run.assert_not_called()
+            self.assertIn('未发起请求或重新投递任务', output.getvalue())
+            with self.assertRaisesRegex(ValueError, 'authEpoch'):
+                account_action('resume', {})
+            with self.assertRaisesRegex(ValueError, 'SIWC'):
+                account_action('resume', {'SA_CODEX_AUTH_MODE': 'cli'}, expected_epoch=4)
 
     def test_env_can_configure_mode_but_does_not_import_oauth_credentials(self):
         with tempfile.TemporaryDirectory() as temporary:

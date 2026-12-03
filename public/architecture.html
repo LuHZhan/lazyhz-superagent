@@ -29,7 +29,7 @@
         <a class="image-link" href="#implementation">实现语言与数据类型</a>
       </nav>
     </header>
-    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server；默认 SIWC 由 SA 自己管理本人订阅授权，桌面 Codex 不参与认证。SIWC 实现与本地模拟回归已完成，真实本人授权推理尚未验收。外部交付、可选 Trace 和通用订阅仍待实现。</p>
+    <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server；默认 SIWC 由 SA 自己管理本人订阅授权，桌面 Codex 不参与认证。SIWC 真实本人授权、文本推理及同会话续办已验收；工作区动态工具留待下一组。外部交付、可选 Trace 和通用订阅仍待实现。</p>
     <figure class="architecture-figure" aria-labelledby="responsibility-title">
       <h2 id="responsibility-title">模块职责图</h2>
       <div class="architecture-legend" aria-label="架构图图例">
@@ -500,7 +500,7 @@
       <p>SA 本地后台选用 <strong>Python</strong>，工作台使用 <strong>HTML、CSS 和 JavaScript</strong>。同一后台内通过方法参数和返回值传递数据。工作台用本地 HTTP，CODING 与 DeepSeek API 用 HTTPS，WorkerRuntime 与独立的 Codex App Server 用标准输入输出上的 JSON-RPC。</p>
       <h3 id="worker-harness">谁控制 Worker 的 Agent 循环</h3>
       <p>首版 Python 后台管理任务和授权，通过 WorkerRuntime 提交每个 Turn 的输入、接收结果和恢复会话。使用个人订阅的 Worker 由 Codex 在 Turn 内组织模型上下文、驱动工具调用并决定何时结束本轮。</p>
-      <p><strong>SiwcAuth · 认证模块：</strong>本人在 OpenAI 页面为 SA 授权 → SA 校验身份与订阅权限并保护凭据 → WorkerRuntime 启动专用 App Server，经 stdio 操作会话。默认 SIWC 与显式 CLI 兼容模式使用分开的状态目录，不自动回退。确认授权、权限或额度错误时停止后续请求，不自动重发任务；独立目录不增加订阅额度，也不构成账号免封保证。真实授权、续期和恢复仍待验收。参见 <a href="https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server">官方接入说明</a>。</p>
+      <p><strong>SiwcAuth · 认证模块：</strong>本人在 OpenAI 页面为 SA 授权 → SA 校验身份与订阅权限并保护凭据 → 独立 Codex App Server 执行。已验证本人授权、真实文本请求、同会话续办和等待答复时的正常进程重启恢复；注册复用、白名单诊断与显式限额恢复已实现。账号恢复不自动重发 Task；自然续期、撤销与执行中异常恢复继续验收。</p>
       <p>后续需要直接调整上述步骤时，可通过同一 WorkerRuntime 接入自研 Python Harness，在其中编排模型调用、执行工具、将结果带入下一步并判断停止条件。该后端使用的模型接口、认证和额度在接入时单独确定。</p>
       <h3 id="trigger-type">统一输入类型 Trigger</h3>
       <p><code>SourceAdapter</code>（信源适配器）把本平台的一条评论或答复转换为 <code>Trigger</code>，附上所属讨论串的 <code>threadId</code>。统一管线核验身份、范围并去重，再把事件交给 <code>TaskService.accept(trigger)</code>。</p>
