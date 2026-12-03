@@ -26,17 +26,6 @@ class WorkerToolDeferred(Exception):
         self.output = output
 
 
-class WorkerTools(Protocol):
-    """Task-bound host tools; implementations enforce their own resource permissions.
-
-    Optional hooks: finish_turn(task) stops active operations; recover_deferred(task,
-    session_id, turn_id) returns a persisted request only for that native Turn.
-    """
-
-    def definitions(self, task: dict) -> list[dict]: ...
-    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict: ...
-
-
 class SessionRecorder(Protocol):
     def __call__(self, session_id: str, turn_id: str | None = None, /) -> None: ...
 

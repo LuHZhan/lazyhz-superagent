@@ -16,6 +16,7 @@ lazyhz-superagent = "sa.__main__:main"
 packages = [
     "sa",
     "sa.auth",
+    "sa.execution",
     "sa.repositories",
     "sa.routing",
     "sa.sources",

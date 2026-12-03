@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sa.errors import BackendError
-from sa.workers.codex import CodexWorker
+from sa.workers.codex import CodexWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput, WorkerToolDeferred
 
 DEFINITION = {
@@ -172,7 +172,7 @@ class CodexToolsTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.tools = Tools()
-        self.worker = CodexWorker(sys.executable, self.root / "home", self.root / "work", self.tools)
+        self.worker = CodexWorkerRuntime(sys.executable, self.root / "home", self.root / "work", self.tools)
         self.addCleanup(self.worker.close)
         self.task = {"id": "task-a", "issue": "123", "title": "BUG", "runId": "run-a"}
         self.saved = []

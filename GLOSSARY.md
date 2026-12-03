@@ -15,7 +15,7 @@ SA 能识别、能按职责与之协作的实体。Router 和 Worker 是 Agent �
 _Avoid_：将 Router 与保存状态、执行调度的全部基础设施混为一谈，或默认每个执行回合都必须由 Router 决定下一步。
 
 **Worker**：
-承担执行角色的 Agent 实体。SA 通过 Assignment 将 Task 委派给具体的 Worker。它负责该任务的提问、结果和交付请求，通过执行适配器使用后端会话。
+承担执行角色的 Agent 实体。SA 通过 Assignment 将 Task 委派给具体的 Worker。它负责该任务的提问、结果和交付请求，保有自己的执行身份和会话关联。
 _Avoid_：将 Worker 的一次执行等同于任务的完整生命周期。
 
 **Scheduler（任务调度器）**：

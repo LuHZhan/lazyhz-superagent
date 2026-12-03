@@ -1,7 +1,7 @@
 """Fixed Python program sent to the task container; never executed on the host."""
 
 # Linux directory descriptors prevent a project-controlled symlink from redirecting
-# file tools. The actual read-only mount remains the enforcement boundary for exec.
+# file tools. SA's actual read-only mount remains the enforcement boundary for exec.
 FILE_PROGRAM = r'''
 import hashlib, json, os, pathlib, stat, sys, uuid
 def parent(root, relative, create=False):

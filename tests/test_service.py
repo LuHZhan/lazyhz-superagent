@@ -12,8 +12,9 @@ from sa.sources.trigger import Trigger
 from sa.tasks.scheduler import Scheduler
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
-from sa.workers.demo import DemoWorker
+from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
+from sa.workers.worker import Workers
 
 
 def command(event="1", issue="123", text="排查读档崩溃"):
@@ -34,7 +35,7 @@ class ServiceTest(unittest.TestCase):
         self.router = Mock()
         self.router.route.return_value = RoutingDecision("new", None, "建立任务")
         self.worker = Mock()
-        permission_worker = DemoWorker()
+        permission_worker = DemoWorkerRuntime()
         self.worker.interpret_permissions.side_effect = permission_worker.interpret_permissions
         self.worker.read_permissions.side_effect = permission_worker.read_permissions
         self.open()
@@ -42,7 +43,7 @@ class ServiceTest(unittest.TestCase):
     def open(self):
         self.store = Store(self.directory)
         self.addCleanup(self.store.close)
-        self.service = TaskService(self.store, self.router, self.worker)
+        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)))
 
     def route(self, trigger):
         accepted = self.service.accept(trigger)
@@ -65,7 +66,7 @@ class ServiceTest(unittest.TestCase):
         backend = Repository("api", "生成服务", "backend", self.directory / "api",
                              str(self.directory / "api.git"), "dev", True)
         catalog = RepositoryCatalog({"project": {backend.id: backend}})
-        self.service = TaskService(self.store, self.router, self.worker, catalog)
+        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), catalog)
         instruction = command(text="修这张 BUG")
         self.service.workspaces.source_projects[instruction.source_instance] = "project"
         self.route(instruction)

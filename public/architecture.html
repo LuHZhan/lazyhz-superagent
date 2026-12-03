@@ -101,9 +101,10 @@
       <path d="M970 785 V605" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
       <path d="M890 846 V871" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
       <rect class="architecture-program" x="680" y="871" width="420" height="39" rx="12" fill="#e8f3ff" stroke="#bed2e4"/>
-      <text x="890" y="897" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">WorkerRuntime · 执行适配器</text>
+      <text x="890" y="897" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">WorkerRuntime · 每 Worker 独立实例</text>
       <rect class="architecture-boundary" x="610" y="925" width="580" height="175" rx="16" fill="#edf5ff" stroke="#8cafd0"/>
-      <text x="900" y="958" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Codex App Server · SIWC 订阅授权</text>
+      <text x="900" y="949" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">CodexWorkerRuntime · 执行实现</text>
+      <text x="900" y="975" text-anchor="middle" font-size="16" fill="#183c56">Codex App Server · SIWC 订阅授权</text>
       <rect class="architecture-state" x="635" y="990" width="245" height="80" rx="16" fill="#fff" stroke="#bed2e4"/>
       <rect class="architecture-state" x="925" y="990" width="240" height="80" rx="16" fill="#fff" stroke="#bed2e4"/>
       <text x="757" y="1023" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">Session · 执行会话</text>
@@ -151,7 +152,7 @@
       <foreignObject x="408" y="1125" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-send" aria-label="发送交付：查看关系详情">发送交付<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
       <foreignObject x="775" y="1138" width="115" height="32"><div xmlns="http://www.w3.org/1999/xhtml" class="edge-label-wrap"><button type="button" class="edge-label" popovertarget="edge-workspace" aria-label="修改验证：查看关系详情">修改验证<span aria-hidden="true"> ⓘ</span></button></div></foreignObject>
       </svg>
-      <figcaption>Task 记录要完成的目标，Assignment 记录谁负责，Worker 是接受委派的 Agent。执行适配器把工作交给首版 Codex 后端。App Server 提供本地运行服务，Session 保存执行上下文，Turn 是其中的一轮执行。</figcaption>
+      <figcaption>Task 记录要完成的目标，Assignment 记录谁负责，Worker 是接受委派的 Agent。每个 Worker 独占一个实现 WorkerRuntime 接口的 CodexWorkerRuntime，负责启动与恢复执行；共享工具服务由 SA 校验实时权限后调用 sa/execution/ 中的 Docker 执行基础设施。App Server 提供本地运行服务，Session 保存执行上下文，Turn 是其中的一轮执行。</figcaption>
     </figure>
     <figure id="worker-workspace" class="architecture-figure workspace-flow" aria-labelledby="workspace-title">
       <div class="workspace-heading">

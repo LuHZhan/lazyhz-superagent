@@ -1,5 +1,7 @@
 # LazyHz SuperAgent 第一版范围提案
 
+2026-12-03 重构增量：采用 Worker → WorkerRuntime → CodexWorkerRuntime。原 TaskService 直接使用后端实现，难以表达执行者身份与独立生命周期；新增顶层 Worker，每个 Worker 独占 Runtime。保留 SA 工具授权、Docker 执行和原生会话恢复，不改变外部 API 与数据库。参见 WORKER-01。
+
 ## 2026-11-26 当前架构决定
 
 本节记录架构决定，Python 首轮实现与验证进展见 [tasks.md](tasks.md)。BASE-02 更新为 DeepSeek API Router + Codex App Server Worker；BASE-01 的 Codex 订阅约束适用于 Worker，Router 使用独立 DeepSeek API 额度。CODING 为可选信源之一，经过统一事件管线接入；代码托管和回传独立适配。业务状态属于 SA，模型会话由各运行后端管理。

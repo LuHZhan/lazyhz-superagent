@@ -10,9 +10,9 @@ import unittest
 from pathlib import Path
 
 from sa.errors import BackendError
-from sa.workers.container_files import FILE_PROGRAM
-from sa.workers.docker import CommandResult, DockerExecutor, WorkspaceMount
-from sa.workers.environments import Environment, EnvironmentCatalog
+from sa.execution.container_files import FILE_PROGRAM
+from sa.execution.docker import CommandResult, DockerExecutor, WorkspaceMount
+from sa.execution.environments import Environment, EnvironmentCatalog
 
 
 class FakeDocker:

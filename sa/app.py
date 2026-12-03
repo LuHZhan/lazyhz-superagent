@@ -1,5 +1,6 @@
 """Assemble the local task service, its backends and its input sources."""
 
+import hashlib
 import os
 import threading
 from datetime import UTC, datetime
@@ -17,8 +18,9 @@ from .sources.trigger import Trigger
 from .tasks.scheduler import Scheduler
 from .tasks.service import TaskService
 from .tasks.store import Store
-from .workers.codex import CodexWorker
-from .workers.demo import DemoWorker
+from .workers.codex import CodexWorkerRuntime
+from .workers.demo import DemoWorkerRuntime
+from .workers.worker import Workers
 
 
 def state_root() -> Path:
@@ -85,7 +87,9 @@ class Application:
         self.workspace_tools = None
         self.workspace_executor = None
         if mode == "demo":
-            router, worker = DemoRouter(), DemoWorker()
+            router = DemoRouter()
+            def factory(identity, tools):
+                return DemoWorkerRuntime()
         elif mode in ("live", "worker"):
             if mode == "live" and (not env.get("DEEPSEEK_API_KEY") or not env.get("SA_CODEX_BIN")):
                 raise ValueError("live 模式需要 DEEPSEEK_API_KEY 和 SA_CODEX_BIN")
@@ -94,25 +98,26 @@ class Application:
             self.auth = siwc_auth() if self.auth_mode == "siwc" else None
             router = (LocalRouter() if mode == "worker" else
                       DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash"))
-            worker = CodexWorker(str(binary), home, directory / "worker",
-                                 auth=self.auth, model=env.get("SA_CODEX_MODEL") or None)
+            def factory(identity, tools):
+                key = hashlib.sha256(identity.worker_id.encode()).hexdigest()
+                return CodexWorkerRuntime(str(binary), home, directory / "worker" / key, tools,
+                    auth=self.auth, model=env.get("SA_CODEX_MODEL") or None)
         else:
             raise ValueError("SA_MODE 可选 demo、worker 或 live")
         self.store = Store(directory)
         try:
-            self.worker = worker
-            self.service = TaskService(self.store, router, worker, catalog)
+            self.workers = Workers(factory)
+            self.service = TaskService(self.store, router, self.workers, catalog)
             if execution == "docker":
+                from .execution.docker import DockerExecutor
+                from .execution.environments import EnvironmentCatalog
                 from .tasks.workspace_tools import WorkspaceTools
-                from .workers.docker import DockerExecutor
-                from .workers.environments import EnvironmentCatalog
                 environments = EnvironmentCatalog.load(environment_file)
                 self.workspace_executor = DockerExecutor(directory / "containers", environments,
                                                           docker_bin=env.get("SA_DOCKER_BIN") or "docker")
                 self.service.workspaces.clone_root = directory / "workspaces"
                 self.workspace_tools = WorkspaceTools(self.service.workspaces, self.workspace_executor)
-                if hasattr(worker, "set_tools"):
-                    worker.set_tools(self.workspace_tools)
+                self.workers.tools = self.workspace_tools
             self.scheduler = Scheduler(self.service, slots=int(env.get("SA_WORKERS", "3")))
             self.inputs = SourcePipeline(self.service)
             self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root)
@@ -181,7 +186,7 @@ class Application:
                     ("authenticated", "planAuthorized", "suspended", "reason", "email") if key in status})
             except (RuntimeError, OSError, ValueError):
                 authentication.update(authenticated=False, suspended=True, reason="credential_store_error")
-            authentication["restartRequired"] = getattr(self.worker, "auth_restart_required", False) is True
+            authentication["restartRequired"] = self.workers.auth_restart_required
         return {"runtime": "python", "mode": self.mode,
                 "source": "CODING" if self.source else "localhost" if self.mode == "worker" else "未配置",
                 "canCreateLocalTask": self.mode == "worker" and bool(self.local_projects),
@@ -198,7 +203,7 @@ class Application:
         if self._poller:
             self._poller.join()
         try:
-            self.worker.close()
+            self.workers.close()
         finally:
             try:
                 if self.workspace_executor:

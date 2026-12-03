@@ -7,7 +7,7 @@ from .runtime import SessionRecorder, WorkerOutput
 from .scope import allows_repository
 
 
-class DemoWorker:
+class DemoWorkerRuntime:
     def __init__(self) -> None:
         self._permission_results: dict[tuple[str, str], dict] = {}
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from sa.errors import BackendError
-from sa.workers.codex import CodexWorker
+from sa.workers.codex import CodexWorkerRuntime
 from sa.workers.permissions import (
     permission_context,
     permission_schema,
@@ -164,7 +164,7 @@ class PermissionRuntimeTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.auth = FakeAuth()
         self.tools = Mock()
-        self.worker = CodexWorker(sys.executable, self.root / "home", self.root / "work", self.tools,
+        self.worker = CodexWorkerRuntime(sys.executable, self.root / "home", self.root / "work", self.tools,
                                   auth=self.auth, model="test-model")
         self.addCleanup(self.worker.close)
         self.task = {"id": "task-a", "threadId": "execution-session", "description": "BUG-SECRET",

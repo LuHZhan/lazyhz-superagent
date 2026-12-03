@@ -1,5 +1,7 @@
 # LazyHz SuperAgent
 
+Worker 执行分层：`Worker → WorkerRuntime → CodexWorkerRuntime`。每个 Worker 独占 Runtime 实例；SA 持有工具实现与实时授权，Codex 通过动态工具回调，Docker 执行实际文件操作和命令。详见 [WORKER-01 设计](openspec/changes/establish-codex-superagent/design.md) 和 [人类概览](openspec/changes/establish-codex-superagent/overview.md)。
+
 LazyHz SuperAgent（简称 **SA**，仓库名 `lazyhz-superagent`）是面向个人的本地 Agent 工作台。在 CODING 的 BUG 单下发出 `@SA 请排查……` 是首版约定的任务入口。
 
 目标架构中，Router 使用 DeepSeek API，负责分发和必要的重新分派。SA 用 Assignment 记录每个 Task 由哪个 Worker 实体负责。首版执行适配器通过专用 Codex CLI 启动 App Server，使用个人订阅额度运行 Worker 会话。Worker 负责具体任务的提问、结果和交付请求，SA 校验后经适配器执行。CODING 经统一信源管线接入。SA 保存业务状态并据此续办任务，可选的 Trace 模块提供本地执行轨迹回看。详见[人类概览](openspec/changes/establish-codex-superagent/overview.md)、[技术设计](openspec/changes/establish-codex-superagent/design.md)和[模块流转图](public/architecture.html#module-flow)。
@@ -116,7 +118,7 @@ Python 后台启动时从当前项目（或 `--project-dir`）的 `.sa/repositor
 python -m unittest -v tests.test_repository_workflow
 ```
 
-手动演示时，将两仓登记在 `projects.demo`，在演示 BUG 描述中输入以下两行，指令填「修这张 BUG」或「修这张 BUG，只改前端」。`repo:` 行供 DemoWorker 模拟排查依据，真实 Codex Worker 根据收到的 BUG 材料提出仓库请求。DemoWorker 不执行真实模型修复；容器读写与命令的实际验收见下文，真实业务 BUG 的修复与 MR 交付仍待联调。
+手动演示时，将两仓登记在 `projects.demo`，在演示 BUG 描述中输入以下两行，指令填「修这张 BUG」或「修这张 BUG，只改前端」。`repo:` 行供 DemoWorkerRuntime 模拟排查依据，真实 Codex Worker 根据收到的 BUG 材料提出仓库请求。DemoWorkerRuntime 不执行真实模型修复；容器读写与命令的实际验收见下文，真实业务 BUG 的修复与 MR 交付仍待联调。
 
 ```text
 repo:editor-web 编辑器需要显示生成进度
@@ -195,7 +197,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 | SIWC 登录、账号与订阅权限校验、凭据保护和续期 | [认证模块](sa/auth/) |
 | 启动或恢复 Codex 会话，接入另一种 Worker 实现 | [WorkerRuntime 接口与执行适配器](sa/workers/) |
 | 工作区工具授权、独立 clone、执行结果持久化 | [工作区工具](sa/tasks/workspace_tools.py)、[工作区管理](sa/tasks/workspaces.py) |
-| Docker 生命周期、容器读写与资源限制 | [执行器](sa/workers/docker.py)、[环境配置](sa/workers/environments.py) |
+| Docker 生命周期、容器读写与资源限制 | [执行器](sa/execution/docker.py)、[环境配置](sa/execution/environments.py) |
 
 ## TypeScript 原型
 

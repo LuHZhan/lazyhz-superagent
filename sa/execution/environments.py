@@ -1,4 +1,4 @@
-"""Validated, local execution profiles. Credentials never belong in a profile."""
+"""Validated SA execution profiles. Credentials never belong in a profile."""
 
 from __future__ import annotations
 
@@ -45,7 +45,8 @@ class EnvironmentCatalog:
             raise ValueError(f"无法读取执行环境配置：{exc}") from None
         records = config.get("environments")
         if not isinstance(records, dict):
-            raise ValueError("执行环境配置需要 environments 表")
+            # 配置内容无效，保留 CLI 统一捕获的 ValueError；不是调用参数类型错误。
+            raise ValueError("执行环境配置需要 environments 表")  # noqa: TRY004
         environments = {}
         for key, data in records.items():
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", key) or not isinstance(data, dict):

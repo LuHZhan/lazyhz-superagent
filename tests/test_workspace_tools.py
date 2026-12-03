@@ -11,8 +11,9 @@ from sa.routing.router import RoutingDecision
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
-from sa.workers.demo import DemoWorker
+from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import WorkerOutput, WorkerToolDeferred
+from sa.workers.worker import Workers
 from tests.test_repository_workflow import git
 from tests.test_service import command
 
@@ -37,10 +38,10 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.router = Mock()
         self.router.route.return_value = RoutingDecision("new", None, "新任务")
         self.worker = Mock()
-        permission_worker = DemoWorker()
+        permission_worker = DemoWorkerRuntime()
         self.worker.interpret_permissions.side_effect = permission_worker.interpret_permissions
         self.worker.read_permissions.side_effect = permission_worker.read_permissions
-        self.service = TaskService(self.store, self.router, self.worker, RepositoryCatalog({"project": repos}))
+        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), RepositoryCatalog({"project": repos}))
         self.service.workspaces.source_projects["coding:team/project"] = "project"
         self.service.workspaces.clone_root = self.root / "workspaces"
         self.executor = Mock()

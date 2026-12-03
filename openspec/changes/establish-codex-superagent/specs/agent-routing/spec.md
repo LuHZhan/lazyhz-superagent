@@ -338,3 +338,25 @@ SA SHALL 按 Task 的有效授权向 Worker 提供工具访问范围。Runtime S
 - ROUTE-01：同任务普通补充信息直接进入 Worker 队列；未知归属或必要重新分派经过 Router；任务内授权变化由 Worker 理解并经 SA 校验。验收包括 Router 调用次数、重复投递、暂停/关闭和授权限制。
 - ROUTE-02 的后续机制：分发原则已确认；具体广播调度、Worker 自主退订及交回 Router 的条件仍待决定。统一交付与对外回复按 DELIVERY-01 执行。
 - CTX-01：按 Inline / Spill 保存摘要与可续读引用，保留完整指令和权限约束；Chain of Recall 沿关联 ID 读取。验收包括跨任务隔离、长文本续读、失效引用、预算及持久化恢复。
+
+### Requirement: WORKER-01 独立 Worker 执行生命周期
+
+SA SHALL 通过 Worker 执行与恢复已委派任务。每个 Worker SHALL 持有独立 Runtime；共享授权或工具服务 SHALL NOT 使会话、活动进程或执行身份混用。
+
+#### Scenario: 两个 Worker 同时执行
+- WHEN 两项任务分别委派给不同 Worker
+- THEN 各自创建独立 Runtime 并允许并行执行，同一 Worker 的并发执行或恢复请求被拒绝。
+- AND 关闭其中一个 Worker 不关闭另一个的 Runtime；后台关闭尝试清理全部实例。
+
+#### Scenario: 工具调用必须属于当前委派
+- WHEN Worker 通过 Runtime 调用工作区工具
+- THEN SA 核对 Task、Worker、Assignment、当前执行编号及有效权限。
+- AND 模型不能通过参数切换到其他任务；权限改变后不能沿用旧授权快照。
+
+#### Scenario: 后台重启恢复
+- WHEN 后台重新加载已有 Worker 的任务
+- THEN 按持久身份重建 Runtime 并恢复原 Session，校验 Task 与工具登记，不自动重发投递不确定的输入。
+
+#### Scenario: 权限解释与执行隔离
+- WHEN Worker 解释本人指令中的权限意图
+- THEN 使用独立上下文和会话，不提供普通执行历史或工作区工具；SA 校验保存结果。

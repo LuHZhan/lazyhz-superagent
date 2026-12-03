@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from sa.errors import BackendError
-from sa.workers.codex import CodexWorker, _AccessBlocked, _auth_problem
+from sa.workers.codex import CodexWorkerRuntime, _AccessBlocked, _auth_problem
 from sa.workers.runtime import DeliveryUncertain
 
 
@@ -107,7 +107,7 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.auth = FakeAuth()
-        self.worker = CodexWorker(sys.executable, self.root / "home", self.root / "work",
+        self.worker = CodexWorkerRuntime(sys.executable, self.root / "home", self.root / "work",
                                   auth=self.auth, model="test-model")
         self.addCleanup(self.worker.close)
         self.task = {"id":"task-a", "issue":"123", "title":"test", "description":"sample"}
@@ -180,7 +180,7 @@ class SiwcRuntimeTests(unittest.TestCase):
                 # New Worker represents a fresh app lifetime; no test clears a real gate.
                 self.worker.close()
                 self.auth = FakeAuth()
-                self.worker = CodexWorker(sys.executable, self.root / mode / "home", self.root / mode / "work",
+                self.worker = CodexWorkerRuntime(sys.executable, self.root / mode / "home", self.root / mode / "work",
                                           auth=self.auth, model="test-model")
                 self.addCleanup(self.worker.close)
                 previous = self.methods().count("turn/start")
@@ -326,7 +326,7 @@ class SiwcRuntimeTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.worker.close()
                 self.auth = FakeAuth()
-                self.worker = CodexWorker(sys.executable, self.root / change / "home", self.root / change / "work",
+                self.worker = CodexWorkerRuntime(sys.executable, self.root / change / "home", self.root / change / "work",
                                           auth=self.auth, model="test-model")
                 self.addCleanup(self.worker.close)
                 acknowledged = threading.Event()

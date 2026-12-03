@@ -10,7 +10,8 @@ from sa.sources.coding.source import CodingConfig, CodingSource, command
 from sa.sources.pipeline import SourcePipeline
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
-from sa.workers.demo import DemoWorker
+from sa.workers.demo import DemoWorkerRuntime
+from sa.workers.worker import Workers
 
 
 def issue(code, assignee=7, status=1):
@@ -34,7 +35,7 @@ class CodingTests(unittest.TestCase):
     def open_source(self):
         self.store = Store(self.directory)
         self.addCleanup(self.store.close)
-        self.service = TaskService(self.store, DemoRouter(), DemoWorker())
+        self.service = TaskService(self.store, DemoRouter(), Workers(lambda identity, tools: DemoWorkerRuntime()))
         self.source = CodingSource(self.config, self.store, SourcePipeline(self.service))
 
     def scan(self, pages, comments, details=None):
@@ -157,7 +158,7 @@ class AccountSettingsTests(unittest.TestCase):
         self.project = Path(temp.name)
         self.store = Store(self.project / "state")
         self.addCleanup(self.store.close)
-        self.pipeline = SourcePipeline(TaskService(self.store, DemoRouter(), DemoWorker()))
+        self.pipeline = SourcePipeline(TaskService(self.store, DemoRouter(), Workers(lambda identity, tools: DemoWorkerRuntime())))
 
     def write_settings(self, author, assignees):
         (self.project / ".env.local").write_text(

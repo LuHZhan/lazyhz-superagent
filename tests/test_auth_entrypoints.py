@@ -115,7 +115,8 @@ class AuthenticationEntrypoints(unittest.TestCase):
                 self.assertEqual(snapshot['authentication']['email'], 'owner@example.test')
                 self.assertNotIn('token', json.dumps(snapshot['authentication']))
                 runtime = Mock(auth_restart_required=True)
-                app.worker = runtime
+                app.workers.factory = lambda identity, tools: runtime
+                app.workers.get({"id": "task", "workerId": "worker", "assignmentId": "assignment"})
                 self.assertTrue(app.snapshot()['authentication']['restartRequired'])
                 app.auth.status.side_effect = RuntimeError('private error body')
                 failed = app.snapshot()['authentication']

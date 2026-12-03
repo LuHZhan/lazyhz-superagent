@@ -51,6 +51,11 @@ class RecordingWorker:
         self.closed = True
 
 
+def configure_worker(worker, tools):
+    worker.set_tools(tools)
+    return worker
+
+
 @contextmanager
 def local_workbench(root, worker=None, *, mode="worker", execution="docker"):
     worker = worker or RecordingWorker()
@@ -61,11 +66,11 @@ def local_workbench(root, worker=None, *, mode="worker", execution="docker"):
     auth = Mock()
     auth.status.return_value = {"authenticated": True, "planAuthorized": True, "suspended": False}
     with (
-        patch("sa.app.CodexWorker", return_value=worker) as constructor,
+        patch("sa.app.CodexWorkerRuntime", side_effect=lambda *args, **kwargs: configure_worker(worker, args[3])) as constructor,
         patch("sa.app.siwc_auth", return_value=auth) as authentication,
         patch("sa.app.DeepSeekRouter") as deepseek,
         patch("sa.app.CodingSource.from_env") as coding,
-        patch("sa.workers.docker.DockerExecutor") as docker,
+        patch("sa.execution.docker.DockerExecutor") as docker,
     ):
         app = Application(mode, root / "state", env, project_root=root)
         try:
@@ -114,8 +119,8 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             self.assertTrue(state["canCreateLocalTask"])
             self.assertEqual([item["id"] for item in state["localProjects"]], ["acceptance"])
             self.assertEqual(state["workspaceExecution"], "docker")
-            constructor.assert_called_once()
-            self.assertIsNotNone(worker.tools)
+            constructor.assert_not_called()
+            self.assertIsNone(worker.tools)
             _, result = request(server, "/api/tasks", self.payload())
             await_task(server, "waiting", result["taskId"])
             self.assertIsNotNone(worker.tools)

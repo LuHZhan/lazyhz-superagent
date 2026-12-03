@@ -1,13 +1,27 @@
 # 首轮信道原型进度
 
-- [x] 同步项目命名 LazyHz SuperAgent、简称 SA、仓库名 `lazyhz-superagent` 和 CODING 输入口令 `@SA`。
-- [x] 实现并验证 CODING 用新口令受理指令，覆盖本人有效评论、无正文及口令仅为其他单词前缀的情况。
-
 ## 2026-12-04 本地工作台直接访问
 
 - [x] 本人确认暂时移除工作台随机访问密钥；同步 README、人类概览、技术设计和 UI-03 规格，保留 loopback、Host/Origin、任务授权及 SIWC 边界。
 - [x] 移除 Python 和旧 Node 原型的本地 token 生成与校验，工作台裸 URL 直接可用；前端不保存或发送该凭据，并清理旧缓存和旧密钥 fragment。
 - [x] 工作台 Host/Origin 拒绝、原任务问答与续办、旧 Node 原型 HTTP 集成、TypeScript 构建、JS 语法和修改 Python 文件 Ruff 检查通过；验证过程未新增模型请求。Trace 独立页面和扩展的验收随后记录。
+
+## 执行基础设施目录归属
+
+- [x] Docker 执行器、环境配置、容器文件程序迁到 `sa/execution/`，同步应用、工具层和测试引用。
+- [x] Python 打包清单与人类/技术文档同步，运行逻辑及持久状态路径不变。
+- [x] 迁移相关回归 50 项：49 项通过、1 项环境条件跳过；独立源码副本离线构建 wheel，新目录完整、旧模块不在包内，隔离导入通过。迁移前后可执行 AST 一致；未调用真实订阅或启动真实 Docker。
+
+## 2026-12-03 Worker / Runtime 分层
+
+- [x] 新增顶层 Worker，TaskService 经 Worker 执行与恢复；CodexWorkerRuntime / DemoWorkerRuntime 实现统一接口。
+- [x] 每 Worker 按需创建独立 Runtime，身份与会话绑定校验，执行互斥及独立关闭。
+- [x] 工具服务由 SA 持有，通过绑定身份的接口回调；保留实时权限、幂等和权限解释隔离。
+- [x] 同步概览、技术设计、WORKER-01 行为规格和架构图。
+- [x] 拆分前完整工作区的历史回归：244 项，4 项条件跳过；随后新增的应用工厂独立实例测试及后端回归 15 项通过。真实订阅、真实 Docker 和未安装 Trace 扩展的专属验收未在本轮执行。
+
+- [x] 同步项目命名 LazyHz SuperAgent、简称 SA、仓库名 `lazyhz-superagent` 和 CODING 输入口令 `@SA`。
+- [x] 实现并验证 CODING 用新口令受理指令，覆盖本人有效评论、无正文及口令仅为其他单词前缀的情况。
 
 ## 2026-12-03 本地真实 Worker 工作台
 

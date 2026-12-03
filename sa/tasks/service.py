@@ -13,7 +13,8 @@ from ..errors import BackendError
 from ..repositories import RepositoryCatalog
 from ..routing.router import Router
 from ..sources.trigger import Trigger
-from ..workers.runtime import DeliveryUncertain, WorkerOutput, WorkerRuntime
+from ..workers.runtime import DeliveryUncertain, WorkerOutput
+from ..workers.worker import Workers
 from .store import Store, identifier, now
 from .workspaces import PREPARE, TaskWorkspaces
 
@@ -39,11 +40,11 @@ def _block_reason(db: sqlite3.Connection, instance: str, issue: str, initial: bo
 
 
 class TaskService:
-    def __init__(self, store: Store, router: Router, worker: WorkerRuntime,
+    def __init__(self, store: Store, router: Router, workers: Workers,
                  repositories: RepositoryCatalog | None = None):
         self.store = store
         self.router = router
-        self.worker = worker
+        self.workers = workers
         self.workspaces = TaskWorkspaces(store, repositories)
         # The routing thread owns dispatch order; producers only persist inputs and signal it.
         self.route_ready = threading.Event()
@@ -255,7 +256,7 @@ class TaskService:
                 return False
             snapshot = self.store.task_view(db, task)
             self.workspaces.worker_context(task, snapshot, db)
-        output = self.worker.read_turn(snapshot, event["native_session"], event["native_turn"])
+        output = self.workers.get(snapshot).recover(snapshot, event["native_session"], event["native_turn"])
         if output is None:
             return False
         self._validate_output(output)
@@ -320,10 +321,7 @@ class TaskService:
 
         with self.store.transaction() as db:
             _, event, view, before = snapshot(db)
-        confirm = getattr(self.worker, "confirm_interrupted", None)
-        if not callable(confirm):
-            raise BackendError("此 Worker 不支持只读确认中断回合，不能重新发送")
-        if confirm(view, event["native_session"], expected_turn_id) is not True:
+        if self.workers.get(view).confirm_interrupted(view, event["native_session"], expected_turn_id) is not True:
             raise BackendError("原回合尚未确认中断、历史不完整或已有执行内容，不能重新发送")
         with self.store.transaction() as db:
             task, event, _, current = snapshot(db)
@@ -349,7 +347,7 @@ class TaskService:
                 return False
             batch = dict(batch)
             snapshot = self.store.task_view(db, task)
-        value = self.worker.read_permissions(snapshot, batch["native_session"], batch["native_turn"])
+        value = self.workers.get(snapshot).read_permissions(snapshot, batch["native_session"], batch["native_turn"])
         if value is None:
             return False
         with self.store.transaction() as db:
@@ -410,7 +408,8 @@ class TaskService:
                            (session_id, native_turn_id, task_id, run.id))
 
         try:
-            answer = self.worker.run_turn(run.task, run.text, run.task["threadId"], save_session)
+            worker = self.workers.get(run.task)
+            answer = worker.execute(run.task, run.text, save_session)
             self._validate_output(answer)
         except Exception as error:  # noqa: BLE001 - Preserve uncertain delivery for every backend failure.
             with self.store.transaction() as db:
@@ -497,9 +496,7 @@ class TaskService:
                 db.execute("UPDATE permission_batches SET native_session=?,native_turn=COALESCE(?,native_turn) WHERE id=?",
                            (session_id, turn_id, batch["id"]))
         try:
-            interpreter = getattr(self.worker, "interpret_permissions", None)
-            if not callable(interpreter):
-                raise BackendError("此 Worker 尚不支持权限意图解析，工作区操作已暂停")
+            interpreter = self.workers.get(run.task).interpret_permissions
             # The execution session/history and BUG description are intentionally
             # absent from context. The runtime only uses task for identity binding.
             identity = {key: run.task[key] for key in ("id", "workerId", "assignmentId")}

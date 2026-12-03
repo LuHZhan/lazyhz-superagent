@@ -7,7 +7,7 @@ import json
 import threading
 from pathlib import Path
 
-from ..workers.docker import WorkspaceMount
+from ..execution.docker import WorkspaceMount
 from ..workers.runtime import WorkerOutput, WorkerToolDeferred
 from .store import now
 from .workspaces import _config_identity

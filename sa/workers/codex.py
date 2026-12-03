@@ -24,8 +24,8 @@ from .runtime import (
     SessionRecorder,
     WorkerOutput,
     WorkerToolDeferred,
-    WorkerTools,
 )
+from .tools import WorkerTools
 
 if TYPE_CHECKING:
     from ..auth import SiwcAuth
@@ -355,7 +355,7 @@ class _StdioSession:
                         await asyncio.to_thread(finish, task)
 
 
-class CodexWorker:
+class CodexWorkerRuntime:
     def __init__(self, binary: str, home: Path, workspace: Path, tools: WorkerTools | None = None,
                  *, auth: "SiwcAuth | None" = None, model: str | None = None):
         self.binary = str(binary)

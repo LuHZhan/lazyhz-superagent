@@ -1,5 +1,21 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+## WORKER-01：顶层 Worker 与独占 Runtime（2026-12-03）
+
+- `sa/workers/worker.py`：`Worker` 封装身份校验、会话绑定检查、执行/恢复互斥及关闭；`Workers` 使用工厂按 Worker ID 延迟创建实例，拒绝不同身份复用同一 Runtime。进程重启后由 Task 持久记录重建对象。当前一个 Worker 绑定一项 Task/Assignment，变更委派必须使用新 Worker 身份。
+- `sa/workers/runtime.py`：`WorkerRuntime` 为执行能力协议，包括原生回合执行、读取、独立权限解释与关闭。它不是额外转发实例。
+- `sa/workers/codex.py`：`CodexWorkerRuntime` 管理专属进程集合和 Codex 协议；`DemoWorkerRuntime` 为演示实现。Application 在工厂中注入账号服务和模型，每个 Worker 的工作目录按 Worker ID 散列分开。账号服务与 SA 专用 Codex home 仍共享，原会话登记记录保留。
+- `sa/workers/tools.py`：`WorkerIdentity` 为不可变的 Task/Worker/Assignment 绑定；`BoundWorkerTools` 在 definitions/call/finish/recover 入口检查该绑定。SA 的 WorkspaceTools 仍负责实时权限、执行编号、操作去重和 Docker 执行。每个 Runtime 构造时获得专属工具包装，Turn 内冻结工具定义和处理器，不共享可变的“当前 Worker”。
+- `sa/execution/`：SA 自有执行基础设施，包含 DockerExecutor、EnvironmentCatalog 和容器内文件程序；Application 组装，WorkspaceTools 调用，不依赖 WorkerRuntime。Python 打包清单包含 `sa.execution`。旧 `sa.workers.docker/environments/container_files` 导入路径移除，仓内调用与测试同步迁移；外部本地脚本如有使用须更新导入路径。执行行为和持久数据路径保持不变。 迁移验证：50 项相关回归，49 项通过、1 项条件跳过；离线 wheel 内容及隔离导入检查通过，三个模块的可执行 AST 与迁移前一致。
+- TaskService 不再直接调用 Runtime；通过 `Workers.get(snapshot)` 获取 Worker，调用 execute/recover 等接口。任务状态、输入受理、授权应用和会话保存事务仍在 TaskService/Store；Worker 的记录回调额外核对会话一致性，不维护第二套业务数据库。
+- Worker 的同一时刻只允许一个执行或恢复操作；不同 Worker 可以并发。close 不等待执行锁，调用其 Runtime.close 中断活动进程。Workers.close 尝试关闭全部实例；Application 最后关闭执行器、调度器和 Store。
+- 权限解释只向 Runtime 提供身份及独立权限上下文，不含普通执行 Session、工单正文或工具入口。解析结果仍交 SA 权限服务校验，不由 Worker 自批。
+- 现有 Thread/Turn ID、工具 manifest、数据库 Schema 和 uncertain 恢复语义不变。恢复不主动重发，明确确认中断且没有执行内容后才接受用户续办。
+
+验证覆盖独立实例、跨身份工具拒绝、同 Worker 并发拒绝、独立关闭、会话绑定、权限上下文隔离及工作台重启恢复。共享授权退出仍由授权服务统一失效，各 Runtime 检查有效授权并停止各自进程；本轮不新增账号机制。
+
+拆分前完整工作区的历史验证：`python -m unittest discover -v -s tests -p "test_*.py"` 共 244 项、4 项跳过；新增应用工厂测试后，`tests.test_worker` 与 `tests.test_backends` 共 15 项通过。首次沙箱内 Git 测试因 `NtCreateDirectoryObject ... 0xC0000022` 无法创建 MSYS 对象，改在获准的外部环境运行后通过；没有修改权限断言。4 项跳过包括未安装 Trace 扩展的条件项与未启用真实 Docker 的验收。真实订阅调用未执行。
+
 LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 TypeScript 入口均识别独立的 `@SA` 口令及其后的非空要求。
 
 ### 首轮实现入口
@@ -24,7 +40,7 @@ Python 信源和本地核对脚本共用个人令牌读取入口。进程和文�
 
 ### UI-03 本地真实 Worker 工作台（2026-12-03）
 
-**配置与进程。** `--mode worker` 使用 CodexWorker、SA 独立 SIWC 及 Docker 工具，要求启用 Docker 工作区。`--project-dir` 决定 `.sa/repositories.toml`、`.sa/environments.toml` 和 `.env.local` 的读取根；`--data-dir` 决定 Store、执行目录与任务 clone 的位置，默认使用 `state_root()/worker`。两项路径各有职责，配置根不授予模型任意目录访问。`demo`、`worker`、`live` 默认分开保存数据；已有独立验收记录不隐式导入，也不复制桌面 Codex 会话。可并行保留 4310 演示和 4311 本地真实工作台。
+**配置与进程。** `--mode worker` 通过 Worker 使用 CodexWorkerRuntime、SA 独立 SIWC 及 Docker 工具，要求启用 Docker 工作区。`--project-dir` 决定 `.sa/repositories.toml`、`.sa/environments.toml` 和 `.env.local` 的读取根；`--data-dir` 决定 Store、执行目录与任务 clone 的位置，默认使用 `state_root()/worker`。两项路径各有职责，配置根不授予模型任意目录访问。`demo`、`worker`、`live` 默认分开保存数据；已有独立验收记录不隐式导入，也不复制桌面 Codex 会话。可并行保留 4310 演示和 4311 本地真实工作台。
 
 **输入流转。** `/api/state` 返回 `canCreateLocalTask` 与 `localProjects`，项目列表只包含当前 catalog 中有仓库的项目 ID 和用途描述。经 loopback、Host、Origin 校验的 `POST /api/tasks` 提交 `eventId`、`project`、`title`、`instruction` 及可选 `description`。服务端从配置核对项目并生成 `Trigger(source=local, source_instance=local:<project>, thread_id=local:<eventId>, actor_id=owner)`，不信任浏览器指定身份或任意宿主路径。`owner` 为个人本地部署的来源约定，不构成用户身份认证。随后经 SourcePipeline、TaskService 持久化，由 Scheduler 处理。LocalRouter 只为明确的新建输入返回 `new`，不调用模型；外部信源的语义归属仍保留原 Router 路径。
 
@@ -154,7 +170,7 @@ Router 可返回新任务分派、已有任务归属、必要的重新分派或�
 | 对象 | 由谁提供，持有什么 | 对外操作 |
 | --- | --- | --- |
 | 入口与装配 | Python 后台入口创建共享 Store、Router 适配器、Worker 运行时适配器、任务服务和 Scheduler。CODING 轮询与 localhost HTTP 处理器接入同一任务服务 | 两个入口各自核验来源并转换为 Trigger，交给 `TaskService.accept(trigger)`。读取任务使用查询入口 |
-| `TaskService` | 通过构造函数接收 Store、Router 和 WorkerRuntime。集中处理任务规则与状态变化 | 受理输入、应用分派决定、领取可执行任务并推进一轮、保存问题或结果 |
+| `TaskService` | 通过构造函数接收 Store、Router 和 Workers；执行与恢复只调用顶层 Worker。集中处理任务规则与状态变化 | 受理输入、应用分派决定、领取可执行任务并推进一轮、保存问题或结果 |
 | `Router` 接口 | 由入口注入。首版内部通过 HTTPS 调用 DeepSeek API | `route(context)` 返回 `RoutingDecision`。任务服务检查决定并记录委派 |
 | Scheduler | 持有任务服务的引用，管理并发名额与唤醒 | 有名额时调用任务服务领取并运行一个已获准的回合。问题已保存并进入等待时释放名额 |
 | Worker 实体与 `WorkerRuntime` 接口 | Assignment 关联 Task 和受派 Worker。入口注入运行时接口，首版连接由 Codex CLI 启动的 App Server | `run_turn(...)` 使用本次委派、`WorkerInput` 和可选的 `SessionRef`。适配器经 stdio 创建或恢复会话并启动 Turn，将会话引用、运行状态及 `WorkerOutput` 交回 SA |
@@ -308,7 +324,7 @@ Router 仅负责分发和必要的重新分派，不作为每个 Turn 的后置�
 
 Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共操作只需发起任务、提交答复和接收状态、问题或结果。首版由 Codex 适配器实现这些操作。后续适配器按用例声明实际能力。
 
-**代码执行隔离（AUTH-02）。** SA 依据 Task 当前授权确定各仓可读、可写范围；WorkerRuntime 内部组合执行器落实边界。已实现并验证受控工作区工具的 Docker 隔离。其他后端仍按相同职责另行适配，Codex 原生宿主工具的旁路验证按用户约定暂缓。
+**代码执行隔离（AUTH-02）。** SA 依据 Task 当前授权确定各仓可读、可写范围；SA 的 WorkspaceTools 和 DockerExecutor 在实际执行位置落实边界，Runtime 只传递工具请求与结果。已实现并验证受控工作区工具的 Docker 隔离。其他后端仍按相同职责另行适配，Codex 原生宿主工具的旁路验证按用户约定暂缓。
 
 **Docker 首版范围。** Windows 宿主上的 SA 负责授权、Git 和资源回收，Linux 容器运行获准的文件与命令操作。已验证 Python 镜像、两仓读写、禁止联网和实际子进程终止。联网安装、跨容器网络、VS Code 调试接管、端口预览、Windows 容器、GUI 和预热池均为后续范围，不包含在本次通过的验收中。
 

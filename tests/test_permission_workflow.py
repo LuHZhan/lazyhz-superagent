@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import unittest
 from contextlib import closing
+from unittest.mock import Mock
 from uuid import uuid4
 
 import tests.test_workspace_tools as fixtures
@@ -14,6 +15,7 @@ from sa.tasks.service import TaskService
 from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
+from sa.workers.worker import Workers
 from tests.test_service import command
 
 
@@ -103,7 +105,7 @@ class PermissionWorkflow(unittest.TestCase):
         self.store.close()
         self.store = Store(self.root / "state")
         self.addCleanup(self.store.close)
-        self.service = TaskService(self.store, self.router, self.worker, catalog)
+        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), catalog)
         self.service.workspaces.source_projects["coding:team/project"] = "project"
         self.service.workspaces.clone_root = self.root / "workspaces"
         self.tools = WorkspaceTools(self.service.workspaces, self.executor)

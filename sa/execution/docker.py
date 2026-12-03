@@ -1,4 +1,4 @@
-"""Task-scoped Linux execution. Only this trusted host component uses Docker."""
+"""Task-scoped Linux execution owned by SA, independent of Worker runtimes."""
 
 from __future__ import annotations
 

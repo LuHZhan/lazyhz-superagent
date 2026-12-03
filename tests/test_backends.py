@@ -10,7 +10,7 @@ from unittest.mock import patch
 from sa.errors import BackendError
 from sa.routing.deepseek import DeepSeekRouter
 from sa.routing.router import RoutingDecision
-from sa.workers.codex import CodexWorker
+from sa.workers.codex import CodexWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 
 
@@ -108,7 +108,7 @@ class CodexTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)
-        self.worker = CodexWorker(sys.executable, root / "home", root / "work")
+        self.worker = CodexWorkerRuntime(sys.executable, root / "home", root / "work")
         self.addCleanup(self.worker.close)
         self.task = {"id": "a", "issue": "1", "title": "BUG", "description": "现场信息"}
 

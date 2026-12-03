@@ -1,5 +1,19 @@
 # LazyHz SuperAgent 第一版范围与方向
 
+## Worker 分层与独立执行实例（2026-12-03）
+
+SA 的任务管理只通过顶层 Worker 执行与恢复：Worker → WorkerRuntime 接口 → CodexWorkerRuntime 实现。每个 Worker 持有独立 Runtime，管理自己的活动进程；关闭一个 Worker 不关闭其他 Worker。Runtime 按需创建，同一 Worker 继续任务时复用该实例；后台重启后按持久身份重建对象，恢复原生会话。
+
+Worker 核对 Task、Assignment 和会话归属；TaskService 仍持有任务状态与事务。Workers 仅负责查找、创建和关闭 Worker，不是另一层模型。账号授权、全局并发调度、工具服务可以共享；模型上下文和活动进程不共享。独立 Python Runtime 实例不等于独立操作系统沙箱。
+
+工具路径为 Codex App Server → CodexWorkerRuntime → 绑定 Worker 身份的工具接口 → SA WorkspaceTools → DockerExecutor。Runtime 处理协议，SA 校验实时授权并执行工具；Docker 不属于 Runtime 内部。工具定义按 Turn 固定，工具权限每次检查。权限解释保持独立无工具会话。
+
+执行基础设施统一放在 `sa/execution/`：`docker.py` 管理容器和命令，`environments.py` 校验环境配置，`container_files.py` 提供容器内文件操作程序。它们由 SA 工具层使用，不属于 `workers/` 或 Codex Runtime；此次只迁移目录和引用，不改变权限、挂载、状态目录或执行行为。
+
+首版仍每个 Turn 启动一个 App Server 进程，结束后关闭；Session 跨进程保留。运行实例保留到后台关闭，后续可按需回收空闲实例；不新增进程池，不迁移数据库，不改变动态工具 Schema。这里描述本轮重构，不能替代真实订阅和 Docker 的重新联调验收。
+
+项目简称 **SA**，仓库名定为 `lazyhz-superagent`。你在 CODING 的 BUG 单下用 `@SA` 加上具体要求发起任务，例如 `@SA 帮我排查读档崩溃`。这是输入口令，发回 BUG 单的评论署名沿用 `SAC：`。
+
 ## 2026-11-26 当前架构与职责
 
 Source/Channel、Assignment、Session/Turn、Outbox/Delivery Receipt 已确认，定义见根目录 GLOSSARY.md。Router 只负责分发和必要的重新分派；Worker 负责具体任务的提问、结果和交付请求；SA 校验后执行。此决定替换早期“Router 统筹交付与回复”的职责分配。
@@ -190,7 +204,7 @@ flowchart TD
     A -->|权限不足，原任务只问一次| U[localhost 待答问题]
     U --> A
     A -->|获准后准备| G[宿主受控 Git\n每 Task、每仓独立 clone / 基线 SHA]
-    G --> R[WorkerRuntime 内部\nDocker 执行器]
+    G --> R[SA 工具执行层\nDockerExecutor]
     A -->|已有授权的读写与命令| R
     R --> C[本 Task 的 Linux 容器\n逐仓 ro / rw，独立临时目录]
     C -->|工具结果、日志与改动| O[Worker 形成任务结果]

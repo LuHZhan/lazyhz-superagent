@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from sa.app import Application
 from sa.auth import AccessGrant
 from sa.web import Workbench
-from sa.workers.codex import CodexWorker
+from sa.workers.codex import CodexWorkerRuntime
 from tests.test_backends import PEER
 from tests.test_coding import comment, issue
 from tests.test_workbench import await_task, request
@@ -93,7 +93,7 @@ class ChannelRoundtrip(unittest.TestCase):
             provider = 'openai_chatgpt_plan' if auth_mode == 'siwc' else 'openai'
             with (patch("http.client.HTTPSConnection", side_effect=https_peer),
                   patch("sa.app.siwc_auth", return_value=auth),
-                  patch.object(CodexWorker, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok", provider]) as turns):
+                  patch.object(CodexWorkerRuntime, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok", provider]) as turns):
                 with live_workbench(root / "data", env) as server:
                     before = await_task(server, "waiting")
                     self.assertEqual((before["source"], before["instruction"]), ("coding", "排查读档"))

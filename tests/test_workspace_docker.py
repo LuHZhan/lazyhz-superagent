@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from sa.execution.docker import DockerExecutor, WorkspaceMount
+from sa.execution.environments import Environment, EnvironmentCatalog
 from sa.web import Workbench
-from sa.workers.docker import DockerExecutor, WorkspaceMount
-from sa.workers.environments import Environment, EnvironmentCatalog
 from sa.workers.runtime import WorkerOutput
 from tests import test_permission_workflow as permission_fixtures
 from tests import test_workspace_tools as fixtures
