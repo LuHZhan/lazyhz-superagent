@@ -1,3 +1,24 @@
+// Trace is independently installable. Both pages share only this local appearance preference.
+function bindAppearance() {
+  const root = document.documentElement;
+  if (!root) return;
+  const button = document.getElementById('appearance');
+  const key = 'sa-appearance';
+  function apply(value) {
+    const dark = value === 'dark';
+    root.dataset.theme = dark ? 'dark' : 'light';
+    button.setAttribute('aria-pressed', String(dark));
+    button.title = dark ? '切换浅色外观' : '切换深色外观';
+  }
+  try { apply(localStorage.getItem(key)); } catch { apply('light'); }
+  button.onclick = () => {
+    apply(root.dataset.theme === 'dark' ? 'light' : 'dark');
+    try { localStorage.setItem(key, root.dataset.theme); } catch { /* Current page only. */ }
+  };
+  window.addEventListener('storage', event => { if (event.key === key) apply(event.newValue); });
+}
+bindAppearance();
+
 const $ = id => document.getElementById(id);
 const preview = new URLSearchParams(location.search).get('preview') === '1';
 $('preview-bar').hidden = !preview;
@@ -11,7 +32,7 @@ if (/^[a-f0-9]{64}$/i.test(hash)) {
 }
 const labels = { queued: '排队中', running: '执行中', waiting: '等待回复', completed: '本轮完成', paused: '已暂停', uncertain: '待核对', failed: '失败' };
 const outcomes = { queued: '任务正在排队。', running: 'SA 正在处理这项任务。', completed: '本轮已完成，可在上方查看对话记录。', paused: '任务已暂停。', uncertain: '需要核对原会话的执行结果。', failed: '本次执行失败。' };
-const roles = { user: '你', assistant: 'SA', system: '系统' };
+const roles = { user: '你', assistant: 'SuperAgent', system: '系统' };
 let tasks = [];
 const selectionKey = preview ? 'sa-preview-selected-task' : 'sa-selected-task';
 const viewKey = selectionKey + '-view';
@@ -184,6 +205,49 @@ function openTask(id) {
   $('chat-title').focus({ preventScroll: true });
 }
 
+let recentSnapshot, recentView = '';
+for (const button of document.querySelectorAll('[data-view]')) {
+  button.onclick = () => {
+    recentView = button.dataset.view;
+    for (const view of document.querySelectorAll('[data-view]')) view.setAttribute('aria-pressed', String(view === button));
+    renderRecent();
+  };
+}
+function renderRecent() {
+  const matching = recentView ? tasks.filter(task => task.status === recentView) : tasks;
+  const recent = matching.map(task => {
+    const last = task.messages.at(-1);
+    const stamp = new Date(last?.at).getTime();
+    return {
+      id: task.id, title: task.title, issue: task.issue, status: task.status,
+      at: Number.isFinite(stamp) ? stamp : 0,
+      excerpt: last?.text?.slice(0, 160).replace(/\s+/g, ' ').trim() || '',
+    };
+  }).reverse().sort((a, b) => b.at - a.at);
+  if (!recentView) recent.splice(5);
+  $('card-check').hidden = !tasks.some(t => t.reconcilable || t.retryable);
+  const signature = JSON.stringify([recentView, recent]);
+  if (signature === recentSnapshot) return;
+  recentSnapshot = signature;
+  const list = document.createDocumentFragment();
+  for (const task of recent) {
+    const row = node('button', '', 'recent-row');
+    row.type = 'button';
+    row.onclick = () => openTask(task.id);
+    row.title = task.title;
+    const date = task.at ? new Date(task.at) : null;
+    const time = node('time', date ? date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+    if (date) time.dateTime = date.toISOString();
+    const copy = node('span', '', 'recent-copy');
+    copy.append(node('span', task.title, 'recent-title'));
+    if (task.excerpt && task.excerpt !== task.title) copy.append(node('span', task.excerpt, 'recent-excerpt'));
+    row.append(copy, node('small', task.issue), node('span', labels[task.status] ?? task.status, 'badge ' + task.status), time);
+    list.append(row);
+  }
+  if (!recent.length) list.append(node('p', recentView === 'waiting' ? '没有等待回复的任务' : recentView === 'running' ? '没有正在执行的任务' : '还没有任务', 'list-empty'));
+  $('recent-tasks').replaceChildren(list);
+}
+
 function renderList() {
   const query = $('task-search').value.trim().toLowerCase();
   const filter = $('task-filter').value;
@@ -284,8 +348,11 @@ function renderMessages(task, switched) {
     const date = new Date(message.at);
     const time = node('time', date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }));
     time.title = date.toLocaleString('zh-CN');
+    if (message.role === 'assistant') byline.append($('assistant-mark').content.cloneNode(true));
     byline.append(node('span', roles[message.role] ?? message.role), time);
-    item.append(node('div', message.text, 'message-body'), byline);
+    const body = node('div', message.text, 'message-body');
+    if (message.role === 'user') item.append(body, byline);
+    else item.append(byline, body);
     fragment.append(item);
   }
   if (appendOnly) $('messages').append(fragment);
@@ -353,12 +420,15 @@ function render() {
   if (switched) $('action-feedback').textContent = '';
   displayedTask = task?.id;
   renderList();
+  if (!task) renderRecent();
   $('start-page').hidden = Boolean(task);
   $('detail').hidden = !task;
   $('go-home').setAttribute('aria-pressed', String(!task));
   $('task-heading').hidden = !task;
   $('issue').textContent = task ? `${task.source.toUpperCase()} / ${task.issue}` : '';
   $('chat-title').textContent = task?.title ?? '任务对话';
+  $('chat-title').title = task?.title ?? '';
+  $('current-title').textContent = task?.title ?? '';
   $('status').hidden = !task;
   $('status').className = `badge ${task?.status ?? ''}`;
   $('status').textContent = labels[task?.status] ?? task?.status ?? '';
@@ -426,14 +496,15 @@ async function refresh() {
     $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', worker: '真实 Codex Worker · 使用已授权订阅', live: 'DeepSeek Router · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
     canCreate = ['preview', 'demo'].includes(runtimeMode) || (realWorker && data.canCreateLocalTask === true && localProjects.length > 0);
     $('start-mode').textContent = realWorker ? '真实 Codex · 使用订阅额度' : canCreate ? '演示任务' : '信源任务';
-    $('executor-name').textContent = realWorker ? 'Codex Worker · Docker 工作区' : preview ? '本地模拟执行器' : 'SA 工作区';
-    $('online-dot').hidden = Boolean(data.sourceError);
+    $('start-form').hidden = !canCreate;
+    $('new-task').hidden = $('create-shortcut').hidden = !canCreate;
+    $('start-notice').hidden = canCreate || (!realWorker && tasks.length > 0);
     $('start-hint').textContent = realWorker
-      ? canCreate ? '选择仓库项目后发送任务；真实工具结果和权限请求会显示在对话中' : '尚无可用的仓库项目，请先配置 repositories.toml 中的项目和仓库'
-      : canCreate ? '可直接开始演示对话，也可以继续已有任务' : '从左侧选择已接入的任务，继续与 SA 对话';
-    $('hint-action').textContent = canCreate ? '任务详情' : '查看任务';
+      ? '请在 repositories.toml 配置项目和仓库后创建任务。'
+      : '当前工作区从信源接收任务。选择一项任务查看进展或回复。';
+    $('hint-action').textContent = '选择任务';
     $('start-text').disabled = !canCreate || creating;
-    $('start-text').placeholder = realWorker ? canCreate ? '描述要处理的问题、预期结果和允许修改的范围…' : '请先配置可用的仓库项目' : canCreate ? '聊聊你的想法，或交给 SA 一件事' : '请选择已有任务，进入对话后回复 SA';
+    $('start-text').placeholder = realWorker ? canCreate ? '描述要处理的问题、预期结果和允许修改的范围…' : '请先配置可用的仓库项目' : canCreate ? '描述任务、复现步骤或预期结果…' : '请选择已有任务，进入对话后回复 SA';
     $('start-details').hidden = !canCreate;
     $('start-project-field').hidden = $('project-hint').hidden = $('create-project-field').hidden = !realWorker;
     $('start-project').disabled = $('create-project').disabled = !realWorker || !canCreate || creating;
@@ -469,7 +540,9 @@ async function refresh() {
     }
     $('notice').textContent = data.sourceError || '';
     $('total').textContent = tasks.length;
-    $('counts').textContent = `${tasks.filter(t => t.status === 'waiting').length} 待回复 · ${tasks.filter(t => t.status === 'running').length} 执行中`;
+    $('waiting-count').textContent = tasks.filter(t => t.status === 'waiting').length || '';
+    const running = tasks.filter(t => t.status === 'running').length;
+    $('counts').textContent = running ? running + ' 执行中' : '';
     if (selected && !tasks.some(task => task.id === selected)) {
       selected = tasks.find(task => task.mergedTaskIds?.includes(selected))?.id
         ?? [...tasks].reverse().find(task => task.status === 'waiting')?.id ?? tasks.at(-1)?.id;
@@ -481,7 +554,7 @@ async function refresh() {
     $('notice').textContent = `${error.message} 工作台暂时无法获取最新状态。`;
     if (!tasks.length) {
       $('start-hint').textContent = '工作区暂时未连接';
-      $('online-dot').hidden = true;
+      $('start-notice').hidden = false;
       $('empty-title').textContent = '暂时无法读取任务';
       $('empty-description').textContent = '';
     }
@@ -587,6 +660,7 @@ function openCreateForm() {
   $('create').showModal();
 }
 $('new-task').onclick = showHome;
+$('create-shortcut').onclick = openCreateForm;
 $('empty-create').onclick = openCreateForm;
 function collapseList(collapsed) {
   $('workbench').classList.toggle('list-collapsed', collapsed);
@@ -594,7 +668,7 @@ function collapseList(collapsed) {
   $('toggle-list').setAttribute('aria-expanded', String(!collapsed));
   $('toggle-list').setAttribute('aria-label', label);
   $('toggle-list').title = label;
-  if (collapsed) $('browse-tasks').focus();
+  (collapsed ? $('browse-tasks') : $('toggle-list')).focus({ preventScroll: true });
 }
 $('toggle-list').onclick = () => collapseList(true);
 function showHome() {
@@ -618,10 +692,10 @@ function updateStartSend() {
   $('start-send').disabled = !canCreate || creating || !$('start-text').value.trim();
 }
 $('go-home').onclick = $('thread-home').onclick = showHome;
-$('browse-tasks').onclick = $('home-list').onclick = $('choose-task').onclick = () => browseTasks();
+$('browse-tasks').onclick = () => collapseList(false);
+$('home-list').onclick = $('choose-task').onclick = () => browseTasks();
 $('waiting-tasks').onclick = () => browseTasks('waiting');
 $('connection-info').onclick = () => {
-  browseTasks();
   $('mode').parentElement.open = true;
   $('mode').focus();
 };
@@ -638,13 +712,8 @@ $('filter-tasks').onclick = () => {
   renderList();
 };
 $('task-search').oninput = $('task-filter').onchange = renderList;
-$('hint-action').onclick = $('card-new').onclick = () => canCreate ? openCreateForm() : browseTasks();
+$('hint-action').onclick = () => browseTasks();
 $('start-details').onclick = openCreateForm;
-$('card-continue').onclick = () => {
-  const task = tasks.findLast(t => t.status === 'waiting') ?? tasks.at(-1);
-  if (task) openTask(task.id);
-  else browseTasks();
-};
 $('card-check').onclick = () => {
   const task = tasks.findLast(t => t.reconcilable || t.retryable);
   if (task) openTask(task.id);

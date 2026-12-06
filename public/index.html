@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>LazyHz SuperAgent · 任务工作台</title>
+  <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body class="chat-page">
-  <svg class="icon-library" aria-hidden="true"><defs><linearGradient id="sa-ink" x2="1" y2="1"><stop stop-color="#4d6bfe"/><stop offset="1" stop-color="#8b70b1"/></linearGradient>
+  <svg class="icon-library" aria-hidden="true"><defs>
+    <symbol id="i-sa" viewBox="0 0 56 56"><path d="M32 8H21c-11 0-15 13-5 17l9 4c10 4 6 17-4 17H8M26 46 42 11l9 35M33 33h15" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8 M5 10v10h5v-6h4v6h5V10"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><path d="M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 15.5l5 5 M18 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0"/></symbol>
@@ -23,34 +25,37 @@
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 20V4 M5 11l7-7 7 7"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16 M4 12h16"/></symbol>
     <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-trace" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v6 M12 7v1"/></symbol>
   </defs></svg>
   <div id="notice" class="notice" role="status"></div>
   <main class="chat-layout" id="workbench">
-    <nav class="app-dock" aria-label="工作台导航">
-      <button type="button" class="icon-btn" id="go-home" aria-label="工作台首页" title="工作台首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg></button>
-      <button type="button" class="icon-btn" id="browse-tasks" aria-label="所有任务" title="所有任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg></button>
-      <a class="icon-btn" href="/architecture" aria-label="系统架构" title="系统架构"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg></a>
-      <button type="button" class="icon-btn" id="waiting-tasks" aria-label="等待回复的任务" title="等待回复的任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-shield"></use></svg></button>
-      <button type="button" class="icon-btn" id="connection-info" aria-label="接入状态" title="接入状态"><svg class="ui-icon" aria-hidden="true"><use href="#i-info"></use></svg></button>
-      <span class="dock-avatar" aria-label="LazyHz SuperAgent">S</span>
-    </nav>
     <aside class="rail" id="task-sidebar" aria-label="任务列表">
       <div class="rail-brand">
-        <h1><a class="brand strip-mark" href="/"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg> SuperAgent</a></h1>
-        <button type="button" class="icon-btn" id="toggle-list" aria-label="收起任务列表" title="收起任务列表" aria-controls="task-sidebar" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-panel"></use></svg></button>
-        <button id="back-chat" class="mobile-back" type="button">返回 ›</button>
+        <h1><a class="brand strip-mark" href="/"><svg class="ui-icon" aria-hidden="true"><use href="#i-sa"></use></svg> SuperAgent</a></h1>
+        <button type="button" class="icon-btn" id="search-tasks" aria-label="搜索任务" title="搜索任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg></button>
+        <button type="button" class="icon-btn" id="new-task" aria-label="新对话" title="新对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg></button>
+        <button id="back-chat" class="mobile-back" type="button">返回</button>
       </div>
-      <div class="rail-tools"><button id="new-task" type="button"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg> 新对话</button><button type="button" class="icon-btn" id="search-tasks" aria-label="搜索任务" title="搜索任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg></button><button type="button" class="icon-btn" id="filter-tasks" aria-label="筛选任务" title="筛选任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-filter"></use></svg></button></div>
+      <nav class="app-dock" aria-label="工作台导航">
+        <button id="go-home" title="工作台首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg><span>工作台</span></button>
+        <button id="waiting-tasks" title="等待回复的任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg><span>等待回复</span><small id="waiting-count"></small></button>
+        <a href="/architecture" title="系统架构"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>系统架构</span></a>
+      </nav>
+      <div class="rail-summary">
+        <h2>任务 <span id="total">—</span></h2>
+        <span id="counts"></span>
+        <button type="button" class="icon-btn" id="filter-tasks" aria-label="筛选任务" title="筛选任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-filter"></use></svg></button>
+      </div>
       <input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索标题或任务编号" hidden>
       <select id="task-filter" aria-label="任务状态" hidden><option value="">全部状态</option><option value="waiting">等待回复</option><option value="running">执行中</option><option value="failed">失败</option><option value="uncertain">待核对</option><option value="completed">本轮完成</option></select>
-      <div class="rail-summary">
-        <h2>任务列表 <span id="total">—</span></h2>
-        <span id="counts"></span>
-      </div>
       <div class="task-list" id="tasks"></div>
       <footer class="rail-foot">
-        <a class="mobile-architecture" href="/architecture">系统架构 ↗</a>
+        <div class="rail-controls">
+          <button type="button" class="icon-btn" id="connection-info" aria-label="接入状态" title="接入状态"><svg class="ui-icon" aria-hidden="true"><use href="#i-info"></use></svg></button>
+          <button id="appearance" type="button" aria-label="深色外观" aria-pressed="false" title="切换深色外观"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor"/></svg></button>
+          <button type="button" class="icon-btn" id="toggle-list" aria-label="收起任务列表" title="收起任务列表" aria-controls="task-sidebar" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-panel"></use></svg></button>
+        </div>
         <a href="/?preview=1" id="preview-link">预览示例工作台 <span aria-hidden="true">↗</span></a>
         <div class="preview-bar" id="preview-bar" hidden><b>Mock 预览</b><a href="/">退出预览 ↗</a></div>
         <details><summary id="mode">正在连接</summary>
@@ -60,41 +65,41 @@
         </details>
       </footer>
     </aside>
-    <section class="start-page" id="start-page" aria-label="新对话">
-      <button type="button" class="mobile-back" id="home-list">☰ 任务列表</button>
+    <button type="button" id="browse-tasks" class="icon-btn expand-rail" aria-label="展开任务列表" title="展开任务列表"><svg class="ui-icon" aria-hidden="true"><use href="#i-panel"></use></svg></button>
+    <section class="start-page" id="start-page" aria-label="工作台">
+      <header class="workspace-bar"><button type="button" class="mobile-back" id="home-list">任务列表</button><h2>工作台</h2><button id="create-shortcut" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建任务</button></header>
       <div class="start-content">
-        <header class="welcome"><svg class="sa-sign" viewBox="0 0 56 56" aria-hidden="true"><path d="M32 8H21c-11 0-15 13-5 17l9 4c10 4 6 17-4 17H8M26 46 42 11l9 35M33 33h15" fill="none" stroke="url(#sa-ink)" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/></svg><div><h2>SuperAgent</h2><p>从一项任务，开始对话。</p></div></header>
-        <div class="start-notice"><svg class="ui-icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span id="start-hint">正在读取工作区</span><button id="hint-action" type="button">查看任务</button></div>
-        <div class="context-strip"><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span id="executor-name">SA 工作区</span><span class="online-dot" id="online-dot" hidden></span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><button id="choose-task" type="button"><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg> 选择任务</button></div>
-        <form id="start-form" class="input-box">
+        <div class="start-notice" id="start-notice"><span id="start-hint">正在读取工作区…</span><button id="hint-action" type="button">查看任务</button></div>
+        <form id="start-form" class="input-box" hidden>
           <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-describedby="project-hint" disabled></select></label>
           <p id="project-hint" class="muted project-hint" hidden>Worker 只能使用所选项目中已配置的仓库，额外权限会在任务内询问。</p>
-          <textarea id="start-text" aria-label="新任务指令" maxlength="12000" rows="2" placeholder="聊聊你的想法，或交给 SA 一件事" required disabled></textarea>
-          <div class="input-tools"><button type="button" class="icon-btn" id="start-details" aria-label="填写详细任务信息" title="填写详细任务信息"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg></button><span id="start-mode"></span><span class="key-hint">Ctrl / ⌘ + Enter</span><button id="start-send" type="submit" class="send-arrow" aria-label="发送新任务" disabled><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button></div>
+          <textarea id="start-text" aria-label="新任务指令" maxlength="12000" rows="2" placeholder="描述任务、复现步骤或预期结果…" required disabled></textarea>
+          <div class="input-tools">
+            <button type="button" id="start-details" title="填写标题、描述和指令"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>详细任务</button>
+            <span id="start-mode"></span><span class="key-hint">Ctrl / ⌘ + Enter</span>
+            <button id="start-send" type="submit" class="send-arrow" aria-label="发送新任务" disabled><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button>
+          </div>
         </form>
         <p id="start-error" class="error" role="status"></p>
-        <div class="start-cards">
-          <button type="button" class="start-card" id="card-new"><span class="card-top"><span class="card-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-stars"></use></svg></span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></span><strong>排查问题</strong><span>描述复现步骤和预期结果，交给 SA 开始排查。</span><small>描述 · 复现 · 排查</small></button>
-          <button type="button" class="start-card" id="card-continue"><span class="card-top"><span class="card-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></span><strong>继续任务</strong><span>打开已有对话，补充信息或查看最近的执行进展。</span><small>任务 · 对话 · 回复</small></button>
-          <button type="button" class="start-card" id="card-check"><span class="card-top"><span class="card-icon"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg></span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></span><strong>核对执行结果</strong><span>查看中断或失败的任务，核对结果并恢复执行。</span><small>记录 · 核对 · 恢复</small></button>
-        </div>
+        <section class="recent" aria-labelledby="recent-heading">
+          <header><h3 id="recent-heading">我的任务</h3><button type="button" id="card-check" hidden>处理最近异常</button><button type="button" id="choose-task">全部任务 <svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></button></header>
+          <div class="views" role="group" aria-label="任务视图"><button data-view="" aria-pressed="true">最近</button><button data-view="waiting" aria-pressed="false">等待回复</button><button data-view="running" aria-pressed="false">执行中</button></div>
+          <div id="recent-tasks"></div>
+        </section>
       </div>
     </section>
     <section hidden class="conversation" id="detail" aria-label="当前任务对话">
       <header class="chat-header">
         <button type="button" id="show-list" class="mobile-back">‹ 任务列表</button>
         <button id="thread-home" type="button" class="icon-btn" aria-label="返回首页" title="返回首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg></button>
-        <strong>任务对话</strong>
+        <div class="chat-heading" id="task-heading" hidden><small id="issue"></small><span id="status" class="badge" hidden></span><span id="current-title"></span></div>
         <button type="button" id="show-materials" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg><span id="material-label">任务材料</span></button>
-        <a id="task-trace" href="/trace" hidden>执行 Trace ↗</a>
+        <a id="task-trace" href="/trace" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-trace"></use></svg>执行记录</a>
         <details id="thread-info" hidden><summary>会话信息</summary><code id="thread-id"></code></details>
       </header>
       <div class="transcript" id="transcript" tabindex="0" aria-label="消息历史">
         <div class="reading-column">
-          <header class="chat-heading" id="task-heading" hidden>
-            <h2 id="chat-title" tabindex="-1">任务对话</h2>
-            <div class="heading-meta"><small id="issue"></small><span id="status" class="badge" hidden></span></div>
-          </header>
+          <h2 id="chat-title" tabindex="-1">任务对话</h2>
           <details class="repository-list" id="materials" open hidden>
             <summary id="material-count">任务材料</summary>
             <ul id="material-entries"></ul>
@@ -105,6 +110,7 @@
             <p id="empty-description"></p>
             <button type="button" id="empty-create" hidden>＋ 创建演示任务</button>
           </div>
+          <template id="assistant-mark"><svg class="ui-icon" aria-hidden="true"><use href="#i-sa"></use></svg></template>
           <div id="messages" role="log" aria-label="任务消息" aria-relevant="additions"></div>
           <details class="repository-list" id="repository-list" open hidden>
             <summary id="repository-count">任务仓库</summary>
@@ -131,9 +137,9 @@
           </div>
           <form id="reply-form" hidden>
             <textarea aria-label="回复 SA" aria-keyshortcuts="Control+Enter Meta+Enter" id="reply-text" rows="1" maxlength="12000" required placeholder="补充信息，继续这项任务…"></textarea>
-            <div class="input-tools"><span>回复 SA</span><span class="key-hint">Ctrl / ⌘ + Enter</span><button type="submit" id="send" class="send-arrow" aria-label="发送并继续"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button></div>
+            <button type="submit" id="send" class="send-arrow" aria-label="发送并继续"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button>
           </form>
-          <details id="editing-note" hidden><summary>编辑计时</summary>Trace 根据输入事件估算编辑时长。失焦或间隔超过 5 秒时分段，每次答复最多保留最近 128 段。</details>
+          <div class="reply-help"><details id="editing-note" hidden><summary>编辑计时</summary>Trace 根据输入事件估算编辑时长。失焦或间隔超过 5 秒时分段，每次答复最多保留最近 128 段。</details><span>Ctrl / ⌘ + Enter 发送</span></div>
           <div class="task-outcome" id="outcome" hidden>
             <p id="outcome-text"></p>
             <button type="button" id="recovery" hidden></button>
