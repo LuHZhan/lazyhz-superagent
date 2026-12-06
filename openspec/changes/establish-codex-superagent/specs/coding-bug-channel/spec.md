@@ -4,6 +4,28 @@
 
 ## ADDED Requirements
 
+### Requirement: MATERIAL-01 工单图片作为任务材料
+
+SA SHALL 在受理时保存附件引用并立即显示 Task，随后通过已配置的信源读取有界图片内容。Worker SHALL 同时获得材料清单及已成功读取的图片输入，失败和不支持的附件 SHALL 明确呈现为未读取。
+
+#### Scenario: 图片读取、查看与续办
+
+- WHEN 工单描述或有效指令包含可核对的 CODING 图片
+- THEN 后台经官方接口读取，工作台通过绑定 Task 的本地 URL 查看，Worker 收到图片内容。
+- AND 凭据和远端签名下载地址不进入公开任务字段；Task 归并或重启后附件保留，重复图片不重复占名额。
+
+#### Scenario: 附件无法安全读取
+
+- WHEN 附件超出数量/大小限制、类型不支持、权限不足或不能核对与原文的对应关系
+- THEN 明确显示 failed 或 unsupported 及原因，不把链接声称为已分析内容；任务文字部分仍可按授权处理。
+- AND 新指令再次涉及失败材料时可按新的引用重试，已保存图片保持原快照。
+
+#### Scenario: 旧任务数据兼容
+
+- GIVEN 旧事件未保存附件字段
+- WHEN 同一答复重试或后台恢复
+- THEN 按空附件清单兼容，保持事件身份、幂等和原会话不变。
+
 ### Requirement: 受理本人发出的指令
 
 SA SHALL 监听一个指定的 CODING 项目，按账号 ID 核对评论作者和 BUG 处理人。只有本人账号 `CODING_AUTHOR_ID` 可以发出有效指令。`CODING_ASSIGNEE_IDS` 须包含本人，去重后允许 1～2 个处理人 ID。SA SHALL 保留评论 ID 和受理时的指令正文。

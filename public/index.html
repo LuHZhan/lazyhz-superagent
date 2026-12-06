@@ -85,6 +85,7 @@
         <button type="button" id="show-list" class="mobile-back">‹ 任务列表</button>
         <button id="thread-home" type="button" class="icon-btn" aria-label="返回首页" title="返回首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg></button>
         <strong>任务对话</strong>
+        <button type="button" id="show-materials" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg><span id="material-label">任务材料</span></button>
         <a id="task-trace" href="/trace" hidden>执行 Trace ↗</a>
         <details id="thread-info" hidden><summary>会话信息</summary><code id="thread-id"></code></details>
       </header>
@@ -94,6 +95,10 @@
             <h2 id="chat-title" tabindex="-1">任务对话</h2>
             <div class="heading-meta"><small id="issue"></small><span id="status" class="badge" hidden></span></div>
           </header>
+          <details class="repository-list" id="materials" open hidden>
+            <summary id="material-count">任务材料</summary>
+            <ul id="material-entries"></ul>
+          </details>
           <div class="chat-empty" id="empty">
             <span class="empty-mark" aria-hidden="true">SA</span>
             <h2 id="empty-title">正在读取任务</h2>

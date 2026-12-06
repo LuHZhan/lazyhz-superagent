@@ -1,5 +1,33 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+<a id="coding-live-acceptance"></a>
+## 真实 CODING 信道验收（2026-12-04，首轮已提问）
+
+以下是首轮提问时的历史快照。本次修复验收已核对原任务完成、6 条消息、原 Session 保留；4315 加载新后台并补齐图片后，原 Task 记录未变化，没有重新调用模型。任务材料验收与真实多模态推理验收分开，见 MATERIAL-01。
+
+- 独立 `live` 后台运行于本机 4315，使用新的业务数据目录和 SA 专属 Codex home；Router 使用实际 DeepSeek API，Worker 使用现有 SIWC 授权、CLI 0.166.0 和 `gpt-6.1-sol`。Trace 扩展启用，工作区工具关闭，本轮限于工单材料分析与 localhost 问答。
+- 首轮未产生任务时，`tasks=[]` 且 Trace 事件数为 0。只读核对真实工单后确认：新评论通过作者、口令和监听开始时间检查，但工单处理人不在本机名单中。按已确认的两位处理人范围补齐配置，保留单一本人指令作者；账号配置下一轮重新读取后，原评论自动受理，未重发或人工插入 Task。
+- 已观察到一个 `task.accepted`、一次 DeepSeek `router.completed` 和一次 Codex 提问；状态为 `waiting`，Task、Worker、Assignment、原生 Session 和待答问题均已持久化。Trace 共 90 条记录，包含 Router/Worker 各一条 `model.request` 和 `model.response`；无丢弃，有 1 条请求截断和 1 条脱敏记录，页面保留相应标记。请求诊断仍属于客户端构造内容，不能据此宣称服务端完整上下文可见。
+- 本地证据保存在 Git 忽略目录 `.sa/checks/coding-live-20261204/acceptance-summary.json`，业务数据库与 Trace 数据库位于该目录下的 `data/`；凭据不进入验收文档。待本人在 localhost 回答后，再核对同 Task/Worker/Assignment/Session、新 Turn、准确复述与结果，不将首轮提问计为完整续办通过。
+- 当前轮询按处理人过滤后仍逐张读取评论，范围扩大后单轮可能超过 60 秒；任务会在评论受理事务提交后出现，不必等待整轮扫描或 Router 完成。当前工作台缺少监听范围、筛选原因和扫描进度的直接展示；后续改进应让“尚未受理”和“已受理、正在执行”可区分。
+
+<a id="coding-acceptance-gaps"></a>
+### 联调差异修复：附件（Trace 计时与展示后续提交，2026-12-04）
+
+用户先要求记录，随后明确“开始修复”，并将前端交给“优化前端”Chat。此节取代此前“暂不修复”的状态，不授权重跑已完成任务或外部代码交付。
+
+#### MATERIAL-01 / 差异 01：CODING 图片只保留引用
+
+- **原因与证据**：原 `CodingSource` 仅把 `description` 字符串传入 Trigger，真实描述为 `![image.png](/api/km/v1/.../external/imagePreview?...)`；Codex Turn 只有 text 输入，因此 Worker 没有图片。直接以个人 Token GET imagePreview 返回 `oauth_user_scope_error`（当前 scope 不支持访问此 API）。
+- **官方入口**：使用 `DescribeIssueFileUrl(ProjectName,IssueCode)` 查询描述图片和附件下载信息；评论材料可用 `QueryComment=true`。`DescribeIssueAttachmentPreSignedUrl` 是上传能力，不是下载入口。[CODING OpenAPI](https://coding.net/help/openapi)
+- **流转**：`CodingSource` 无网络解析描述/当前指令的 Markdown、HTML img 引用 → `Trigger.attachments` → `TaskService.accept` 在受理事务保存 `task_attachments` 元数据 → Worker 执行前 `TaskMaterials.prepare` 在事务外调用信源 downloader → 将成功图片保存为 SQLite BLOB → WorkerRuntime 接收公开材料清单及内部图片字节。不会为附件下载阻塞初次受理；下载占用该次执行准备时间。
+- **持久化与归并**：与 `tasks.sqlite3` 共用事务表。身份由来源实例、BUG、正文来源、源地址组成；评论图片额外绑定 commentId。名称、排序、图片数量不是身份。Router 归并时搬迁附件并去重；已读取的内容保留快照，失败材料以新指令的引用信息重试。旧 Trigger 数据缺少 attachments 时默认为空，保持旧答复重试的幂等性。
+- **公开接口**：`task.attachments[] = {id,name,kind,status,mimeType,size,url,error}`。状态为 pending/ready/failed/unsupported；仅 ready 返回同源 `/api/tasks/{taskId}/attachments/{id}`，API 同时核对 Task 与附件归属，保留 loopback、Host/Origin、no-store、nosniff。签名地址、Token、图片字节不在公开任务 JSON 中。
+- **下载边界**：凭据只发 CODING OpenAPI；下载只接受已核验的 CODING 腾讯 COS HTTPS 域名，不带 Authorization/Cookie，不跟随重定向；校验大小、Content-Type 与文件签名。单张 8 MiB，任务最多自动读取 8 项且总量 32 MiB；超限、未知格式、普通文件均明确显示未读取，不静默充当成功。当前多张 KM 图片没有可靠映射时失败，不能按 API 数组序号猜图；单图仍核对当前原文未变化，评论图核对 commentId。
+- **Codex 输入**：以 CLI 0.166.0 本地生成的 `v2/UserInput.ts` 为协议依据，通过 `turn/start.input` 的 `image` 项附带 data URL；清单与用户文字放在 text 项，失败图片没有 image 项。当前为有界的整组图片随 Turn 输入，可能重复消耗图像上下文额度；不依赖已禁用的 view_image 工具。后续其他 Runtime 自行适配同一材料字节，不要求它们实现 Codex 协议。
+- **Trace**：图片 data URL 在采集时替换为 `[IMAGE PAYLOAD OMITTED]`；实际 Codex 请求超过 rollout 2 MiB 限额时仍保留元数据及 `payload_unavailable_or_over_limit` 标记，不把缺失正文称为完整请求。Codex 原生私有会话/原始诊断仍可能保留实际输入。
+- **验收边界**：真实 BUG 4617 官方接口下载为 PNG、2,229,218 字节；离线协议测试验证新会话与原会话续办均发送图片内容。新增真实图片推理尚未执行。非图片文件提取、OCR 与通用任意 URL 下载不在本次实现范围。
+
 ## WORKER-01：顶层 Worker 与独占 Runtime（2026-12-03）
 
 - `sa/workers/worker.py`：`Worker` 封装身份校验、会话绑定检查、执行/恢复互斥及关闭；`Workers` 使用工厂按 Worker ID 延迟创建实例，拒绝不同身份复用同一 Runtime。进程重启后由 Task 持久记录重建对象。当前一个 Worker 绑定一项 Task/Assignment，变更委派必须使用新 Worker 身份。
@@ -573,7 +601,7 @@ CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及
 | 创建评论 | `CreateIssueComment` | Content、IssueCode、ProjectName、ParentId；文档将 ParentId 标为必填，顶层评论取值需验证，不直接假设可省略；未列原生幂等键 |
 | 修改事项 | `ModifyIssue` | 可改 StatusId、AssigneeId、标签等；能力存在不表示第一版应开放给 Worker |
 | 读取项目配置 | `DescribeProjectIssueTypeList`、`DescribeProjectIssueStatusList`、`DescribeProjectIssueFieldList` | 官方目录列出，可用于核对自定义事项类型、工作流及属性；不硬编码每个项目的状态 ID |
-| 附件 | `DescribeIssueFileUrl`、`DescribeIssueAttachmentPreSignedUrl` | 官方目录列出下载地址和预签名信息能力；具体字段、有效期及权限待联调 |
+| 附件 | `DescribeIssueFileUrl`、`DescribeIssueAttachmentPreSignedUrl` | DescribeIssueFileUrl 用于下载信息；DescribeIssueAttachmentPreSignedUrl 用于上传，不能作下载入口；实际图片接入见 MATERIAL-01 |
 | 活动记录 | `DescribeIssueLogList`、`DescribeIssueStatusChangeLogList` | 官方目录列出，可用于核对操作人与状态变化；不把“仅按状态更新时间查询”误作所有变化的增量接口 |
 
 来源：[列表](https://coding.net/help/openapi#/operations/DescribeIssueListWithPage)、[详情](https://coding.net/help/openapi#/operations/DescribeIssue)、[评论读取](https://coding.net/help/openapi#/operations/DescribeIssueCommentList)、[评论创建](https://coding.net/help/openapi#/operations/CreateIssueComment)、[修改事项](https://coding.net/help/openapi#/operations/ModifyIssue)。操作页经浏览器实际展开核对，未发送其 API 测试请求。

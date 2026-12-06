@@ -44,6 +44,9 @@ def sanitize(value: Any, *, max_chars: int = 32_768, max_nodes: int = 512,
 
     def text(item: str) -> str:
         nonlocal remaining_chars
+        if item.lower().startswith("data:image/"):
+            result.redacted = True
+            return "[IMAGE PAYLOAD OMITTED]"
         # 先对有限前缀执行正则，防止超长模型输出占用业务线程。
         budget = max(0, min(max_string, remaining_chars))
         clipped = item[:budget]

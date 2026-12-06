@@ -112,6 +112,15 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
             return
+        attachment_match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/attachments/([a-zA-Z0-9_-]+)", path)
+        if self.command == "GET" and attachment_match:
+            material = app.service.materials.read(*attachment_match.groups())
+            if material is None:
+                self._json(404, {"error": "附件不存在或尚未读取"})
+                return
+            mime, content = material
+            self._response(200, content, mime)
+            return
         trace_match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/trace", path)
         if self.command == "GET" and trace_match:
             if not app.trace.health()["enabled"]:

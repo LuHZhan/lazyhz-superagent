@@ -132,6 +132,7 @@ class Application:
                            if mode == "live" else None)
             if self.source:
                 self.service.workspaces.source_projects[self.source.config.source_instance] = self.source.config.project
+                self.service.materials.loaders[self.source.config.source_instance] = self.source.fetch_attachment
             elif mode == "demo":
                 self.service.workspaces.source_projects["demo"] = "demo"
             elif mode == "worker":

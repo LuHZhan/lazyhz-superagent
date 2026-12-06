@@ -13,6 +13,11 @@ from sa_trace.redact import REDACTED, sanitize
 
 
 class TraceTest(unittest.TestCase):
+    def test_image_payload_is_omitted(self):
+        result = sanitize({"url": "data:image/png;base64," + "A" * 100_000})
+        self.assertEqual(result.value["url"], "[IMAGE PAYLOAD OMITTED]")
+        self.assertTrue(result.redacted)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

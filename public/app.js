@@ -212,6 +212,60 @@ function renderList() {
   if (focused) Array.from($('tasks').children).find(row => row.dataset.task === focused)?.focus({ preventScroll: true });
 }
 
+// The server supplies local material handles. Never navigate to links embedded in issue text.
+function materialPath(taskId, file) {
+  if (file.status !== 'ready' || ![taskId, file.id].every(id =>
+    typeof id === 'string' && id && !/[\\/]/.test(id) && id !== '.' && id !== '..')) return null;
+  const expected = '/api/tasks/' + encodeURIComponent(taskId) + '/attachments/' + encodeURIComponent(file.id);
+  return file.url === expected ? expected : null;
+}
+
+let materialSnapshot;
+function renderMaterials(task, switched) {
+  const files = Array.isArray(task?.attachments) ? task.attachments : [];
+  const snapshot = JSON.stringify([task?.id, files]);
+  if (snapshot === materialSnapshot) return;
+  materialSnapshot = snapshot;
+  $('materials').hidden = $('show-materials').hidden = !files.length;
+  if (switched) $('materials').open = true;
+  $('material-label').textContent = $('material-count').textContent = '任务材料 · ' + files.length;
+  const states = { pending: '准备中', ready: '可用', failed: '获取失败', unsupported: '暂不支持' };
+  const fragment = document.createDocumentFragment();
+  for (const file of files) {
+    const row = node('li');
+    const name = file.name || '未命名附件';
+    const url = materialPath(task.id, file);
+    const state = file.status === 'ready' && !url ? '本地文件不可用' : states[file.status] || '状态未知';
+    const size = Number.isFinite(file.size) && file.size >= 0 ? file.size.toLocaleString('zh-CN') + ' B' : '';
+    row.append(node('strong', name), node('span', [state, file.mimeType, size].filter(Boolean).join(' · '), 'material-state'));
+    if (file.error) row.append(node('p', file.error, 'error'));
+    if (url) {
+      const image = file.kind === 'image' && /^image\/(png|jpeg|gif|webp)$/i.test(file.mimeType);
+      const link = node('a', image ? '查看原图' : '下载附件');
+      link.href = url;
+      if (image) {
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const previewImage = node('img');
+        previewImage.alt = name;
+        previewImage.loading = 'lazy';
+        previewImage.onerror = () => previewImage.replaceWith(node('span', '图片预览失败，可尝试打开原图。'));
+        previewImage.src = url;
+        link.append(previewImage);
+      } else link.download = name;
+      row.append(link);
+    }
+    fragment.append(row);
+  }
+  $('material-entries').replaceChildren(fragment);
+}
+
+$('show-materials').onclick = () => {
+  $('materials').open = true;
+  $('material-count').focus();
+  $('materials').scrollIntoView({ block: 'start' });
+};
+
 function renderMessages(task, switched) {
   const messages = task?.messages ?? [];
   const appendOnly = !switched && previousMessages.length <= messages.length &&
@@ -350,6 +404,7 @@ function render() {
   $('task-trace').hidden = !task || preview || !traceAvailable;
   $('task-trace').href = task ? `/trace?task=${encodeURIComponent(task.id)}` : '/trace';
   if (switched) $('thread-info').open = false;
+  renderMaterials(task, switched);
   renderRepositories(task, switched);
   renderWorkspaceOperations(task);
   renderMessages(task, switched);

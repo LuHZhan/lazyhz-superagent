@@ -17,6 +17,7 @@ from ..routing.router import Router
 from ..sources.trigger import Trigger
 from ..workers.runtime import DeliveryUncertain, WorkerOutput
 from ..workers.worker import Workers
+from .materials import TaskMaterials
 from .store import Store, identifier, now
 from .workspaces import PREPARE, TaskWorkspaces
 
@@ -49,6 +50,7 @@ class TaskService:
         self.router = router
         self.workers = workers
         self.workspaces = TaskWorkspaces(store, repositories)
+        self.materials = TaskMaterials(store)
         # The routing thread owns dispatch order; producers only persist inputs and signal it.
         self.route_ready = threading.Event()
 
@@ -91,9 +93,9 @@ class TaskService:
             old = db.execute("""SELECT task_id,data FROM events WHERE source_instance=? AND event_id=?""",
                              (trigger.source_instance, trigger.event_id)).fetchone()
             if old:
-                if is_reply and json.loads(old["data"]) != asdict(trigger):
+                if is_reply and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
                     raise ValueError("原问题已收到其他答复")
-                if trigger.source == "local" and json.loads(old["data"]) != asdict(trigger):
+                if trigger.source == "local" and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
                     raise ValueError("此请求已提交其他任务内容，请刷新后重新创建")
                 task_id = old["task_id"]
             elif is_reply:
@@ -111,6 +113,7 @@ class TaskService:
                             "paused" if blocked else "queued", blocked))
                 priority = 0
             if not old:
+                self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
                 self.store.add_message(db, task_id, "user", trigger.content)
                 db.execute("INSERT OR IGNORE INTO threads VALUES (?,?,?)",
                            (task_id, trigger.source_instance, trigger.thread_id))
@@ -215,6 +218,7 @@ class TaskService:
 
     @staticmethod
     def _merge_input(db: sqlite3.Connection, draft: str, target: str) -> None:
+        TaskMaterials.merge(db, draft, target)
         task = db.execute("SELECT * FROM tasks WHERE id=?", (target,)).fetchone()
         if task["status"] in ("paused", "failed"):
             # Keep undelivered context together with the instruction that resumes this task.
@@ -429,6 +433,9 @@ class TaskService:
                       run_id=run.id, session_id=session_id, turn_id=native_turn_id)
 
         try:
+            self.materials.prepare(task_id)
+            manifest, images = self.materials.worker_input(task_id)
+            run.task["attachments"], run.task["inputImages"] = manifest, images
             worker = self.workers.get(run.task)
             safe_emit(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
                       session_id=run.task.get("threadId"),

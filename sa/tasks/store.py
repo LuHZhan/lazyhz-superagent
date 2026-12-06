@@ -13,6 +13,9 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .materials import SCHEMA as MATERIALS_SCHEMA
+from .materials import TaskMaterials
+
 
 def identifier() -> str:
     return str(uuid.uuid4())
@@ -90,7 +93,7 @@ CREATE TABLE IF NOT EXISTS permission_batches (
     question_id TEXT, error TEXT
 );
 CREATE INDEX IF NOT EXISTS permission_batches_by_task ON permission_batches(task_id,state);
-"""
+""" + MATERIALS_SCHEMA
 
 
 class Store:
@@ -228,6 +231,7 @@ class Store:
                                   for item in repositories)
         return {
             "id": row["id"], "source": row["source"], "issue": row["issue"],
+            "attachments": TaskMaterials.view(db, row["id"]),
             "title": row["title"], "instruction": row["instruction"], "description": row["description"],
             "status": row["status"], "error": row["error"],
             "retryable": row["status"] == "failed",

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -18,3 +18,4 @@ class Trigger:
     task_id: str | None = None
     reply_to: str | None = None
     description: str = ""
+    attachments: list[dict] = field(default_factory=list)

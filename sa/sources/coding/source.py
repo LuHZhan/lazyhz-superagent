@@ -16,6 +16,7 @@ from sa.sources.pipeline import SourcePipeline
 from sa.sources.trigger import Trigger
 from sa.tasks.store import Store
 
+from .attachments import discover_materials, fetch_material
 from .env import project_values
 from .token import load_coding_token
 
@@ -131,6 +132,9 @@ class CodingSource:
     def close(self) -> None:
         self._stopped.set()
 
+    def fetch_attachment(self, reference: dict) -> tuple[str, bytes]:
+        return fetch_material(self.config, reference)
+
     def _call(self, action: str, **params: object) -> dict:
         url = urlsplit(self.config.endpoint)
         authorization = f"token {self.config.token}"
@@ -192,14 +196,14 @@ class CodingSource:
                                  PageSize=self.PAGE_SIZE, SortKey="CODE", SortValue="ASC", Conditions=conditions)
             data = payload.get("Data")
             if not isinstance(data, dict):
-                raise ValueError("CODING 工单列表缺少分页对象 Data")
+                raise ValueError("CODING 工单列表缺少分页对象 Data")  # noqa: TRY004 - 外部数据错误由轮询的 ValueError 分支处理。
             issues = _rows(data.get("List"), "Data.List")
             total_pages = int(_identifier(data["TotalPage"], "TotalPage")) if "TotalPage" in data else None
             if total_pages is not None and (total_pages < 0 or total_pages == 0 and issues):
                 raise ValueError("CODING TotalPage 与返回的工单列表不符")
-            if "PageNumber" in data and int(_identifier(data["PageNumber"], "PageNumber")) != page:
-                if issues or page != 1 or total_pages != 0:
-                    raise ValueError("CODING 返回的页码与请求不符")
+            if ("PageNumber" in data and int(_identifier(data["PageNumber"], "PageNumber")) != page
+                    and (issues or page != 1 or total_pages != 0)):
+                raise ValueError("CODING 返回的页码与请求不符")
             previous_count = len(seen_codes)
             for issue in issues:
                 if self._stopped.is_set():
@@ -256,7 +260,7 @@ class CodingSource:
                 continue
             raw = comment.get("RawContent")
             if not isinstance(raw, str):
-                raise ValueError("CODING 评论缺少可核对口令的 RawContent")
+                raise ValueError("CODING 评论缺少可核对口令的 RawContent")  # noqa: TRY004 - 保持轮询异常恢复契约。
             instruction = command(raw)
             if instruction:
                 event_id = _identifier(comment.get("CommentId"), "CommentId")
@@ -269,9 +273,13 @@ class CodingSource:
                 return
             if event_id in recorded:
                 continue
+            description = str(issue.get("Description") or "")
+            attachments = [{**reference, "issueCode": code,
+                            **({"commentId": event_id} if reference["origin"] == "comment" else {})}
+                           for reference in discover_materials(description, instruction)]
             self.service.accept(Trigger(
                 source="coding", source_instance=instance, event_id=event_id,
                 thread_id=f"{instance}/bugs/{code}", issue=code, title=str(issue.get("Name") or issue.get("Title") or f"BUG {code}"),
-                actor_id=config.author, content=instruction, description=str(issue.get("Description") or ""),
+                actor_id=config.author, content=instruction, description=description, attachments=attachments,
             ))
             recorded.add(event_id)

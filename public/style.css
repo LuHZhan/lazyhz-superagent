@@ -318,3 +318,10 @@ dialog input, dialog textarea { margin-top: 4px; }
 /* Workspace output remains readable without expanding the task column. */
 #workspace-operation-entries pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; }
 #workspace-operation-entries small { overflow-wrap: anywhere; }
+
+/* Local attachment previews retain the existing workbench layout. */
+#materials { margin-bottom: 24px; scroll-margin-top: 12px; }
+#materials summary { font-size: 16px; cursor: pointer; }
+#materials a { color: var(--blue); }
+#materials img { display: block; width: min(100%, 360px); max-height: 240px; object-fit: contain; object-position: left; margin-top: 8px; border-radius: 8px; }
+.material-state { color: var(--soft); font-size: 14px; display: block; margin: 4px 0; }
