@@ -325,3 +325,6 @@ dialog input, dialog textarea { margin-top: 4px; }
 #materials a { color: var(--blue); }
 #materials img { display: block; width: min(100%, 360px); max-height: 240px; object-fit: contain; object-position: left; margin-top: 8px; border-radius: 8px; }
 .material-state { color: var(--soft); font-size: 14px; display: block; margin: 4px 0; }
+
+#editing-note { color: var(--soft); font-size: 14px; margin-top: 8px; }
+#editing-note summary { cursor: pointer; }

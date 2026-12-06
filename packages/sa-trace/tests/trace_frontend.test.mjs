@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { collectActivities, healthDescription, mergeTraceEvents, normalizeEvent, readTracePage, tokenSummary, traceAvailable } from '../src/sa_trace/assets/trace.js';
+import { collectPhases, groupMessages, collectActivities, healthDescription, mergeTraceEvents, normalizeEvent, readTracePage, tokenSummary, traceAvailable } from '../src/sa_trace/assets/trace.js';
 
 const base = { taskId: 'task-a', runId: 'run-a', sessionId: 'session-a', component: 'worker', source: 'codex_app_server', at: '2026-12-03T10:00:00Z' };
 
@@ -211,6 +211,21 @@ test('permission session binding and deferred workspace requests retain their me
   assert.equal(request.failed, false);
 });
 
+test('Trace inherits the workbench appearance and the whole phase row selects its event', async () => {
+  const page = await tracePage([
+    { ...base, id: 1, kind: 'worker.started', data: {} },
+    { ...base, id: 2, kind: 'worker.ended', data: { status: 'returned' } },
+  ]);
+  assert.equal(page.get('appearance').getAttribute('aria-pressed'), 'true');
+  page.get('appearance').onclick();
+  assert.equal(page.appearance.get('sa-appearance'), 'light');
+  const lane = page.get('timeline-lanes').querySelectorAll('[data-phase]')[0];
+  assert.equal(lane.tag, 'button');
+  assert.ok(lane.querySelectorAll('.lane-track').length);
+  lane.click();
+  assert.equal(page.get('detail-id').textContent, '#1');
+});
+
 test('page polling preserves detail tabs and selection, and following moves only with new events', async () => {
   const observed = [
     { ...base, id: 1, kind: 'worker.started', data: {} },
@@ -310,7 +325,9 @@ async function tracePage(observed, { hash = '', responseStatus = 200 } = {}) {
     return element;
   });
   const get = id => elements.find(element => element.id === id);
+  const appearance = new Map([['sa-appearance', 'dark']]);
   const document = {
+    documentElement: new Element('html'),
     getElementById: get,
     createElement: tag => new Element(tag),
     createDocumentFragment: () => new Element('fragment'),
@@ -324,6 +341,8 @@ async function tracePage(observed, { hash = '', responseStatus = 200 } = {}) {
   const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
   runInNewContext(script.replace(/^export /gm, ''), {
     document, URL, URLSearchParams, AbortController, Intl, Date,
+    window: { addEventListener() {} },
+    localStorage: { getItem: k => appearance.get(k), setItem: (k,v) => appearance.set(k,v) },
     location: { pathname: '/trace', search: '?task=task-a', hash, href: 'http://localhost/trace?task=task-a' + hash },
     history: { replaceState(_state, _unused, url) { replacedUrls.push(url); } },
     sessionStorage: {
@@ -342,5 +361,106 @@ async function tracePage(observed, { hash = '', responseStatus = 200 } = {}) {
     },
   });
   await flush();
-  return { get, requests, removedStorage, replacedUrls, async tick() { for (const callback of callbacks) callback(); await flush(); } };
+  return { get, appearance, requests, removedStorage, replacedUrls, async tick() { for (const callback of callbacks) callback(); await flush(); } };
 }
+
+const delta = (id, value, extra = {}) => ({ ...base, id, kind: 'protocol.receive', turnId: 't',
+  data: { method: 'item/agentMessage/delta', params: { itemId: 'm', delta: value } }, ...extra });
+
+test('messages retain identity across pages and use authoritative completion without duplicating text', () => {
+  const first = delta(1, '第一', { retention: { redacted: true } });
+  const events = mergeTraceEvents([first], [first, delta(2, ' 行'), delta(3, '其他', { sessionId: 's2' }),
+    delta(4, '另轮', { turnId: 't2' }), delta(5, '另项', { itemId: 'n' }), delta(6, '?', { turnId: '' }),
+    delta(7, '?', { turnId: '' }), delta(8, '', { data: { method: 'item/completed',
+      params: { item: { type: 'agentMessage', id: 'm', text: '第一 行。' } } } })]);
+  const rows = groupMessages(events.map(normalizeEvent));
+  assert.equal(rows.length, 6);
+  assert.equal(rows[0].id, 1);
+  assert.equal(rows[0].body, '第一 行。');
+  assert.equal(rows[0].retention.redacted, true);
+  assert.deepEqual(rows[0].members, [1, 2, 8]);
+  assert.equal(events.length, 8);
+});
+
+test('streaming refreshes selected detail, preserves raw JSON and distinguishes 388 events from one Turn', async () => {
+  const observed = [delta(1, '开始')];
+  const page = await tracePage(observed);
+  page.get('timeline').querySelectorAll('[data-event]')[0].click();
+  observed.push(...Array.from({ length: 387 }, (_, i) => delta(i + 2, i === 386 ? '结束' : '字')));
+  await page.tick();
+  assert.equal(page.get('timeline').querySelectorAll('[data-event]').length, 1);
+  assert.match(page.get('detail-content').textContent, /开始字{386}结束/);
+  assert.match(page.get('event-count').textContent, /388/);
+  assert.match(page.get('turn-count').textContent, /^1 个/);
+  page.get('detail-tab-json').click();
+  assert.match(page.get('detail-content').textContent, /"id": 388/);
+  page.get('raw-toggle').click();
+  assert.equal(page.get('timeline').querySelectorAll('[data-event]').length, 388);
+  page.get('raw-toggle').click();
+  assert.equal(page.get('timeline').querySelectorAll('[data-event]').length, 1);
+});
+
+const phases = (rows, task = {}, now = 100) => collectPhases(rows.map(([kind, at, data = {}, runId = 'r'], id) =>
+  normalizeEvent({ ...base, id, kind, at, data, runId })), task, now);
+
+test('queue, router, overlapping tools and runtime boundaries use their own IDs', () => {
+  const result = phases([
+    ['task.queued', 0, { queueId: 'a' }], ['task.claimed', 2, { queueId: 'a' }],
+    ['router.started', 2], ['router.completed', 5], ['worker.started', 6],
+    ['workspace.tool.started', 7, { callId: 'a' }], ['workspace.tool.started', 8, { callId: 'b' }],
+    ['workspace.tool.failed', 10, { callId: 'b' }], ['workspace.tool.completed', 15, { callId: 'a' }],
+    ['worker.ended', 16], ['worker.completed', 19],
+  ]);
+  assert.deepEqual(result.map(p => [p.kind, p.duration]), [['queue', 2], ['router', 3], ['worker', 10], ['tool', 8], ['tool', 2]]);
+  assert.equal(result[4].failed, true);
+});
+
+test('missing, inverted and stale boundaries never turn into fabricated durations', () => {
+  const result = phases([['router.completed', 1], ['worker.started', 2, {}, 'stale'],
+    ['worker.started', 3], ['workspace.tool.started', 15, { callId: 'a' }],
+    ['workspace.tool.completed', 12, { callId: 'a' }]], { status: 'running', runId: 'r' });
+  assert.deepEqual(result.map(p => p.duration), [null, null, 97, null]);
+  assert.equal(result[2].running, true);
+  assert.equal(result[3].invalid, true);
+});
+
+test('question and receipt boundaries include thinking while editing sums only reported intervals', () => {
+  const result = phases([['task.waiting', 9, { questionId: 'q', questionAt: 5 }],
+    ['task.reply', 90, { questionId: 'q', receivedAt: 88 }],
+    ['task.editing', 91, { questionId: 'q', intervals: [{ startAt: 12, endAt: 14 }, { startAt: 81, endAt: 84 }] }],
+    ['task.waiting', 95, { questionId: 'q2' }]], { status: 'waiting', questionId: 'q2' });
+  assert.deepEqual(result.map(p => p.duration), [83, 5, 5]);
+  assert.equal(result[1].spans.length, 2);
+  assert.equal(result[2].running, true);
+});
+
+test('historical question closes Worker and starts only an approximate wait, without inventing typing', () => {
+  const result = phases([['worker.started', 10], ['worker.completed', 20, { output: { kind: 'question' } }], ['task.reply', 90]]);
+  assert.deepEqual(result.map(p => [p.kind, p.duration]), [['worker', 10], ['wait', 70]]);
+  assert.equal(result[1].approximate, true);
+});
+
+test('late and repeated question observations retain one wait with the original timestamps', () => {
+  const result = phases([['task.reply', 90, { questionId: 'q', receivedAt: 80 }],
+    ['task.waiting', 91, { questionId: 'q', questionAt: 10 }],
+    ['task.waiting', 92, { questionId: 'q', questionAt: 10 }]]);
+  assert.deepEqual(result.map(p => p.spans), [[[10, 80]]]);
+});
+
+test('protocol tools provide fallback boundaries without duplicating workspace calls', () => {
+  const call = { method: 'item/tool/call', params: { callId: 'a', tool: 'workspace_read' } };
+  const rows = [['protocol.receive', 1, call], ['tool.result', 9, { callId: 'a' }]];
+  assert.deepEqual(phases(rows).map(p => p.duration), [8]);
+  rows.splice(1, 0, ['workspace.tool.started', 2, { callId: 'a' }], ['workspace.tool.completed', 7, { callId: 'a' }]);
+  assert.deepEqual(phases(rows).map(p => p.duration), [5]);
+});
+
+test('summary shows message text once and keeps identifiers and raw diagnostics accessible', async () => {
+  const page = await tracePage([{ ...base, id: 1, kind: 'worker.completed', data: { output: { text: '一次正文' } } }]);
+  const content = page.get('detail-content');
+  assert.equal(content.textContent.split('一次正文').length, 2);
+  assert.equal(content.querySelectorAll('.identifiers').length, 1);
+  assert.equal(page.get('collection-status').hidden, true);
+  page.get('detail-tab-json').click();
+  assert.match(content.textContent, /"text": "一次正文"/);
+});

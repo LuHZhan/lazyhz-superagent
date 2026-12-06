@@ -257,6 +257,7 @@ class Store:
             "retryable": row["status"] == "failed",
             "reconcilable": row["status"] == "uncertain" and bool(evidence or permission_evidence),
             "workerId": row["worker_id"], "assignmentId": row["assignment_id"],
+            "runId": row["run_id"],
             "threadId": row["session_id"], "questionId": row["question_id"],
             "repositories": repositories, "questionKind": "repository" if repository_question else None,
             "permissions": [dict(item) for item in db.execute(

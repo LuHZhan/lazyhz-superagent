@@ -8,6 +8,8 @@ const short = (value, size = 95) => text(value).length > size ? text(value).slic
 const sourceNames = { sa: 'SA 业务事件', codex_app_server: 'Codex App Server', codex_rollout: 'Codex Rollout Trace' };
 const componentNames = { sa: 'SA 程序', router: 'Router', worker: 'Worker', permission_interpreter: '权限解释', workspace: '工作区' };
 const kindNames = {
+  'worker.ended': 'Worker 调用结束',
+  'task.queued': '进入队列', 'task.claimed': '已领取任务', 'task.waiting': '开始等待回复', 'task.editing': '浏览器观测的编辑活动（估算）',
   'task.accepted': '收到任务输入', 'task.reply': '收到本人答复', 'task.input': '收到后续输入', 'task.state': '任务状态更新',
   'router.started': 'Router 开始分派', 'router.completed': 'Router 已完成分派', 'router.failed': 'Router 分派失败',
   'worker.started': 'Worker 开始执行', 'worker.completed': 'Worker 本轮结束', 'worker.failed': 'Worker 执行失败',
@@ -71,12 +73,46 @@ export function normalizeEvent(event) {
   const command = text(args.command) || (Array.isArray(args.argv) ? args.argv.map(String).join(' ') : '') || text(item.command) || text(params.command);
   const repository = text(args.repository_id) || text(data.repositoryId) || text(data.repository_id);
   const path = text(args.path) || text(data.path);
-  return { ...event, data, params, item, method, kind, tool, args, result, exitCode, callId, sessionId, turnId, status, failed, category, title, body, command, repository, path,
+  return { ...event, data, params, item, itemId: text(event.itemId) || text(params.itemId) || text(item.id), method, kind, tool, args, result, exitCode, callId, sessionId, turnId, status, failed, category, title, body, command, repository, path,
     sub: short(body || command || [tool, repository, path, status].filter(Boolean).join(' · ') || method),
     role: componentNames[event.component] || text(event.component) || 'SA',
     sourceLabel: sourceNames[event.source] || text(event.source) || '未注明来源',
     timestamp: typeof event.at === 'number' ? event.at : Date.parse(event.at),
   };
+}
+
+// Only merge positively identified messages. Keep the first ID stable across polls.
+export function groupMessages(mapped) {
+  const rows = [], groups = new Map();
+  for (const event of mapped) {
+    const delta = event.method === 'item/agentMessage/delta';
+    const boundary = event.item.type === 'agentMessage' && ['item/started', 'item/completed'].includes(event.method);
+    if (!(delta || boundary) || !event.sessionId || !event.turnId || !event.itemId) {
+      rows.push(event);
+      continue;
+    }
+    const key = JSON.stringify([event.sessionId, event.turnId, event.itemId]);
+    let row = groups.get(key);
+    if (!row) {
+      row = { ...event, body: '', members: [], retention: {}, complete: false };
+      groups.set(key, row);
+      rows.push(row);
+    }
+    row.members.push(event.id);
+    row.retention.truncated ||= Boolean(event.retention?.truncated || event.data.truncated);
+    row.retention.redacted ||= Boolean(event.retention?.redacted);
+    if (delta && !row.complete) row.body += text(event.params.delta);
+    if (event.method === 'item/completed') {
+      row.complete = true;
+      if (event.body && (!event.retention?.truncated || !row.body)) row.body = event.body;
+    }
+    if (event.failed) { row.failed = true; row.category = 'error'; }
+  }
+  for (const row of groups.values()) {
+    row.title = row.role + ' 消息' + (row.complete ? '' : ' · 未见结束');
+    row.sub = short(row.body) || '尚无正文';
+  }
+  return rows;
 }
 
 // A tokenUsage.total snapshot replaces the previous snapshot for that session.
@@ -182,8 +218,124 @@ export function collectActivities(events) {
   return { calls: [...calls.values()], files, commands, permissions, sessions: [...sessions.values()] };
 }
 
-if (typeof document !== 'undefined') {
-  startTracePage();
+const stamp = value => typeof value === 'number' ? (Number.isFinite(new Date(value).getTime()) ? value : null)
+  : text(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
+const phaseNames = { router: 'Router', worker: 'Worker', tool: '工具', queue: '排队', wait: '等待回复', edit: '编辑活动' };
+
+// A missing endpoint is a boundary, never a duration. Only extend a verified open phase.
+export function collectPhases(mapped, task = {}, now = Date.now()) {
+  const phases = [], open = new Map();
+  const endedRuns = new Set(mapped.filter(e => e.kind === 'worker.ended' && e.runId).map(e => e.runId));
+  const questions = new Map();
+  const workspaceCalls = new Set();
+  const callKey = e => JSON.stringify([e.runId || e.sessionId, e.callId || e.itemId]);
+  for (const e of mapped) {
+    if (e.kind === 'task.waiting' && e.data.questionId && !questions.has(e.data.questionId)) questions.set(e.data.questionId, e);
+    if (e.kind.startsWith('workspace.tool.') && (e.callId || e.itemId)) workspaceCalls.add(callKey(e));
+  }
+  // Older captures used the same observation for Worker completion and a new question.
+  const boundaries = [], seenQuestions = new Set();
+  for (const e of mapped) {
+    // Fast replies may be captured before the persisted question observation.
+    const question = questions.get(e.data.questionId);
+    if (question && ['task.waiting', 'task.reply', 'permission.decision'].includes(e.kind)) {
+      if (!seenQuestions.has(question)) boundaries.push(question);
+      seenQuestions.add(question);
+      if (e.kind === 'task.waiting') continue;
+    }
+    boundaries.push(e);
+    if (e.kind === 'worker.completed' && e.data.output?.kind === 'question' && !endedRuns.has(e.runId)) {
+      boundaries.push({ ...e, kind: 'legacy.question' });
+    }
+  }
+  let legacyQuestion = null;
+  for (const e of boundaries) {
+    const d = e.data;
+    const legacyQuestionStart = e.kind === 'legacy.question';
+    if (endedRuns.has(e.runId) && ['worker.completed', 'worker.failed'].includes(e.kind)) continue;
+    let kind, identity, first, approximate = false;
+    let at = stamp(e.at);
+    if (e.kind === 'task.editing') {
+      const spans = (Array.isArray(d.intervals) ? d.intervals : []).filter(v =>
+        finite(v?.startAt) !== null && finite(v.endAt) !== null && v.endAt >= v.startAt)
+        .map(v => [v.startAt, v.endAt]);
+      phases.push({ kind: 'edit', label: '编辑活动（估算）', id: e.id, spans,
+        start: spans[0]?.[0] ?? null, end: spans.at(-1)?.[1] ?? null,
+        duration: spans.length ? spans.reduce((sum, [a, b]) => sum + b - a, 0) : null });
+      continue;
+    }
+    if (['task.queued', 'task.claimed'].includes(e.kind)) {
+      kind = 'queue';
+      identity = d.queueId || (!('queueId' in d) && d.eventId && [d.sourceInstance, d.eventId]);
+      first = e.kind === 'task.queued';
+    } else if (['task.waiting', 'task.reply', 'permission.decision'].includes(e.kind) ||
+        legacyQuestionStart) {
+      if (!d.questionId && e.kind === 'permission.decision') continue;
+      kind = 'wait';
+      first = e.kind === 'task.waiting' || legacyQuestionStart;
+      if (legacyQuestionStart) {
+        const matches = (task.messages || []).filter(m => m.role === 'assistant' && m.text && m.text === d.output.text);
+        const message = matches.length === 1 ? matches[0] : null;
+        if (message && questions.has(message.id)) continue;
+        legacyQuestion = message?.id || 'legacy-' + e.id;
+        at = stamp(message?.at) ?? at;
+      }
+      approximate = legacyQuestionStart || (!first && !d.questionId && !!legacyQuestion);
+      identity = d.questionId || legacyQuestion;
+      if (!legacyQuestionStart) {
+        at = stamp(first ? d.questionAt : d.receivedAt) ?? at;
+        legacyQuestion = null;
+      }
+    } else if (/^(router|worker|workspace\.tool)\.(started|ended|completed|failed|cancelled|interrupted|terminated|aborted)$/.test(e.kind)) {
+      kind = e.kind.startsWith('workspace.') ? 'tool' : e.kind.split('.')[0];
+      first = e.kind.endsWith('.started');
+      identity = kind === 'tool' ? (e.callId || e.itemId) && [e.runId, e.callId || e.itemId]
+        : e.runId || (kind === 'router' && 'legacy');
+    } else if (e.method === 'item/tool/call' || e.kind === 'tool.result') {
+      if (workspaceCalls.has(callKey(e))) continue;
+      kind = 'tool';
+      first = e.method === 'item/tool/call';
+      identity = (e.callId || e.itemId) && ['protocol', callKey(e)];
+    } else if (['item/started', 'item/completed'].includes(e.method) &&
+        ['commandExecution', 'mcpToolCall', 'fileChange'].includes(e.item.type)) {
+      if (workspaceCalls.has(callKey(e))) continue;
+      kind = 'tool';
+      first = e.method === 'item/started';
+      identity = e.itemId && [e.sessionId, e.turnId, e.itemId];
+    } else continue;
+    const key = identity && JSON.stringify([kind, kind === 'wait' || kind === 'queue' ? null : e.taskId, identity]);
+    const prior = key && open.get(key);
+    // Repeated starts without distinct IDs are ambiguous. Do not pair them by proximity.
+    if (first && prior && !approximate) { open.set(key, 'ambiguous'); }
+    const pair = !first && prior && prior !== 'ambiguous';
+    const phase = pair ? prior : { kind, id: e.id, label: kind === 'tool' && e.tool ? '工具 · ' + e.tool : phaseNames[kind],
+      start: null, end: null, approximate, identity, runId: e.runId };
+    if (!pair) phases.push(phase);
+    if (first) {
+      phase.start = at;
+      if (key && (!prior || approximate)) open.set(key, phase);
+    } else {
+      phase.end = at;
+      phase.failed = e.failed || d.status === 'error';
+      phase.interrupted = /\.(cancelled|interrupted|terminated|aborted)$/.test(e.kind);
+      if (pair) open.delete(key);
+    }
+  }
+  const active = new Set([...open.values()].filter(p => p !== 'ambiguous'));
+  const lastQueue = phases.filter(p => p.kind === 'queue').at(-1);
+  for (const p of phases) {
+    if (p.kind === 'edit') continue;
+    const matchingRun = task.runId && p.runId === task.runId;
+    const current = p.kind === 'wait' ? ['waiting', 'paused'].includes(task.status) && p.identity === task.questionId
+      : p.kind === 'queue' ? task.status === 'queued' && lastQueue === p
+      : task.status === 'running' && matchingRun && p.kind !== 'tool';
+    p.running = Boolean(active.has(p) && current && p.start !== null && p.start <= now);
+    const end = p.running ? now : p.end;
+    p.invalid = p.start !== null && end !== null && end < p.start;
+    p.duration = p.start !== null && end !== null && !p.invalid ? end - p.start : null;
+    p.spans = p.duration === null ? [] : [[p.start, end]];
+  }
+  return phases.sort((a, b) => (a.start ?? a.end ?? Infinity) - (b.start ?? b.end ?? Infinity));
 }
 
 function startTracePage() {
@@ -201,13 +353,14 @@ function startTracePage() {
     history.replaceState(null, '', location.pathname + location.search);
   }
   let taskId = new URLSearchParams(location.search).get('task') || '';
+  let rawView = false, identifiersOpen = false, rows = [], projection;
   let tasks = [], events = [], health = {}, cursor = 0, generation = 0, selectedId = null;
   let category = 'all', detailView = 'summary', activityView = 'files', follow = true;
   let busy = false, lastStateRead = 0, evicted = 0, taskMissing = false;
   let timelineSignature, detailSignature, activitySignature, lanesSignature;
-  let lastTimelineEventId = null;
+  let lastTimelineEventId = null, detailIdentity = null;
   const MAX_EVENTS = 10000;
-  const time = at => Number.isFinite(new Date(at).getTime()) ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—';
+  const time = at => at != null && Number.isFinite(new Date(at).getTime()) ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—';
   const elapsed = milliseconds => {
     if (!Number.isFinite(milliseconds) || milliseconds < 0) return '—';
     const seconds = Math.floor(milliseconds / 1000);
@@ -267,11 +420,8 @@ function startTracePage() {
     }
     $('task-select').replaceChildren(...options);
     $('task-select').value = taskId || previous;
-    const modes = { demo: '演示模式 · 模拟 Agent 的执行记录', worker: '真实 Codex Worker', live: 'DeepSeek Router · Codex Worker' };
+    const modes = { demo: '演示模式 · 模拟执行', worker: '真实 Codex Worker', live: 'DeepSeek Router · Codex Worker' };
     $('runtime-mode').textContent = modes[state.mode] || state.mode || 'SA 后台';
-    $('sidebar-mode').textContent = modes[state.mode] || state.mode || '—';
-    document.querySelector('.source-badge').textContent = state.mode === 'demo' ? '演示执行记录' : '已采集数据';
-    document.querySelector('.source-badge').classList.toggle('demo', state.mode === 'demo');
     taskMissing = Boolean(taskId && !tasks.some(task => task.id === taskId));
     lastStateRead = Date.now();
   }
@@ -299,7 +449,7 @@ function startTracePage() {
             $('task-select').value = taskId;
           }
           taskMissing = !tasks.some(task => task.id === taskId);
-          events = mergeTraceEvents(events, data.events);
+          if (data.events.length) events = mergeTraceEvents(events, data.events);
           if (events.length > MAX_EVENTS) {
             const removed = events.splice(0, events.length - MAX_EVENTS);
             evicted += removed.length;
@@ -348,7 +498,7 @@ function startTracePage() {
     return mapped.filter(event => (category === 'all' || event.category === category) &&
       (!$('source-filter').value || event.source === $('source-filter').value) &&
       (!$('session-filter').value || event.sessionId === $('session-filter').value) &&
-      (!query || `${event.title} ${event.sub} ${stringify(event.data)}`.toLowerCase().includes(query)));
+      (!query || `${event.title} ${event.body} ${event.sub} ${event.itemId} ${stringify(event.data)}`.toLowerCase().includes(query)));
   }
 
   function renderHealth() {
@@ -363,8 +513,9 @@ function startTracePage() {
       message = `采集存在缺口：本进程全局丢弃 ${globalDrops} 条事件${health.lastError ? `；${health.lastError}` : ''}。不能据此保证本任务记录完整。`;
       warning = true;
     } else if (!events.length) message = '尚无已采集事件。历史任务不会补造记录；后续被实际观察到的执行事件会显示在这里。';
-    else message = '正在展示实际采集的事件。暂停跟随只停止自动定位，后台仍继续采集和运行任务。';
+    else message = '';
     if (evicted) { message += ` 本页仅保留最近 ${MAX_EVENTS} 条记录，${evicted} 条较早记录已移出页面；下方统计仅针对当前窗口。`; warning = true; }
+    $('collection-status').hidden = !message;
     $('collection-status').textContent = message;
     $('collection-status').classList.toggle('warning', warning);
     $('health-detail').textContent = healthDescription(health);
@@ -372,90 +523,125 @@ function startTracePage() {
 
   function render() {
     const task = tasks.find(value => value.id === taskId);
-    const mapped = events.map(normalizeEvent);
-    const activities = collectActivities(events);
-    const usage = tokenSummary(events);
+    if (projection?.events !== events) {
+      const mapped = events.map(normalizeEvent);
+      projection = { events, mapped, grouped: groupMessages(mapped), activities: collectActivities(events), usage: tokenSummary(events) };
+    }
+    const { mapped, activities, usage } = projection;
     const title = task?.title || (taskMissing ? '找不到任务' : '执行轨迹');
     document.title = `${title} · Trace · LazyHz SuperAgent`;
     $('page-title').textContent = title;
-    $('sidebar-title').textContent = task?.title || '请选择任务';
-    $('sidebar-task').textContent = taskId;
     $('task-id').textContent = taskId;
     const status = taskLabels[task?.status] || task?.status || '—';
-    for (const id of ['task-status', 'sidebar-status', 'stat-result']) $(id).textContent = status;
-    $('stat-result').className = 'stat-value' + (task?.status === 'failed' ? ' error' : task?.status === 'completed' ? ' success' : '');
-    $('stat-result-note').textContent = task?.error ? short(task.error) : '来自任务管理；本轮结束不等于全部交付';
+    $('task-status').textContent = status;
+    $('task-status').dataset.state = task?.status || '';
+    $('stat-result-note').hidden = !task?.error;
+    $('stat-result-note').textContent = task?.error || '';
     $('sidebar-sessions').textContent = String(activities.sessions.length);
-    const turns = new Set(mapped.filter(event => event.turnId).map(event => `${event.sessionId}:${event.turnId}`));
-    $('turn-count').textContent = `${turns.size} 个已观察 Turn`;
+    const turns = new Set(mapped.filter(event => event.sessionId && event.turnId).map(event => JSON.stringify([event.sessionId, event.turnId])));
+    $('turn-count').textContent = `${turns.size} 个 Turn`;
     const stamps = mapped.map(event => event.timestamp).filter(Number.isFinite);
-    $('stat-duration').textContent = stamps.length ? elapsed(stamps[stamps.length - 1] - stamps[0]) : '—';
+    $('stat-duration').textContent = stamps.length ? elapsed(Math.max(...stamps) - Math.min(...stamps)) : '—';
     $('stat-tools').textContent = activities.calls.length ? String(activities.calls.length) : '—';
     const errors = mapped.filter(event => event.failed).length;
-    $('stat-errors').textContent = `${errors} 条错误观察 · 同一错误可能有多个事件`;
+    $('stat-errors').hidden = errors === 0;
+    $('stat-errors').textContent = `${errors} 条错误观察`;
     $('stat-tokens').textContent = number(usage.total);
     $('stat-token-note').textContent = usage.sessions ? `${usage.sessions} 个会话；输入 ${number(usage.input)} / 输出 ${number(usage.output)} / 缓存 ${number(usage.cached)}` : '未上报，不估算';
     $('stat-token-note').title = '每个会话只取最新累计值；可能包含 Trace 启用前的历史。不代表本任务精确费用或 system/tools/skills 占比。';
     updateOptions('source-filter', mapped.map(event => event.source), '全部来源');
     updateOptions('session-filter', mapped.map(event => event.sessionId), '全部会话');
     renderHealth();
-    renderLanes(mapped);
-    renderTimeline(mapped);
-    renderDetail(mapped);
+    renderLanes(mapped, task);
+    rows = rawView ? mapped : projection.grouped;
+    const owner = rows.find(row => row.members?.includes(selectedId));
+    if (owner) selectedId = owner.id;
+    renderTimeline(rows);
+    renderDetail(rows);
     renderActivities(activities);
   }
 
-  function renderLanes(mapped) {
-    const signature = JSON.stringify([taskId, mapped.length, mapped[0]?.id, mapped.at(-1)?.id]);
+  function renderLanes(mapped, task) {
+    const now = Date.now();
+    const phases = collectPhases(mapped, traceAvailable(health) ? task : { messages: task?.messages }, now);
+    const signature = JSON.stringify([taskId, phases]);
     if (signature === lanesSignature) return;
     lanesSignature = signature;
-    const valid = mapped.filter(event => Number.isFinite(event.timestamp));
-    $('scale-start').textContent = valid.length ? time(valid[0].timestamp) : '—';
-    $('scale-end').textContent = valid.length ? time(valid.at(-1).timestamp) : '—';
-    const span = valid.length ? Math.max(valid.at(-1).timestamp - valid[0].timestamp, 1) : 1;
+    const bounds = phases.flatMap(p => [p.start, p.running ? now : p.end]).filter(Number.isFinite);
+    const min = Math.min(...bounds), max = Math.max(...bounds), span = Math.max(1, max - min);
+    const clock = at => at === null ? '未知' : time(at) + '.' + String(Math.trunc(at) % 1000).padStart(3, '0');
+    const date = at => new Date(at).toLocaleDateString('zh-CN') + ' ' + clock(at);
+    $('scale-start').textContent = bounds.length ? date(min) : '暂无时间边界';
+    $('scale-end').textContent = bounds.length ? date(max) : '';
+    $('editing-status').textContent = phases.some(p => p.kind === 'edit' && p.spans.length) ? '' : '未采集到编辑活动，耗时未知。';
     const fragment = document.createDocumentFragment();
-    for (const [key, label] of [['sa', 'SA / Router'], ['worker', 'Worker'], ['tool', '工具'], ['permission', '权限流程']]) {
-      const lane = node('div', '', 'lane');
-      const track = node('div', '', 'lane-track');
-      const categoryEvents = valid.filter(event => key === 'sa' ? ['sa', 'router'].includes(event.category) : event.category === key);
-      // At most one mark per visual slot; the full records remain in the event list.
-      const positions = new Set(categoryEvents.map(event => Math.min(99.5, Math.floor((event.timestamp - valid[0].timestamp) / span * 200) / 2)));
-      for (const position of positions) {
-        const marker = node('span', '', `lane-marker ${key}`);
-        marker.style.left = position + '%';
-        track.append(marker);
+    if (!phases.length) fragment.append(node('p', '尚未观察到阶段起止事件。', 'empty'));
+    for (const p of phases) {
+      const lane = node('button', '', 'lane');
+      const track = node('span', '', 'lane-track');
+      const label = node('span', p.label, 'phase-link');
+      lane.type = 'button';
+      lane.dataset.phase = String(p.id);
+      lane.addEventListener('click', () => {
+        selectEvent(p.id);
+        $('detail-heading').scrollIntoView?.({ block: 'nearest' });
+      });
+      const duration = p.duration === null ? '' : p.duration < 1000 ? p.duration + ' ms'
+        : p.duration < 60000 ? +(p.duration / 1000).toFixed(3) + ' s' : elapsed(p.duration);
+      const status = p.invalid ? '时间倒置' : p.running ? '进行中' : p.start === null ? '缺少开始'
+        : p.end === null ? '未见结束' : p.failed ? '失败' : p.interrupted ? '已中止' : '';
+      const note = [p.approximate ? '旧记录估算' : '', status, duration, p.kind === 'edit' ? p.spans.length + ' 段' : ''].filter(Boolean).join(' · ');
+      const range = clock(p.start) + ' – ' + (p.running ? '现在' : clock(p.end));
+      lane.setAttribute('aria-label', [p.label, note, range, '查看事件'].join('，'));
+      lane.title = [p.label, p.start === null ? '未知' : date(p.start), p.running ? '现在' : p.end === null ? '未知' : date(p.end), note].join(' · ');
+      for (const [start, end] of p.spans) {
+        const bar = node('span', '', 'lane-segment ' + p.kind + (p.running ? ' running' : '') + (p.failed ? ' failed' : ''));
+        bar.style.left = `min(calc(100% - 2px), ${(start - min) / span * 100}%)`;
+        bar.style.width = ((end - start) / span * 100) + '%';
+        bar.title = clock(start) + ' – ' + clock(end);
+        track.append(bar);
       }
-      lane.append(node('span', label), track);
+      if (!p.spans.length) track.append(node('span', '无可计算区间', 'no-span'));
+      lane.append(label, track, node('span', note, 'phase-duration'), node('span', range, 'phase-time'));
       fragment.append(lane);
     }
-    $('timeline-lanes').replaceChildren(fragment);
+    const lanes = $('timeline-lanes');
+    const focused = document.activeElement?.dataset.phase;
+    const scroll = lanes.scrollTop;
+    lanes.replaceChildren(fragment);
+    lanes.scrollTop = scroll;
+    if (focused) Array.from(lanes.querySelectorAll('[data-phase]')).find(el => el.dataset.phase === focused)?.focus({ preventScroll: true });
   }
 
   function renderTimeline(mapped) {
     const visible = filteredEvents(mapped);
-    const newestId = visible.at(-1)?.id ?? null;
+    const lastId = row => row.members?.at(-1) ?? row.id;
+    const latest = visible.reduce((last, row) => !last || lastId(row) > lastId(last) ? row : last, null);
+    const newestId = latest?.id ?? null;
     // Only new visible observations (or explicitly resumed following) move selection.
     // Health-only / empty polls must preserve the event and detail tab being inspected.
     if (follow && newestId !== lastTimelineEventId) selectedId = newestId;
-    if (!mapped.some(event => event.id === selectedId)) selectedId = visible[0]?.id ?? null;
+    if (!mapped.some(event => event.id === selectedId) || (follow && !visible.some(event => event.id === selectedId))) selectedId = visible[0]?.id ?? null;
     lastTimelineEventId = newestId;
-    const signature = JSON.stringify([taskId, mapped.length, mapped[0]?.id, mapped.at(-1)?.id, selectedId, category,
+    const signature = JSON.stringify([taskId, mapped.length, mapped[0]?.id, mapped.at(-1)?.id, events.at(-1)?.id, rawView, selectedId, category,
       $('event-search').value, $('source-filter').value, $('session-filter').value, follow, taskMissing]);
     if (signature === timelineSignature) return;
     timelineSignature = signature;
     const filtered = visible.length !== mapped.length;
-    $('event-count').textContent = `${mapped.length} events`;
-    $('visible-count').textContent = `${visible.length} / ${mapped.length} 条已加载事件`;
+    $('event-count').textContent = `${events.length} 条原始事件`;
+    $('visible-count').textContent = `${visible.length} / ${mapped.length} 条${rawView ? '原始事件' : '合并后记录'}`;
     $('filter-summary').hidden = !filtered;
-    $('filter-text').textContent = `匹配 ${visible.length} 条事件`;
+    $('filter-text').textContent = `匹配 ${visible.length} 条记录`;
     const timeline = $('timeline');
     const previousScroll = timeline.scrollTop;
     const focusedId = document.activeElement?.dataset.event;
     const fragment = document.createDocumentFragment();
     let previousTurn;
     // Keep the DOM bounded while search still covers every loaded event.
-    const windowed = visible.slice(-600);
-    if (visible.length > windowed.length) fragment.append(node('p', `列表显示最后 ${windowed.length} 条匹配事件。可用搜索或会话筛选定位较早记录。`, 'filter-summary'));
+    const index = visible.findIndex(row => row.id === selectedId);
+    const offset = index < 0 ? Math.max(0, visible.length - 600) : Math.max(0, Math.min(index - 300, visible.length - 600));
+    const windowed = visible.slice(offset, offset + 600);
+    if (visible.length > windowed.length) fragment.append(node('p', `列表显示第 ${offset + 1}–${offset + windowed.length} 条匹配记录。可用搜索或会话筛选定位较早记录。`, 'filter-summary'));
     for (const event of windowed) {
       const turn = event.turnId ? `${event.sessionId}:${event.turnId}` : '';
       if (turn && previousTurn !== turn) {
@@ -468,38 +654,52 @@ function startTracePage() {
       button.type = 'button';
       button.dataset.event = String(event.id);
       button.setAttribute('aria-pressed', String(event.id === selectedId));
-      const symbol = node('span', event.failed ? '!' : event.category === 'permission' ? '◇' : event.category === 'tool' ? '›_' : '·', `event-symbol ${event.category}`);
+      const symbol = node('span', '', `event-symbol ${event.category}`);
       const body = node('span');
       const heading = node('span', '', 'event-name');
-      heading.append(node('strong', event.title), node('span', event.role, 'event-role'));
+      heading.append(node('strong', event.title));
+      if (!event.title.includes(event.role)) heading.append(node('span', event.role, 'event-role'));
       body.append(heading, node('span', event.sub, 'event-sub'));
-      const metric = event.retention?.truncated || event.data.truncated ? '已截断' : event.source === 'codex_rollout' ? '诊断' : '';
+      const metric = event.retention?.truncated || event.data.truncated ? '已截断' : event.members ? `${event.members.length} 条` : event.source === 'codex_rollout' ? '诊断' : '';
       button.append(node('time', time(event.at)), symbol, body, node('span', metric, 'event-metric'));
-      button.addEventListener('click', () => selectEvent(event.id));
+      button.addEventListener('click', () => {
+        selectEvent(event.id);
+        if (globalThis.matchMedia?.('(max-width: 920px)').matches) {
+          $('detail-heading').focus({ preventScroll: true });
+          $('detail-heading').scrollIntoView({ block: 'start' });
+        }
+      });
       fragment.append(button);
     }
     if (!windowed.length) fragment.append(node('p', taskMissing ? '此任务不存在。' : !taskId ? '请选择任务。' : mapped.length ? '没有匹配的事件，可调整筛选条件。' : '尚无 Trace 记录。只展示采集启用后观察到的事件。', 'empty'));
     timeline.replaceChildren(fragment);
-    if (follow) timeline.scrollTop = timeline.scrollHeight;
+    if (follow) {
+      const active = Array.from(timeline.querySelectorAll('[data-event]')).find(el => el.dataset.event === String(selectedId));
+      if (active?.getBoundingClientRect) {
+        const box = active.getBoundingClientRect(), viewport = timeline.getBoundingClientRect();
+        if (box.bottom > viewport.bottom) timeline.scrollTop += box.bottom - viewport.bottom;
+        else if (box.top < viewport.top) timeline.scrollTop += box.top - viewport.top;
+      }
+    }
     else timeline.scrollTop = previousScroll;
     if (focusedId) Array.from(timeline.querySelectorAll('[data-event]')).find(element => element.dataset.event === focusedId)?.focus({ preventScroll: true });
   }
 
   function selectEvent(id) {
-    selectedId = id;
+    selectedId = rows.find(row => row.members?.includes(id))?.id ?? id;
     follow = false;
     updateFollow();
-    for (const element of document.querySelectorAll('[data-event]')) element.setAttribute('aria-pressed', String(element.dataset.event === String(id)));
-    renderDetail(events.map(normalizeEvent));
+    renderTimeline(rows);
+    renderDetail(rows);
   }
 
   function renderDetail(mapped) {
     const event = mapped.find(value => value.id === selectedId);
-    const signature = JSON.stringify([taskId, event?.id, detailView]);
+    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), detailView, rawView]);
     if (signature === detailSignature) return;
     detailSignature = signature;
     $('detail-id').textContent = event ? `#${event.id}` : '';
-    $('detail-heading').textContent = event?.title || '选择左侧事件';
+    $('detail-heading').textContent = event?.title || '选择事件';
     $('detail-time').textContent = event ? time(event.at) : '';
     $('detail-sub').replaceChildren(...(event ? [event.sourceLabel, event.role, event.repository].filter(Boolean).map(value => node('span', value, 'tag')) : []));
     const fragment = document.createDocumentFragment();
@@ -508,33 +708,45 @@ function startTracePage() {
       if (event.retention?.truncated || event.data.truncated) fragment.append(node('p', '此记录已按采集预算截断，不能当作完整请求或完整输出。', 'callout'));
       if (event.retention?.redacted) fragment.append(node('p', '此记录包含已过滤的敏感字段。', 'callout'));
       if (event.source === 'codex_rollout') fragment.append(node('p', 'Codex 客户端请求诊断。可能包含逻辑请求或续传引用，不代表服务端完整内部 Prompt；不提供精确的 system/tools/skills Token 分账。', 'callout'));
-      if (detailView === 'json') fragment.append(node('pre', stringify(events.find(value => value.id === event.id)), 'codebox'));
+      if (detailView === 'json') {
+        const ids = new Set(event.members);
+        fragment.append(node('pre', stringify(event.members ? events.filter(value => ids.has(value.id)) : events.find(value => value.id === event.id)), 'codebox'));
+      }
       else if (detailView === 'io') {
-        const input = event.data.request ?? (event.kind === 'protocol.send' ? event.params : Object.keys(event.args).length ? event.args : null);
-        const output = event.data.response ?? event.result ?? (event.kind === 'protocol.receive' ? event.params : event.data.output ?? null);
+        const input = event.members ? null : event.data.request ?? (event.kind === 'protocol.send' ? event.params : Object.keys(event.args).length ? event.args : null);
+        const output = event.members ? event.body : event.data.response ?? event.result ?? (event.kind === 'protocol.receive' ? event.params : event.data.output ?? null);
         for (const [label, value] of [['输入', input], ['输出', output]]) {
           fragment.append(node('h3', label, 'content-label'), node('pre', value === null ? '此事件未记录此项；请查看 JSON。' : stringify(value), 'codebox'));
         }
       } else {
-        fragment.append(node('p', event.body || `${event.sourceLabel} 观察到 ${event.method}。`, 'detail-summary'));
+        if (event.members) fragment.append(node('p', `合并了 ${event.members.length} 条事件。JSON 可查看逐条记录。`, 'message-note'));
+        if (event.body) fragment.append(node('p', event.body, 'detail-summary'));
         const metadata = node('dl', '', 'meta-grid');
         for (const [label, value] of [['Task', event.taskId], ['Run', event.runId], ['Session', event.sessionId], ['Turn', event.turnId], ['Item / Call', event.callId || event.itemId], ['来源', event.sourceLabel]]) {
           const cell = node('div');
           cell.append(node('dt', label), node('dd', value || '—'));
           metadata.append(cell);
         }
-        fragment.append(metadata);
+        const identifiers = node('details', '', 'identifiers');
+        identifiers.open = identifiersOpen;
+        identifiers.addEventListener('toggle', () => { identifiersOpen = identifiers.open; });
+        identifiers.append(node('summary', '关联标识'), metadata);
         const content = event.command || event.body || event.data.request || event.data.response || event.result || event.data;
-        fragment.append(node('h3', event.command ? '实际命令' : event.source === 'codex_rollout' ? '诊断内容' : '事件内容', 'content-label'), node('pre', stringify(content), 'codebox'));
+        if (!event.members && (!event.body || event.command)) fragment.append(node('h3', event.command ? '实际命令' : event.source === 'codex_rollout' ? '诊断内容' : '事件内容', 'content-label'), node('pre', stringify(content), 'codebox'));
         if (event.args.old_text !== undefined || event.args.new_text !== undefined) {
           fragment.append(node('h3', '工具提交的替换内容', 'content-label'), node('pre', stringify({ path: event.path, old_text: event.args.old_text, new_text: event.args.new_text }), 'codebox'));
         }
+        fragment.append(identifiers);
       }
     }
     const content = $('detail-content');
-    const scroll = content.scrollTop;
+    const identity = JSON.stringify([taskId, event?.id, detailView, rawView]);
+    const continuing = identity === detailIdentity;
+    detailIdentity = identity;
+    const scroll = continuing ? content.scrollTop : 0;
+    const atEnd = content.scrollHeight - content.clientHeight - scroll < 32;
     content.replaceChildren(fragment);
-    content.scrollTop = scroll;
+    content.scrollTop = continuing && follow && event?.members && !event.complete && atEnd ? content.scrollHeight : scroll;
   }
 
   function renderActivities(activities) {
@@ -582,7 +794,7 @@ function startTracePage() {
 
   function updateFollow() {
     $('follow').setAttribute('aria-pressed', String(follow));
-    $('follow').textContent = follow ? '暂停跟随' : '恢复跟随';
+    $('follow-label').textContent = follow ? '暂停跟随' : '恢复跟随';
     $('follow-state').textContent = follow ? '自动跟随已开启' : '已暂停跟随 · 仍在接收事件';
   }
 
@@ -606,6 +818,15 @@ function startTracePage() {
     }
   }
 
+  $('raw-toggle').addEventListener('click', () => {
+    rawView = !rawView;
+    $('raw-toggle').setAttribute('aria-pressed', String(rawView));
+    $('raw-toggle').textContent = rawView ? '返回合并视图' : '查看原始事件';
+    follow = false;
+    updateFollow();
+    render();
+  });
+  $('stat-errors').addEventListener('click', () => document.querySelector('[data-kind="error"]').click());
   $('task-select').addEventListener('change', event => chooseTask(event.target.value));
   $('refresh').addEventListener('click', () => { lastStateRead = 0; void poll(); });
   $('follow').addEventListener('click', () => { follow = !follow; if (follow) lastTimelineEventId = null; updateFollow(); render(); });
@@ -625,12 +846,40 @@ function startTracePage() {
     for (const button of document.querySelectorAll('[data-kind]')) button.setAttribute('aria-pressed', String(button.dataset.kind === 'all'));
     render();
   });
-  bindTabs('[data-detail]', button => { detailView = button.dataset.detail; $('detail-content').setAttribute('aria-labelledby', button.id); renderDetail(events.map(normalizeEvent)); });
+  bindTabs('[data-detail]', button => { detailView = button.dataset.detail; $('detail-content').setAttribute('aria-labelledby', button.id); renderDetail(rows); });
   bindTabs('[data-activity]', button => { activityView = button.dataset.activity; $('activity-content').setAttribute('aria-labelledby', button.id); renderActivities(collectActivities(events)); });
+  for (const id of ['health', 'timing']) {
+    for (const anchor of document.querySelectorAll('a[href="#' + id + '"]')) anchor.addEventListener('click', () => { $(id).open = true; });
+  }
   for (const anchor of document.querySelectorAll('[data-nav-tab]')) anchor.addEventListener('click', () => $('tab-' + anchor.dataset.navTab).click());
   render();
   void poll();
   // This timer queries local observations only. It never resumes the Worker.
   setInterval(() => { if (!document.hidden) void poll(); }, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void poll(); });
+}
+
+// Trace is independently installable. Both pages share only this local appearance preference.
+function bindAppearance() {
+  const root = document.documentElement;
+  if (!root) return;
+  const button = document.getElementById('appearance');
+  const key = 'sa-appearance';
+  function apply(value) {
+    const dark = value === 'dark';
+    root.dataset.theme = dark ? 'dark' : 'light';
+    button.setAttribute('aria-pressed', String(dark));
+    button.title = dark ? '切换浅色外观' : '切换深色外观';
+  }
+  try { apply(localStorage.getItem(key)); } catch { apply('light'); }
+  button.onclick = () => {
+    apply(root.dataset.theme === 'dark' ? 'light' : 'dark');
+    try { localStorage.setItem(key, root.dataset.theme); } catch { /* Current page only. */ }
+  };
+  window.addEventListener('storage', event => { if (event.key === key) apply(event.newValue); });
+}
+
+if (typeof document !== 'undefined') {
+  bindAppearance();
+  startTracePage();
 }

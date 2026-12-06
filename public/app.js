@@ -373,10 +373,12 @@ function render() {
   const canReply = awaiting && !repoQuestion;
   const key = canReply ? `draft-${task.id}-${task.questionId ?? 'legacy'}` : null;
   if (key !== draftKey) {
+    breakEditing();
     draftKey = key;
     $('reply-text').value = key ? sessionStorage.getItem(key) ?? '' : '';
   }
   $('reply-form').hidden = !canReply;
+  $('editing-note').hidden = !canReply || !traceAvailable || preview;
   $('reply-text').readOnly = pending.has(task?.id);
   $('reply-text').placeholder = pausedQuestion ? '任务恢复后，SA 会收到你的答复…' : '补充信息，继续这项任务…';
   const sendLabel = pausedQuestion ? '保存答复' : '发送并继续';
@@ -492,7 +494,12 @@ async function taskAction(action, decision) {
   if (!task || pending.has(id)) return;
   const key = draftKey;
   let body = {};
-  if (action === 'reply') body = { text: $('reply-text').value, questionId: task.questionId };
+  if (action === 'reply') {
+    body = { text: $('reply-text').value, questionId: task.questionId };
+    const intervals = readEditing(key);
+    if (!preview && traceAvailable && intervals.length) body.editing = { intervals };
+    breakEditing();
+  }
   if (action === 'repository-decision') body = { questionId: task.questionId, decision };
   pending.add(id);
   $('action-feedback').textContent = '';
@@ -501,6 +508,7 @@ async function taskAction(action, decision) {
     const result = await api(`/api/tasks/${id}/${action}`, body);
     if (action === 'reply' && key) {
       sessionStorage.removeItem(key);
+      sessionStorage.removeItem('editing-' + key);
       if (draftKey === key) $('reply-text').value = '';
     }
     if (selected === id && result.taskId) selected = result.taskId;
@@ -516,7 +524,34 @@ async function taskAction(action, decision) {
   }
 }
 
+// Only adjacent input observations contribute elapsed time. A paste alone takes zero
+// observed time. Never extend to submit, across blur, or across a restored draft.
+let editingKey = null;
+function breakEditing() { editingKey = null; }
+function readEditing(key) {
+  try {
+    const intervals = JSON.parse(sessionStorage.getItem('editing-' + key) || '[]');
+    return Array.isArray(intervals) && intervals.every((v, i) =>
+      Number.isSafeInteger(v?.startAt) && Number.isSafeInteger(v.endAt) && v.startAt >= 0 &&
+      v.endAt >= v.startAt && (!i || intervals[i - 1].endAt <= v.startAt)) ? intervals.slice(-128) : [];
+  } catch { return []; }
+}
+function observeEditing(key, now) {
+  const intervals = readEditing(key);
+  const previous = intervals.at(-1);
+  if (previous && now < previous.endAt) return;
+  if (editingKey === key && previous && now - previous.endAt <= 5000) previous.endAt = now;
+  else intervals.push({ startAt: now, endAt: now });
+  try {
+    sessionStorage.setItem('editing-' + key, JSON.stringify(intervals.slice(-128)));
+    editingKey = key;
+  } catch { breakEditing(); }
+}
+$('reply-text').addEventListener('blur', breakEditing);
+window.addEventListener('blur', breakEditing);
+document.addEventListener('visibilitychange', breakEditing);
 $('reply-text').oninput = event => {
+  if (draftKey && traceAvailable && !preview) observeEditing(draftKey, Date.now());
   if (draftKey) sessionStorage.setItem(draftKey, event.target.value);
   $('send').disabled = pending.has(selected) || !event.target.value.trim();
 };

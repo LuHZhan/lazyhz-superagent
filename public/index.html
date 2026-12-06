@@ -133,6 +133,7 @@
             <textarea aria-label="回复 SA" aria-keyshortcuts="Control+Enter Meta+Enter" id="reply-text" rows="1" maxlength="12000" required placeholder="补充信息，继续这项任务…"></textarea>
             <div class="input-tools"><span>回复 SA</span><span class="key-hint">Ctrl / ⌘ + Enter</span><button type="submit" id="send" class="send-arrow" aria-label="发送并继续"><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button></div>
           </form>
+          <details id="editing-note" hidden><summary>编辑计时</summary>Trace 根据输入事件估算编辑时长。失焦或间隔超过 5 秒时分段，每次答复最多保留最近 128 段。</details>
           <div class="task-outcome" id="outcome" hidden>
             <p id="outcome-text"></p>
             <button type="button" id="recovery" hidden></button>

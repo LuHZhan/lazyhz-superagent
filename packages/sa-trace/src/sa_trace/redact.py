@@ -62,7 +62,7 @@ def sanitize(value: Any, *, max_chars: int = 32_768, max_nodes: int = 512,
         result.redacted |= safe != clipped
         return safe + (TRUNCATED if len(item) > budget else "")
 
-    def visit(item: Any, depth: int = 0) -> Any:
+    def visit(item: Any, depth: int = 0, list_limit: int = 64) -> Any:
         nonlocal remaining_nodes
         remaining_nodes -= 1
         if remaining_nodes < 0 or remaining_chars <= 0 or depth > max_depth:
@@ -109,11 +109,12 @@ def sanitize(value: Any, *, max_chars: int = 32_768, max_nodes: int = 512,
                         result.redacted = True
                         output[safe_key] = REDACTED
                     else:
-                        output[safe_key] = visit(child, depth + 1)
+                        # 编辑计时协议最多 128 段，仍受整体字符和节点预算约束。
+                        output[safe_key] = visit(child, depth + 1, 128 if key == "intervals" else 64)
                 return output
             output = []
             for index, child in enumerate(item):
-                if index >= 64 or remaining_nodes <= 0 or remaining_chars <= 0:
+                if index >= list_limit or remaining_nodes <= 0 or remaining_chars <= 0:
                     result.truncated = True
                     output.append(TRUNCATED)
                     break

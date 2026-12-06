@@ -15,6 +15,7 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/architecture": ("architecture.html", "text/html; charset=utf-8"),
     "/architecture.png": ("architecture.png", "image/png"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
@@ -196,7 +197,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                     source="localhost", source_instance="localhost", event_id=question_id,
                     thread_id=f"localhost:{task_id}", issue="", title="", actor_id="owner",
                     content=required(data, "text"), task_id=task_id, reply_to=question_id,
-                ))
+                ), editing=data.get("editing"))
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})
             return

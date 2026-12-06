@@ -19,6 +19,7 @@ from ..workers.runtime import DeliveryUncertain, WorkerOutput
 from ..workers.worker import Workers
 from .materials import TaskMaterials
 from .store import Store, identifier, now
+from .timing import TaskTiming
 from .workspaces import PREPARE, TaskWorkspaces
 
 
@@ -47,6 +48,7 @@ class TaskService:
                  repositories: RepositoryCatalog | None = None, *, trace=None):
         self.store = store
         self.trace = trace
+        self.timing = TaskTiming()
         self.router = router
         self.workers = workers
         self.workspaces = TaskWorkspaces(store, repositories)
@@ -67,6 +69,7 @@ class TaskService:
                            WHERE source_instance=? AND issue=? AND stage!='skipped'
                            AND status IN ('queued','running','waiting','failed','uncertain','paused')""",
                            (reason, reason, source_instance, issue))
+        self.timing.observe_issue(self.store, self.trace, source_instance, issue)
 
     def tasks(self) -> list[dict]:
         with self.store.transaction() as db:
@@ -79,11 +82,16 @@ class TaskService:
 
     def repository_decision(self, task_id: str, question: str, decision: str) -> None:
         with self.store.transaction() as db:
+            before = db.execute("SELECT decision FROM repository_requests WHERE task_id=? AND question_id=?",
+                                (task_id, question)).fetchone()
             self.workspaces.decide(db, task_id, question, decision)
-        safe_emit(self.trace, "permission.decision", task_id=task_id,
-                  data={"questionId": question, "decision": decision})
+        if before is None or before["decision"] != decision:
+            safe_emit(self.trace, "permission.decision", task_id=task_id,
+                      data={"questionId": question, "decision": decision})
+            self.timing.observe(self.store, self.trace, task_id, reason="repository_decision")
 
-    def accept(self, trigger: Trigger) -> str:
+    def accept(self, trigger: Trigger, *, editing: object = None) -> str:
+        received_at = now()
         if not all(isinstance(v, str) and v.strip() for v in
                    (trigger.source, trigger.source_instance, trigger.event_id, trigger.thread_id,
                     trigger.actor_id, trigger.content)):
@@ -124,7 +132,11 @@ class TaskService:
         if not old:
             safe_emit(self.trace, "task.reply" if is_reply else "task.accepted", task_id=task_id,
                       data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
-                            "threadId": trigger.thread_id, "eventId": trigger.event_id})
+                            "sourceInstance": trigger.source_instance, "threadId": trigger.thread_id,
+                            "eventId": trigger.event_id, "questionId": trigger.reply_to, "receivedAt": received_at})
+            if is_reply:
+                self.timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
+            self.timing.observe(self.store, self.trace, task_id, reason="reply" if is_reply else "accepted")
             self.route_ready.set()
         return task_id
 
@@ -168,7 +180,11 @@ class TaskService:
                               (t.status='paused' AND t.stage IN ('clarify','route')))""",
                               (original.source_instance, original.thread_id, task_id))]
         started = monotonic()
-        safe_emit(self.trace, "router.started", component="router", task_id=task_id,
+        routing_id = identifier()
+        routed_event = json.loads(events[-1]["data"])
+        self.timing.claimed(self.trace, task_id, routing_id, phase="route",
+                            source_instance=routed_event["source_instance"], event_id=routed_event["event_id"])
+        safe_emit(self.trace, "router.started", component="router", task_id=task_id, run_id=routing_id,
                   data={"instruction": request.content, "title": request.title, "candidates": candidates,
                         "backend": type(self.router).__name__})
         try:
@@ -182,39 +198,44 @@ class TaskService:
             if decision.action == "clarify" and not decision.summary.strip():
                 raise ValueError("Router 缺少需要澄清的问题")
         except Exception as error:  # noqa: BLE001 - Router failures become durable task failures.
-            safe_emit(self.trace, "router.failed", component="router", task_id=task_id,
-                      data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)})
             with self.store.transaction() as db:
                 db.execute("""UPDATE tasks SET status='failed',error=? WHERE id=? AND stage='route'
                            AND status='queued'""", (str(error), task_id))
+            safe_emit(self.trace, "router.failed", component="router", task_id=task_id, run_id=routing_id,
+                      data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)})
+            self.timing.observe(self.store, self.trace, task_id, reason="router_failed")
             return True
-        safe_emit(self.trace, "router.completed", component="router", task_id=task_id,
-                  data={"decision": asdict(decision), "durationMs": round((monotonic() - started) * 1000)})
+        target = task_id
         with self.store.transaction() as db:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             if row["status"] != "queued":
-                return True
-            if decision.action == "clarify":
+                applied = False
+            elif decision.action == "clarify":
+                applied = True
                 question = self.store.add_message(db, task_id, "assistant", decision.summary)
                 db.execute("UPDATE tasks SET stage='clarify',status='waiting',question_id=? WHERE id=?",
                            (question, task_id))
-                return True
-            # The clarification and the original instruction are delivered in a single Turn.
-            if len(events) > 1:
-                latest = json.loads(events[-1]["data"])
-                key = (latest["source_instance"], latest["event_id"])
-                db.execute("""UPDATE events SET state='done' WHERE task_id=? AND state='ready'
-                           AND (source_instance,event_id) != (?,?)""", (task_id, *key))
-                db.execute("UPDATE events SET worker_input=? WHERE source_instance=? AND event_id=?",
-                           (request.content, *key))
-            if decision.action == "existing":
-                target = decision.task_id
-                self._merge_input(db, task_id, target)
             else:
-                target = task_id
-                db.execute("UPDATE tasks SET worker_id=?,assignment_id=?,stage='work' WHERE id=?",
-                           (identifier(), identifier(), target))
-            return True
+                applied = True
+                # The clarification and the original instruction are delivered in a single Turn.
+                if len(events) > 1:
+                    latest = json.loads(events[-1]["data"])
+                    key = (latest["source_instance"], latest["event_id"])
+                    db.execute("""UPDATE events SET state='done' WHERE task_id=? AND state='ready'
+                               AND (source_instance,event_id) != (?,?)""", (task_id, *key))
+                    db.execute("UPDATE events SET worker_input=? WHERE source_instance=? AND event_id=?",
+                               (request.content, *key))
+                if decision.action == "existing":
+                    target = decision.task_id
+                    self._merge_input(db, task_id, target)
+                else:
+                    db.execute("UPDATE tasks SET worker_id=?,assignment_id=?,stage='work' WHERE id=?",
+                               (identifier(), identifier(), target))
+        safe_emit(self.trace, "router.completed", component="router", task_id=task_id, run_id=routing_id,
+                  data={"decision": asdict(decision), "applied": applied, "targetTaskId": target,
+                        "durationMs": round((monotonic() - started) * 1000)})
+        self.timing.observe(self.store, self.trace, target, reason="router_completed")
+        return True
 
     @staticmethod
     def _merge_input(db: sqlite3.Connection, draft: str, target: str) -> None:
@@ -261,6 +282,7 @@ class TaskService:
         if task["stage"] == "route":
             self.route_ready.set()
         safe_emit(self.trace, "task.retry", task_id=task_id, data={"stage": task["stage"]})
+        self.timing.observe(self.store, self.trace, task_id, reason="retry")
         return task_id
 
     def reconcile(self, task_id: str) -> bool:
@@ -300,7 +322,11 @@ class TaskService:
                 db.execute("UPDATE tasks SET status='queued',error=NULL,run_id=NULL WHERE id=?", (task_id,))
             else:
                 self._publish_output(db, task_id, output)
-            return True
+        safe_emit(self.trace, "worker.reconciled", task_id=task_id, run_id=event["run_id"],
+                  session_id=event["native_session"], turn_id=event["native_turn"],
+                  data={"reason": "history_verified", "originalEndAt": None})
+        self.timing.observe(self.store, self.trace, task_id, reason="reconciled")
+        return True
 
     def retry_interrupted(self, task_id: str, expected_turn_id: str) -> str:
         """Continue only after the caller obtains an explicit user retry decision.
@@ -355,6 +381,7 @@ class TaskService:
             self.workspaces._enqueue(db, task, "sa:continuation", event["worker_input"])
             self.store.add_message(db, task_id, "system",
                 "已按本人明确要求继续；原回合已确认中断且无执行内容，保留原投递记录及已核对权限。")
+        self.timing.observe(self.store, self.trace, task_id, reason="retry_interrupted")
         return task_id
 
     def _reconcile_permissions(self, task_id: str) -> bool | None:
@@ -384,7 +411,8 @@ class TaskService:
             reason = task["hold_reason"] or _block_reason(db, task["source_instance"], task["issue"])
             db.execute("UPDATE tasks SET status=?,error=?,question_id=?,run_id=NULL WHERE id=?",
                        ("paused" if reason else ("waiting" if question else "queued"), reason, question, task_id))
-            return True
+        self.timing.observe(self.store, self.trace, task_id, reason="permissions_reconciled")
+        return True
 
     def claim(self, allow_new: bool) -> Run | None:
         with self.store.transaction() as db:
@@ -404,9 +432,20 @@ class TaskService:
             db.execute("""UPDATE events SET state='running',run_id=?,native_session=NULL,native_turn=NULL
                        WHERE source_instance=? AND event_id=?""",
                        (run_id, event["source_instance"], event["event_id"]))
-            return Run(run_id, task, Trigger(**json.loads(event["data"])), event["worker_input"])
+            run = Run(run_id, task, Trigger(**json.loads(event["data"])), event["worker_input"])
+        self.timing.claimed(self.trace, task["id"], run_id, phase="work",
+                            source_instance=event["source_instance"], event_id=event["event_id"])
+        self.timing.observe(self.store, self.trace, task["id"], reason="claimed")
+        return run
 
     def execute(self, run: Run) -> None:
+        try:
+            self._execute(run)
+        finally:
+            # 包括权限提问、工作区准备、暂停与过期结果，不依赖某条成功路径。
+            self.timing.observe(self.store, self.trace, run.task["id"], reason="execution_returned")
+
+    def _execute(self, run: Run) -> None:
         if not self.resolve_permissions(run):
             return
         if run.event.source_instance == PREPARE:
@@ -437,12 +476,22 @@ class TaskService:
             manifest, images = self.materials.worker_input(task_id)
             run.task["attachments"], run.task["inputImages"] = manifest, images
             worker = self.workers.get(run.task)
+            started = monotonic()
             safe_emit(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
                       session_id=run.task.get("threadId"),
                       data={"text": run.text, "backend": worker.runtime_name,
                             "assignmentId": run.task.get("assignmentId")})
-            answer = worker.execute(run.task, run.text, save_session)
-            self._validate_output(answer)
+            returned = False
+            try:
+                answer = worker.execute(run.task, run.text, save_session)
+                self._validate_output(answer)
+                returned = True
+            finally:
+                # 本地调用已结束不等于模型成功，也不意味着随后结果一定被业务采用。
+                safe_emit(self.trace, "worker.ended", component="worker", task_id=task_id, run_id=run.id,
+                          session_id=run.task.get("threadId"),
+                          data={"durationMs": round((monotonic() - started) * 1000),
+                                "status": "returned" if returned else "error", "boundary": "runtime_call"})
         except Exception as error:  # noqa: BLE001 - Preserve uncertain delivery for every backend failure.
             with self.store.transaction() as db:
                 task = db.execute("""SELECT t.status,t.run_id,e.native_session,e.native_turn FROM tasks t

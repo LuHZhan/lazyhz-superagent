@@ -62,7 +62,7 @@ Worker 用 `workspace_read` 或获准的容器命令核实实现，再在确有�
 - 当前轮询按处理人过滤后仍逐张读取评论，范围扩大后单轮可能超过 60 秒；任务会在评论受理事务提交后出现，不必等待整轮扫描或 Router 完成。当前工作台缺少监听范围、筛选原因和扫描进度的直接展示；后续改进应让“尚未受理”和“已受理、正在执行”可区分。
 
 <a id="coding-acceptance-gaps"></a>
-### 联调差异修复：附件（Trace 计时与展示后续提交，2026-12-04）
+### 联调差异修复：附件与 Trace 数据（2026-12-04）
 
 用户先要求记录，随后明确“开始修复”，并将前端交给“优化前端”Chat。此节取代此前“暂不修复”的状态，不授权重跑已完成任务或外部代码交付。
 
@@ -77,6 +77,16 @@ Worker 用 `workspace_read` 或获准的容器命令核实实现，再在确有�
 - **Codex 输入**：以 CLI 0.166.0 本地生成的 `v2/UserInput.ts` 为协议依据，通过 `turn/start.input` 的 `image` 项附带 data URL；清单与用户文字放在 text 项，失败图片没有 image 项。当前为有界的整组图片随 Turn 输入，可能重复消耗图像上下文额度；不依赖已禁用的 view_image 工具。后续其他 Runtime 自行适配同一材料字节，不要求它们实现 Codex 协议。
 - **Trace**：图片 data URL 在采集时替换为 `[IMAGE PAYLOAD OMITTED]`；实际 Codex 请求超过 rollout 2 MiB 限额时仍保留元数据及 `payload_unavailable_or_over_limit` 标记，不把缺失正文称为完整请求。Codex 原生私有会话/原始诊断仍可能保留实际输入。
 - **验收边界**：真实 BUG 4617 官方接口下载为 PNG、2,229,218 字节；离线协议测试验证新会话与原会话续办均发送图片内容。新增真实图片推理尚未执行。非图片文件提取、OCR 与通用任意 URL 下载不在本次实现范围。
+
+#### TRACE-03 / 差异 02～04：消息、真实区间及可读性
+
+- **原证据**：页面显示 388 events，并把每个 agentMessage delta 单列一行；旧 `renderLanes` 只把时间点映射到 marker 位置。events 原本就是事件数，不是 388 次 Turn；散点也不能解释阶段耗时。
+- **前端职责**：“优化前端”Chat 修改 Trace assets、工作台附件视图与对应前端测试，设计参考用户的 DESIGN.md。按 Session/Turn/Item 聚合消息，保持原始 JSON 诊断入口；正文、代码详情、轴标签均需正常窗口可读。
+- **后台职责**：`TaskTiming` 只读已提交业务事实，通过 safe_emit 发布旁路事件。Trace 缺失/关闭直接返回；计时校验或记录器错误不影响受理、授权和恢复。事件丢失不能回填为虚构执行时间。
+- **关联契约**：task.queued 带 queueId/sourceInstance/eventId，task.claimed 用 queueId 结束排队并提供 runId。Router started/completed/failed 用独立 runId 配对；completed 的 targetTaskId/applied 区分归并与过期分派。Worker started → ended 表示本地 Runtime 调用区间，ended 的 boundary=runtime_call、status=returned/error；completed/failed 为结果状态，不能重复累计。原生 Turn/Item/工具仍用 Session/Turn/Item/callId 关联。
+- **待答契约**：task.waiting 带 questionId/questionAt/questionKind；questionAt 来自已保存 messages.at。task.reply 显式提供 questionId/receivedAt；若问题跨重启，允许从持久问题恢复等待起点，不补造旧模型结束时间。worker.reconciled 的 originalEndAt=null。
+- **编辑契约**：回复 POST 可选 `editing:{intervals:[{startAt,endAt}]}`，epoch 毫秒，最多 128 个有限、非负、有序、不重叠区间，范围限定问题发布到答复接收（容许 5 秒客户端钟差并截断）。合法数据发 task.editing，带 durationMs、measurement=browser_reported、estimated=true。前端按输入活动、失焦、隐藏和空闲分段，不采集按键内容；非法/缺失数据忽略，重复答复不重复记录，editing 不参与业务幂等比较。
+- **展示边界**：等待包含阅读思考，编辑是浏览器观测估算，两者不计为 Worker 推理；阶段重叠保持重叠，不相加冒充总耗时。旧 capture 的未闭合执行不持续增长；无开始/结束标成缺失或未知。历史消息可聚合，历史不存在的编辑区间保持缺失。
 
 ## WORKER-01：顶层 Worker 与独占 Runtime（2026-12-03）
 

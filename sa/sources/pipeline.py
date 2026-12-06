@@ -8,13 +8,13 @@ class SourcePipeline:
     def __init__(self, service: TaskService):
         self.service = service
 
-    def accept(self, trigger: Trigger) -> str:
+    def accept(self, trigger: Trigger, *, editing: object = None) -> str:
         if not all((trigger.source, trigger.source_instance, trigger.thread_id,
                     trigger.event_id, trigger.actor_id, trigger.content.strip())):
             raise ValueError("输入缺少来源、事件身份或正文")
         if trigger.source == "localhost" and not (trigger.task_id and trigger.reply_to):
             raise ValueError("答复必须关联原任务和待答问题")
-        return self.service.accept(trigger)
+        return self.service.accept(trigger, editing=editing)
 
     def observe_issue(self, source_instance: str, issue: str, in_scope: bool, closed: bool):
         self.service.observe_issue(source_instance, issue, in_scope, closed)

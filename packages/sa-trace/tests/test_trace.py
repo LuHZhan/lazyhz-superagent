@@ -13,10 +13,14 @@ from sa_trace.redact import REDACTED, sanitize
 
 
 class TraceTest(unittest.TestCase):
-    def test_image_payload_is_omitted(self):
-        result = sanitize({"url": "data:image/png;base64," + "A" * 100_000})
-        self.assertEqual(result.value["url"], "[IMAGE PAYLOAD OMITTED]")
+    def test_image_payload_is_omitted_and_all_editing_intervals_fit(self):
+        original = {"input": [{"type": "image", "url": "data:image/png;base64," + "A" * 100_000}],
+                    "intervals": [{"startAt": 1_000_000 + i * 10, "endAt": 1_000_000 + i * 10 + 5} for i in range(128)]}
+        result = sanitize(original)
+        self.assertEqual(result.value["input"][0]["url"], "[IMAGE PAYLOAD OMITTED]")
         self.assertTrue(result.redacted)
+        self.assertEqual(result.value["intervals"], original["intervals"])
+        self.assertFalse(result.truncated)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

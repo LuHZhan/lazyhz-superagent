@@ -28,4 +28,4 @@ packages = [
 package-dir = {"sa.web_assets" = "public"}
 
 [tool.setuptools.package-data]
-"sa.web_assets" = ["*.html", "*.css", "*.js", "architecture.png"]
+"sa.web_assets" = ["*.html", "*.css", "*.js", "architecture.png", "favicon.svg"]
