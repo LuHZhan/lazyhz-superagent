@@ -50,6 +50,46 @@ Worker 用 `workspace_read` 或获准的容器命令核实实现，再在确有�
 
 本轮不启用真实业务仓自动修复，不替代 App 的 Docker 工具链准备或完整宿主沙箱验收。真实模型选仓、CODING 业务仓 clone 与修复交付须另行联调；4315 的既有材料分析任务不自动重跑。
 
+<a id="repository-live-acceptance"></a>
+### 真实 Codex + Docker 最小任务验收（2026-12-05）
+
+使用当前 `Application(mode="worker")`、`Workers/BoundWorkerTools`、真实 App Server 和 Docker 执行器，独立工作台端口 4316。该模式用本地确定性 Router 接收任务，本次不涉及 DeepSeek 路由、CODING 轮询或真实业务仓。CLI `0.166.0`、模型 `gpt-6.1-sol`、SA 自有 SIWC 授权和独立 Codex home；Trace 同端口启用。
+
+- Task：`3ce6aca1-d436-4df1-aa86-5d632506548c`；执行 Session：`01a2457f-fa72-7571-95fb-fe03493c8d22`。一次权限解释使用独立 Session，三次执行 Turn 共用上述执行 Session；三次 Turn 内仍可包含多次实际模型请求，不能称为只有三次推理请求。
+- 测试项目登记 `react-web`（frontend）和 `castloop-app`（mobile），均可自动读取，仅后者可自动修改。任务只描述 App 三张 Banner 只能看到第一张、管理配置和返回数据有三条，不提供仓库 ID、文件路径或修法；未设置标签。
+- 实际工具顺序：`workspace_request(read)` → `pending` → 原 Session 续办 → `workspace_list` 确认 `ready/read` → 读取代码、Docker 测试复现失败 → `workspace_request(write)` → `pending` → 原 Session 续办 → `workspace_list` 确认 `ready/write` → `workspace_apply_patch` → Docker 测试 3 项通过、退出码 0。两次就绪确认来自清单回执，未重复申请，也未补造 `workspace_request` 的直接 ready 回执。
+- 实际 diff 仅为 Task clone 的 `carousel.py`：`list(items[:1])` 改为 `list(items)`。测试文件、README、两份 seed clone 和本地 bare remote 均与基线一致，无新增 commit 或 push；基础仓库的原缺陷仍保留。Task/Worker 与执行 Session 由工具记录和业务事件交叉核对，Assignment 仅有最终快照，不声称记录了它的完整历史。
+- Docker 使用已有 `python:3.13-slim`，读阶段实际 inspect 确认挂载 `RW=false`、非 root、根文件系统只读、禁网、`cap-drop=ALL`、`no-new-privileges`。写阶段由持久化容器规格、实际 patch 与测试回执确认写挂载；未取得写容器销毁前的独立 inspect 快照。Turn 结束后容器自动删除，源码与证据保留。这些证据不代表完整宿主沙箱已验收。
+- Workbench API 已能分页取得本次 640 条 Trace 事件。桌面 Codex 的配置与凭据文件只比较 stat，启动前后未变；未使用桌面登录或重启其他后台。
+
+**环境缺口与后续处理**：`python:3.13-slim` 未包含开发工具；命令回执出现 `executable file not found in $PATH`（`rg/git/ruff`，退出码 127）及 `No module named ruff`（退出码 1）。这导致代码搜索退回 `find`、容器内 Git 检查和 Ruff 未完成，但 Python 测试实际通过。宿主补查 Git diff 与 Ruff 0.17.6 已通过，记录为独立验收，不伪装为 Worker 完成。后续使用预装并固定版本的项目开发镜像、启动前检查必需工具，并向 Worker 提供环境能力，避免重复尝试不存在的命令；本轮未给容器联网或临时安装依赖。
+
+本地证据位于 `.sa/checks/repository-live-20261205/`：`baseline.json`、`audit.jsonl`、`data/tasks.sqlite3`、`docker-evidence.jsonl` 和 `evidence.json`；`verify.py --final` 只读核对链路、修改范围、基线和原会话。此目录按现有规则忽略，文档保存可复查结论。真实业务 BUG 的选仓准确率、React/App 构建及 MR 交付仍未完成验收。
+
+<a id="worker-python-image"></a>
+### Python 开发镜像与容器内检查（2026-12-05）
+
+`docker/worker-python/Dockerfile` 提供 `lazyhz/worker-python:3.13-ruff0.17.6-v1`，环境示例已改用此镜像。基础 Python 镜像固定 digest，Ruff 固定 0.17.6；Debian 软件包从基础镜像配置的软件源安装，实际版本写入 `/opt/sa-toolchain.txt`，不承诺每次构建的包版本完全相同。本次实际版本为 Python 3.13.18、Git 2.47.3、ripgrep 14.1.1、Ruff 0.17.6。
+
+仅以 `docker/worker-python` 为构建上下文，`.dockerignore` 只放行 Dockerfile，不复制应用、仓库、Token 或 Codex 登录文件。依赖只在构建阶段下载；任务运行保留非 root、禁网、只读根文件系统、受控挂载及资源限制。Ruff 缓存写入 `/tmp/ruff-cache`，可检查只读仓库；Git 仅信任容器 `/workspace/*` 下的任务 clone，并默认关闭跨 Windows/Linux 不兼容的未跟踪文件缓存。此配置不更改 SA 仓库授权，不替代完整 Worker 宿主沙箱验收。
+
+镜像预检在非 root、禁网和只读根下执行 Python 测试、rg、Git、Ruff，并检查 Windows 只读 bind mount。最初 `git status` 提示 `untracked cache is disabled on this system or location`，退出码仍为 0；关闭可选缓存后复验无该提示。版本检查、预检和真实 Worker 验收分别记录，宿主或预检结果不代替 Worker 的 `workspace_exec` 回执。
+
+首轮开发镜像任务 `81452261-8943-4487-bbb3-aecc609ec6c8` 已执行测试与 Ruff，但 Linux Git 最初将 README 与测试文件显示为整文件 diff，`git status` 显示三个文件修改。原因是当前 Windows 宿主以 `core.autocrlf=true` 检出 CRLF，而镜像未对齐该策略；Worker 当时又将文件改回 LF，导致索引大小快速判断与内容 diff 不一致。`git update-index --refresh` 返回 `needs update`，不是权限错误。此轮记录保留，不作为“未改写测试与说明”的最终验收。
+
+镜像增加系统级 `core.autocrlf=true`，与当前 Windows checkout 一致，避免让 Worker 清理换行噪声；`.gitattributes` 和仓库本地配置仍优先。换用其他宿主检出策略时需重新配置与预检。修复后新建只读挂载 clone，Git status/diff 都为空；再创建全新真实任务核验最终镜像，没有改写旧任务数据。
+
+**最终真实 Worker 验收**：工作台 4317，CLI 0.166.0、`gpt-6.1-sol`、SA 专用 SIWC 与 Codex home；确定性本地 Router，不涉及 CODING 轮询。最终 image ID 为 `sha256:1da5b1383502c899610b701735fb1c745ad1539d70a7b54727d6b403b310df95`。
+
+- Task `40ea4d30-bd39-4b8b-9f7f-7c71b1a00c1a`；Worker `1168d78c-984a-43d0-a892-5ca6edd48da0`；Assignment `5e0f35f1-2536-4c2d-b00f-d554b5c780db`；Session `01a2459d-0f99-74c2-994a-528a909b978c`。三次执行 Turn 保持这组身份，另有独立权限解释 Session。
+- Worker 从无标签的 Banner 现象自主选择 App；read 申请、清单 ready/read、rg 实际源码输出、测试复现 1 项失败、write 申请。测试操作员依据本轮已有授权经 `repository-decision` 正式入口批准；不修改数据库，不将此轮描述为无需人工批准的自动授权验收。
+- 续办后清单确认 ready/write，Worker 仅 patch `carousel.py`。容器回执包含 `python3 -m unittest -v` 的 3 项成功、Ruff 0.17.6 的 `E4,E7,E9,F,I001,SIM102,TRY004` 检查 `All checks passed!`、`git status --short` 仅 ` M carousel.py`、Git diff 仅 `list(items[:1])` → `list(items)`。检查退出码均为 0；核对全部 10 条 exec 命令参数，未出现改写 README/测试的脚本。基础 clone、本地 bare remote、测试内容及另一仓保持原状，未 commit/push。
+- 两次独立 Docker inspect 捕获同一 Task 的 read/write 阶段：镜像 ID 与最终构建一致，挂载由 `RW=false` 升级为 `RW=true`，仅 `/workspace/castloop-app`；两阶段均为 UID/GID 1000、禁网、根文件系统只读、cap-drop ALL、no-new-privileges。完成后任务容器自动移除，clone 与证据保留；不据此宣称宿主 Codex 全部原生能力已隔离。
+- 一次 `workspace_exec` 传入 `timeout=10000`，SA 返回 `工具参数 timeout 超出允许范围`。接口范围为 1–300 秒，该请求未送往 Docker；Worker 随后改为 30 秒成功。保留诊断，不计作镜像缺工具或隐去错误；后续可补充工具的秒单位提示，避免单位误解。
+- 最终任务 completed，只读验收 `passed=true`。Trace 页面 HTTP 200，分页查询 611 条该任务事件；进程级采集健康状态无丢弃、无最后错误（截断与脱敏仍明确计数）。桌面配置与凭据文件 stat 未变，没有读取桌面凭据内容。
+
+本地证据位于 `.sa/checks/dev-image-live-20261205/`：`preflight-final.json`、`audit.jsonl`、`approval-final-image.json`、`docker-evidence-final-image.jsonl`、`evidence-final-image.json`、`trace-final-image.json`。`verify-final-image.py --final` 按目标 Task 只读核验，旧 Task 及首轮证据保持。镜像、使用方式和默认配置分别见 `docker/worker-python/`、README 与 `examples/environments.toml`；真实业务 App 构建、宿主完整沙箱、推送/MR 仍不在本轮验收范围。
+
 <a id="coding-live-acceptance"></a>
 ## 真实 CODING 信道验收（2026-12-04，首轮已提问）
 

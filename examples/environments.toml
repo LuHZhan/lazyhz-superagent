@@ -1,9 +1,10 @@
 # 复制到项目的 .sa/environments.toml。此文件不保存 API Key、Token 或个人凭据。
-# 首版容器执行要求镜像内有 Python 3，用于受控文件工具。
+# 默认开发镜像提供 Python 3、rg、git 和 Ruff 0.17.6。
+# 构建方式见 docker/worker-python/README.md；其他语言依赖需另建工具链镜像。
 # 请先手动拉取/构建镜像。SA 不在工具调用时自动下载镜像。
 # 运行时将此名称解析为本机固定 image ID，记录并核对实际使用版本。
 [environments.default]
-image = "python:3.13-slim"
+image = "lazyhz/worker-python:3.13-ruff0.17.6-v1"
 python = "python3"
 user = "1000:1000"
 cpus = 1.0

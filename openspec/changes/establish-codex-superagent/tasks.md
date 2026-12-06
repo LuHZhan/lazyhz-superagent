@@ -7,10 +7,12 @@
 - [x] 明确首次候选先申请 `read`、读取验证后申请 `write` 的 Worker 指令；协议测试核对 `workspace_request` 参数、绑定身份、pending 与原会话续办。修改前须取得 `ready + write`；Tool 不向模型返回宿主 clone 路径和远端配置。
 - [x] 使用两个本地 Git 测试仓验证先读后写、只读拒写、明确禁读、范围外只问一次、批准后原 Task 续办和升级复用原目录/分支；两个活跃 Task 可同时修改同一仓库的独立 clone，无仓库级锁。执行器使用替身，不计作真实 Docker 或真实模型选仓验收。
 - [x] 标签专项 7 项、两个本地 Git 仓库验收 5 项、App Server 协议及后端专项 26 项通过。全量运行 308 项，4 项环境条件跳过；唯一失败测试的 SIWC/CLI 两个子用例仍期待纯文本续办输入，更新为校验最新上下文快照后单独复测通过，其余测试无失败。修改 Python 文件通过 Ruff 0.17.6（`E4,E7,E9,F,I001,SIM102,TRY004`），文档与 diff 检查通过。
-- [x] 统一 Worker 就绪确认：`workspace_request` 或 `workspace_list` 都可确认 ready/write，清单已确认时无需重复申请；程序层权限检查不变。离线协议及后端 26 项回归通过。
+- [x] 2026-12-05 真实 Codex + Docker 双仓最小任务：Worker 自主选中 App，先 read 再 write，经 `workspace_list` 确认 ready 与实际授权后修改；原 Session 三个执行 Turn，Docker 内测试由失败转为 3 项通过。仅 Task clone 的实现文件改变，seed/另一仓/测试文件保持，未提交推送；只读验收脚本通过，4316 工作台与 640 条 Trace 可查看。
+- [x] 按真实回执统一 Worker 指令：`workspace_request` 或 `workspace_list` 都可确认 ready/write，清单已确认时无需重复申请；程序层权限检查不变。修改后离线协议及后端 26 项回归通过。
+- [x] 补齐 Python 开发镜像与环境示例：固定基础 digest、Ruff 0.17.6，预装 rg/Git，支持非 root、禁网、只读根与临时缓存；记录实际软件包版本。只读 Windows clone 预检通过，修正 Git 可选缓存和 CRLF 配置差异。
+- [x] 最终镜像真实 Worker 验收（2026-12-05，4317）：新 Task `40ea4d30-bd39-4b8b-9f7f-7c71b1a00c1a` 选仓、read→write 正式批准与原 Session 三 Turn 续办；容器内 3 测试、Ruff、rg、Git 检查通过，最终只改 `carousel.py` 一行。read/write Docker inspect、611 条 Trace、基线和桌面文件 stat 核验通过；一次非法 timeout 被拒后由 Worker 正确重试，诊断保留。首轮发生换行归一化的旧 Task 保留，不混作最终验收。
 - [ ] 为真实业务仓补齐 Node/JDK/Android 等实际开发镜像与项目测试；Python 最小测试仓验收不等于真实 App 构建通过。
 - [ ] 真实 Codex 对真实 BUG 的语义选仓、App 工具链和业务仓从 CODING clone 整链验收；已准备基础 clone 不计作该项完成。
-- [ ] 真实 Codex + Docker 最小任务、Python 开发镜像与最终镜像验收将在后续提交记录；当前不计作已完成。
 
 ## 联调差异修复（2026-12-04）
 

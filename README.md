@@ -143,7 +143,7 @@ repo:novel-agent 生成接口遗漏完成事件
 
 ### 在 Docker 中执行工作区操作
 
-Windows 宿主运行 SA，Docker Desktop 的 Linux 引擎运行项目命令。把[环境示例](examples/environments.toml)复制到 `.sa/environments.toml`，仓库条目的 `environment` 指向其中的环境 ID，例如 `default`。首版示例使用 `python:3.13-slim`；其他工具链需另行准备并验收镜像，镜像内须有 Python 3。
+Windows 宿主运行 SA，Docker Desktop 的 Linux 引擎运行项目命令。把[环境示例](examples/environments.toml)复制到 `.sa/environments.toml`，仓库条目的 `environment` 指向其中的环境 ID，例如 `default`。默认使用[Python 开发镜像](docker/worker-python/README.md)，预装 Python、`rg`、Git 和 Ruff 0.17.6；其他工具链需另行准备并验收镜像，镜像内须有 Python 3。
 
 `.sa/environments.toml` 存在时自动启用，也可在启动 SA 的 PowerShell 中设置下列进程环境变量。设置 `disabled` 则显式关闭；修改后重启 Python 后台。这两个设置目前不从 `.env.local` 读取。
 
@@ -153,10 +153,10 @@ $env:SA_WORKSPACE_EXECUTION = 'docker'
 # $env:SA_DOCKER_BIN = 'C:/Program Files/Docker/Docker/resources/bin/docker.exe'
 ```
 
-SA 只使用本地已有镜像并记录实际 image ID，不在后台自动下载；使用示例前可自行运行：
+SA 只使用本地已有镜像并记录实际 image ID，不在后台自动下载；在项目根目录先构建示例镜像：
 
 ```powershell
-docker pull python:3.13-slim
+docker build --pull=false -t lazyhz/worker-python:3.13-ruff0.17.6-v1 docker/worker-python
 ```
 
 Worker 通过 `workspace_list/request/read/apply_patch/exec/process` 查询仓库、申请读写、操作文件、执行命令和查询结果。SA 先核对 Task 权限、准备独立 clone，再创建或核对容器，成功后才将工作区标为 `ready`。各仓挂到 `/workspace/<仓库ID>`，不同 Task 使用独立宿主目录。权限申请先持久化，确认当前 Turn 结束后保存原任务的问题、等待答复；中途断开可核对原生 Turn 终态恢复该申请。结果进入业务数据库，不依赖 Trace。拒绝后原限制继续生效，收到用户新的有效指令后可以重新核对授权。
