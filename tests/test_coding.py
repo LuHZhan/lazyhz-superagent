@@ -16,7 +16,7 @@ from sa.workers.worker import Workers
 
 def issue(code, assignee=7, status=1):
     return {"Code": code, "IssueStatusId": status, "AssigneeId": assignee,
-            "Name": f"BUG {code}", "Description": "重新载入后退出"}
+            "Name": f"BUG {code}", "Description": "重新载入后退出", "Labels": []}
 
 
 def comment(identifier, created, text, author=7):

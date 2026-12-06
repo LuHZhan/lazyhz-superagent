@@ -1,5 +1,17 @@
 # 首轮信道原型进度
 
+## Worker 语义选仓（REPO-SELECT-01，2026-12-04）
+
+- [x] 确认由现有 Worker LLM 综合 BUG、用户指令、图片/日志、可选标签及仓库职责选仓，Router 保持仅分发；同步人类概览、技术设计和行为规格。
+- [x] 把 CODING 标签作为可选上下文保存并传给 Worker，保留仓库 `role`，兼容旧事件去重、归并和重启；不建立标签到仓库的硬映射或标签授权。覆盖多 CODING Thread 汇集、单个 Thread 清空标签与 localhost 续办。
+- [x] 明确首次候选先申请 `read`、读取验证后申请 `write` 的 Worker 指令；协议测试核对 `workspace_request` 参数、绑定身份、pending 与原会话续办。修改前须取得 `ready + write`；Tool 不向模型返回宿主 clone 路径和远端配置。
+- [x] 使用两个本地 Git 测试仓验证先读后写、只读拒写、明确禁读、范围外只问一次、批准后原 Task 续办和升级复用原目录/分支；两个活跃 Task 可同时修改同一仓库的独立 clone，无仓库级锁。执行器使用替身，不计作真实 Docker 或真实模型选仓验收。
+- [x] 标签专项 7 项、两个本地 Git 仓库验收 5 项、App Server 协议及后端专项 26 项通过。修改 Python 文件通过 Ruff 0.17.6（`E4,E7,E9,F,I001,SIM102,TRY004`）；含后续计时模块的全量回归统计不在本阶段提前计入。
+- [x] 统一 Worker 就绪确认：`workspace_request` 或 `workspace_list` 都可确认 ready/write，清单已确认时无需重复申请；程序层权限检查不变。离线协议及后端 26 项回归通过。
+- [ ] 为真实业务仓补齐 Node/JDK/Android 等实际开发镜像与项目测试；Python 最小测试仓验收不等于真实 App 构建通过。
+- [ ] 真实 Codex 对真实 BUG 的语义选仓、App 工具链和业务仓从 CODING clone 整链验收；已准备基础 clone 不计作该项完成。
+- [ ] 真实 Codex + Docker 最小任务、Python 开发镜像与最终镜像验收将在后续提交记录；当前不计作已完成。
+
 ## 联调差异修复（2026-12-04）
 
 - [x] 用户授权开始修复；前端交给现有“优化前端”Chat，DESIGN.md 为视觉参考。后台与文档由本 Chat 负责，避免同文件并行修改。

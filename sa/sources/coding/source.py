@@ -58,6 +58,22 @@ def _rows(value: object, name: str) -> list[dict]:
     return value
 
 
+def _labels(value: object) -> list[dict]:
+    """Optional issue metadata is evidence, never a repository or permission grant."""
+    if not isinstance(value, list):
+        return []
+    labels = {}
+    for row in value:
+        if not isinstance(row, dict) or not isinstance(row.get("Name"), str):
+            continue
+        key, name = row.get("Id"), row["Name"].strip()
+        if (type(key) is not int and not isinstance(key, str)) or not str(key).isascii() or not str(key).isdigit() or not name:
+            continue
+        color = row.get("Color")
+        labels[str(key)] = {"id": str(key), "name": name, "color": color if isinstance(color, str) else ""}
+    return list(labels.values())
+
+
 @dataclass(frozen=True)
 class CodingConfig:
     endpoint: str
@@ -268,6 +284,17 @@ class CodingSource:
         if not events:
             return
         recorded = self.store.recorded_event_ids(instance, [event_id for _, event_id, _ in events])
+        labels = _labels(issue.get("Labels"))
+        if "Labels" not in issue and any(event_id not in recorded for _, event_id, _ in events):
+            # Only fetch metadata for new commands. Never add a detail request to every poll row.
+            try:
+                detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
+                if isinstance(detail, dict) and _identifier(detail.get("Code"), "Code") == code:
+                    labels = _labels(detail.get("Labels"))
+            except (RuntimeError, ValueError):
+                # Missing optional clues must not prevent accepting an otherwise valid command.
+                # [] means no available label evidence, not a claim that CODING has no labels.
+                labels = []
         for _, event_id, instruction in sorted(events, key=lambda event: event[0]):
             if self._stopped.is_set():
                 return
@@ -281,5 +308,6 @@ class CodingSource:
                 source="coding", source_instance=instance, event_id=event_id,
                 thread_id=f"{instance}/bugs/{code}", issue=code, title=str(issue.get("Name") or issue.get("Title") or f"BUG {code}"),
                 actor_id=config.author, content=instruction, description=description, attachments=attachments,
+                labels=labels,
             ))
             recorded.add(event_id)

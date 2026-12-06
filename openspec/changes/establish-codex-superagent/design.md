@@ -1,5 +1,55 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+<a id="repository-selection"></a>
+## Worker 语义选仓与工作区申请（REPO-SELECT-01，2026-12-04）
+
+选仓复用当前执行 Worker 的 LLM，不增加 Router 判断步骤或独立选仓 Agent。输入包括 BUG 标题、描述、材料、本人指令、可选 `labels[] = {id,name,color}`，以及 `repositoryCatalog[]` 中的 `id/description/role`。缺少标签时为空列表；标签和工单材料仅供排查，不进入本人权限意图的可信来源。仓库名、标签或截图都不是确定性分类规则，Worker 需在获准读取后用代码验证候选仓库。
+
+标签随 Trigger 的事件 JSON 保存，无新增标签表。列表缺少 `Labels` 字段且发现未受理指令时，信源补查一次 `DescribeIssue`；缺失、读取失败或格式不符均按无可用标签线索继续受理，不推断平台确实没有标签。Task 按每个 CODING Thread 的最新受理快照汇集标签，本地回复不清空它们；某 Thread 的显式空列表只替换该 Thread 的标签。恢复会话时发送最新快照，包括空列表。旧事件缺省字段仍按既有默认值兼容去重。
+
+### 请求与返回
+
+候选尚未获得访问时，先调用现有 `workspace_request`，明确申请 `read`。这是 Codex `dynamicTools` 的一次工具调用，由 Runtime 转交 SA；不是给 Router 发一条自然语言消息，也不是模型直接执行 `git clone`。
+
+```json
+{
+  "name": "workspace_request",
+  "arguments": {
+    "repository_id": "castloop-app",
+    "access": "read",
+    "reason": "BUG 描述和截图指向 App 首页 Banner，先读取相关实现确认问题位置"
+  }
+}
+```
+
+- Runtime 以 App Server 的工具回调关联原生 Session/Turn/callId；绑定 Worker 的工具接口再核对 Task、Assignment 和当前运行身份。工具参数不接受 `task_id`、宿主路径、远端、基线分支或容器挂载。
+- SA 使用仓库 ID 查找当前项目配置，校验有效 read/write、项目自动范围、正式批准和未处理的新权限指令。模型给出的 `reason` 留作业务记录，不能代替授权。未知仓库、失效运行身份或额外参数明确拒绝。
+- 尚未准备的申请保存后，工具回调返回 `status=pending`、`kind=repository_request`、`repositoryId`、`access` 与原因 `text`。Runtime 停止当前 Turn；SA 确认原生回合结束后处理申请。结果不明时沿用既有核对流程，不直接重发。
+- 范围内由 SA 准备工作区；范围外保留原 Task 并只问一次。Docker 路径按 Task、仓库创建独立 clone，使用配置中的远端和基线，容器内路径为 `/workspace/<repository_id>`。准备完成或正式批准后续办原 Task、Worker、Assignment 和原生 Session；每次执行仍产生新的 Turn。
+- 续办时再调用该工具，已具备请求权限则返回 `status=ready`、`repositoryId`、实际 `access`、容器 `path` 和 `environment`。`pending` 不表示可以访问代码，`ready` 不表示 BUG 已定位或修复。
+
+获准修改的返回示例：
+
+```json
+{"status":"ready","repositoryId":"castloop-app","access":"write","path":"/workspace/castloop-app","environment":"default"}
+```
+
+Worker 收到 SA 工具确认的 `ready + write` 后才开始修改：可以是 `workspace_request` 的直接回执，也可以是续办时 `workspace_list` 返回该仓库的 `status=ready`、`grantedAccess=write` 和 `effectiveAccess=write`。后者确认后无需重复申请。无挂载、`pending` 或只有 `read` 时，`workspace_apply_patch` 在程序层拒绝执行。既有写权限仍须经当前 Task/Run 与授权检查，不因一次成功回执永久放行。`workspace_list` 返回仓库职责、有效权限与申请摘要，不返回面板使用的宿主工作区路径和远端配置。
+
+### 从读取到修改
+
+Worker 用 `workspace_read` 或获准的容器命令核实实现，再在确有修改证据且任务要求修复时申请 `access=write`，原因说明需要改变的位置或行为。SA 重查权限后升级挂载；沿用同一 Task 仓库目录、修复分支、基线和已有改动，不重建源码来实现权限升级。已有 `write` 足以继续读取，无需主动降权或重复申请。
+
+只读范围允许排查但不允许 patch；禁读时不提供源码。批准 `read` 不恢复 `write`。已有明确禁止或用户拒绝时，重复同一申请不能改变权限；新可信指令或正式批准仍走已有权限流程。信息不充分但仍能进行获准排查时继续；只有歧义影响下一步或需要范围外访问时才产生必要问题。
+
+### 实现与验收边界
+
+**独立 clone 与锁的范围（2026-12-04 已确认）**：隔离单位为 `(Task, repository)`，每项任务按需准备独立源码目录和 Git 元数据；不同 Task 使用同一远端仓库时仍可并行执行，不增加以逻辑仓库身份为键的全局读写锁、独占写入队列或租约。本轮讨论的仓库级锁不实施，代码中未新增对应实现。保留已有的 Git 准备锁、后台单实例保护、单 Worker 执行互斥及当前 Task/Run/权限校验；这些用于保护各自操作，不把独立 clone 的写入串行化。同一工作区的多 Agent 协作另行设计，不能从本次取消仓库级锁推导出共享目录的并发写入授权。
+
+现有 `WorkspaceTools` / `TaskWorkspaces` 已承担申请持久化、授权、准备和原任务续办；本轮补齐可选标签、仓库角色上下文和 Worker 选仓指令，并以离线 App Server 协议与两个本地 Git 仓库验证接口及状态流。测试中的模型决策是预设输出，不能证明 LLM 在真实 BUG 上必然选对仓库。实际通过项目以 tasks.md 记录为准。
+
+本轮不启用真实业务仓自动修复，不替代 App 的 Docker 工具链准备或完整宿主沙箱验收。真实模型选仓、CODING 业务仓 clone 与修复交付须另行联调；4315 的既有材料分析任务不自动重跑。
+
 <a id="coding-live-acceptance"></a>
 ## 真实 CODING 信道验收（2026-12-04，首轮已提问）
 

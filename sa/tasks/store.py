@@ -211,6 +211,25 @@ class Store:
         return message_id
 
     @staticmethod
+    def task_labels(db: sqlite3.Connection, task_id: str) -> list[dict]:
+        """Keep each source Thread's latest accepted snapshot across local continuations."""
+        threads = set()
+        labels = {}
+        for row in db.execute("SELECT data FROM events WHERE task_id=? ORDER BY rowid DESC", (task_id,)):
+            event = json.loads(row["data"])
+            # Old events without labels do not replace a later, explicit snapshot.
+            if event.get("source") != "coding" or "labels" not in event:
+                continue
+            thread = (event["source_instance"], event["thread_id"])
+            if thread in threads:
+                continue
+            threads.add(thread)
+            for label in event["labels"]:
+                key = (label["id"], label["name"], label["color"])
+                labels.setdefault(key, label)
+        return list(labels.values())
+
+    @staticmethod
     def task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
         evidence = db.execute("""SELECT 1 FROM events WHERE task_id=? AND state='uncertain'
                               AND native_session=? AND native_turn IS NOT NULL AND run_id IS NOT NULL LIMIT 1""",
@@ -232,6 +251,7 @@ class Store:
         return {
             "id": row["id"], "source": row["source"], "issue": row["issue"],
             "attachments": TaskMaterials.view(db, row["id"]),
+            "labels": Store.task_labels(db, row["id"]),
             "title": row["title"], "instruction": row["instruction"], "description": row["description"],
             "status": row["status"], "error": row["error"],
             "retryable": row["status"] == "failed",

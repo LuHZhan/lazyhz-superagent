@@ -107,8 +107,14 @@ class ChannelRoundtrip(unittest.TestCase):
                     self.assertEqual(request(server, f"/api/tasks/{waiting['id']}/reply", answer)[0], 200)
                     done = await_task(server, "completed")
                     self.assertEqual((done["id"], done["threadId"]), (before["id"], before["threadId"]))
-                    self.assertEqual([m["text"] for m in done["messages"] if m["role"] == "assistant"],
-                                     [issue(21)["Description"], answer["text"]])
+                    replies = [m["text"] for m in done["messages"] if m["role"] == "assistant"]
+                    self.assertEqual(len(replies), 2)
+                    self.assertEqual(replies[0], issue(21)["Description"])
+                    # 协议替身在续办时回显输入；现在发送含标签的最新上下文快照。
+                    self.assertEqual(json.loads(replies[1]), {
+                        "issue": "21", "title": "BUG 21", "description": issue(21)["Description"],
+                        "instruction": answer["text"], "labels": [],
+                    })
                 self.assertEqual(turns.call_count, 2)
         self.assertEqual(comment_reads, [321, 321])
         self.assertEqual([route["instruction"] for route in route_requests], ["排查读档"])

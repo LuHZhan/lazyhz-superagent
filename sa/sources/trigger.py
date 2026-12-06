@@ -19,3 +19,4 @@ class Trigger:
     reply_to: str | None = None
     description: str = ""
     attachments: list[dict] = field(default_factory=list)
+    labels: list[dict] = field(default_factory=list)

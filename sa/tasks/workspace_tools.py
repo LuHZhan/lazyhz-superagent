@@ -176,10 +176,13 @@ class WorkspaceTools:
                 repos = self.workspaces._repositories(row)
                 access = {mount.repository_id: mount.access for environment in {r.environment for r in repos.values()}
                           for mount in self._mounts(db, row, environment)}
-                return {"repositories": [{"id": repo.id, "description": repo.description,
+                # 面板可查看宿主工作区信息；模型只拿仓库标识、职责和权限状态。
+                requests = [{key: request[key] for key in ("repoId", "status", "reason", "access", "grantedAccess")}
+                            for request in self.store.task_view(db, row)["repositories"]]
+                return {"repositories": [{"id": repo.id, "description": repo.description, "role": repo.role,
                         "environment": repo.environment, "effectiveAccess": access.get(repo.id, "none"),
                         "permissionIntent": self.workspaces.permissions.effects(db, row, repo)} for repo in repos.values()],
-                        "requests": self.store.task_view(db, row)["repositories"]}
+                        "requests": requests}
         if name == "workspace_process":
             if arguments["action"] == "stop":
                 return self.stop_task(task["id"])

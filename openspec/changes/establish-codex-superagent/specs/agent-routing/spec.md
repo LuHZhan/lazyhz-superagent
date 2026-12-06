@@ -239,6 +239,44 @@ Worker SHALL 负责具体任务的提问、结果和交付请求；SA SHALL 校�
 - WHEN 经校验的发送记录已经执行但回执不明
 - THEN Outbox 按稳定发送标识核对远端，不重新生成回复或盲目重复发送。
 
+### Requirement: REPO-SELECT-01 Worker 根据证据选仓
+
+Worker SHALL 使用当前执行 LLM，结合本人明确范围、BUG 标题与描述、可读取的材料、可选标签和已登记仓库职责，确定候选仓库。Router SHALL 保持仅分发和必要的重新分派，不参与 Task 内选仓。标签 SHALL 作为可选线索，SHALL NOT 成为受理或选仓前提、确定性仓库映射或读取/写入授权依据。
+
+首次候选尚未获得访问时，Worker SHALL 通过 `workspace_request` 申请 `read`，携带已登记的 `repository_id` 和基于证据的 `reason`；读取确认后，只有确需修改且任务要求修复时才申请 `write`。工具接口 SHALL NOT 接受模型指定的宿主路径、远端、分支或 Task 身份。SA SHALL 按绑定的 Task/Worker/运行身份及有效业务授权校验每次申请。
+
+#### Scenario: 无标签仍可排查
+- GIVEN BUG 无标签，但有复现描述或截图，项目已登记 App 和 React 仓库的职责
+- WHEN Worker 判断 App 是优先检查的候选
+- THEN Worker 可申请 App 读取并说明原因，SA 按授权准备；不得因标签缺失直接拒绝任务，也不得将候选判断视为已确认根因。
+
+#### Scenario: 标签不扩大授权
+- GIVEN BUG 带有“APP端”标签，但当前 Task 明确禁止读取 App
+- WHEN Worker 请求 App 读取或修改
+- THEN SA 保留限制，不提供代码或可写工作区；模型解释、标签及重复申请不能代替新可信指令或正式批准。
+
+#### Scenario: 准备后继续原任务
+- GIVEN 当前 Task 的 Worker 对已登记仓库发起有效读取请求
+- WHEN 工具返回 pending，SA 确认当前 Turn 结束并完成准备
+- THEN SA 沿用原 Task、Worker、Assignment 和执行 Session 继续工作，工具可返回 ready 与容器内路径；不得把 pending 当作已获源码，或把准备完成当作修复完成。
+
+#### Scenario: 读取查证后升级写入
+- GIVEN Worker 已在原 Task 的只读仓库查证需要修改的位置，任务要求修复
+- WHEN Worker 以新原因请求 write
+- THEN SA 独立校验写入授权；范围外只问一次，等待或拒绝期间保持只读。批准后复用同一仓库目录、分支和已有改动继续原任务，不通过重建目录取得写权限。
+- AND Worker SHALL 在工具确认 `ready + write` 后开始修改；SA SHALL 在每次文件操作时核对当前权限，拒绝 `pending`、未准备或只有 `read` 的写入。
+
+#### Scenario: 错误目标与参数不执行
+- WHEN Worker 申请未登记仓库，或在工具参数中指定宿主路径、远端、分支或其他 Task
+- THEN SA 拒绝该请求且不准备工作区；Worker 依据已登记仓库修正申请，无法确认且影响下一步时才向用户提问。
+
+#### Scenario: 不同 Task 使用同一远端仓库
+- GIVEN 两项 Task 均已获准访问同一个已登记仓库
+- WHEN 各自准备并使用自己的任务工作区
+- THEN 每项 Task SHALL 使用独立 clone，不共享源码目录或 Git 元数据；在调度容量允许时可以并行修改各自副本。
+- AND SA SHALL NOT 仅因远端仓库相同而要求全局读写锁或仓库级独占排队；现有任务身份、有效权限及单 Worker 执行互斥继续生效。
+- AND 多 Agent 共享同一工作区并发修改不在本轮范围内，留待后续单独设计。
+
 ### Requirement: REPO-01 跨仓自动修复
 
 进入代码修复阶段后，SA SHALL 按所属项目读取 `.sa/repositories.toml` 配置的自动修复仓库名单。Worker 确认需要修改另一个仓库时，SA SHALL 同时核对该名单和本 Task 当前授权。读取和写入 SHALL 分别核验，`write` 包含 `read`；自动读取范围由 `auto_read` 指定，未配置时沿用 `auto_repair`。列出仓库元数据 SHALL NOT 自动授予源码访问权限。
