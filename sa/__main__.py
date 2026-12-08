@@ -17,6 +17,7 @@ from .app import (
     state_root,
 )
 from .auth.errors import safe_diagnostic
+from .sources.coding.env import project_values
 from .sources.coding.token import prompt_project_token
 from .web import Workbench
 
@@ -66,11 +67,30 @@ def account_action(action: str, settings, *, expected_epoch: int | None = None) 
     return 0
 
 
+def launch_settings(args, env) -> tuple[str, int, Path]:
+    root = args.project_dir.resolve()
+    defaults = project_values({}, root, "SA_MODE", "SA_PORT", "SA_DATA_DIR")
+    mode = args.mode or env.get("SA_MODE") or defaults["SA_MODE"] or "demo"
+    if mode not in ("demo", "worker", "live"):
+        raise ValueError("SA_MODE 可选 demo、worker 或 live")
+    # Do not silently open the live task database when switching to demo or worker.
+    same_mode = not defaults["SA_MODE"] or mode == defaults["SA_MODE"]
+    port = args.port
+    if port is None:
+        port = int(env.get("SA_PORT") or (same_mode and defaults["SA_PORT"]) or 4310)
+    if not 0 <= port <= 65535:
+        raise ValueError("端口需要介于 0 与 65535 之间")
+    directory = args.data_dir or env.get("SA_DATA_DIR")
+    if not directory and same_mode and defaults["SA_DATA_DIR"]:
+        directory = root / defaults["SA_DATA_DIR"]
+    return mode, port, Path(directory or state_root() / mode).resolve()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="LazyHz SuperAgent 本地工作台")
-    parser.add_argument("--mode", choices=("demo", "worker", "live"), default=os.getenv("SA_MODE", "demo"))
-    parser.add_argument("--port", type=int, default=os.getenv("SA_PORT", "4310"))
-    parser.add_argument("--data-dir", type=Path, default=os.getenv("SA_DATA_DIR"))
+    parser.add_argument("--mode", choices=("demo", "worker", "live"))
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--project-dir", type=Path, default=Path.cwd(),
                         help="读取该目录的 .sa 仓库/环境配置和 .env.local；不改变任务工作目录")
     parser.add_argument("--open", action="store_true", help="在浏览器中打开本地工作台")
@@ -82,8 +102,6 @@ def main() -> int:
     setup.add_argument("--logout", action="store_true", help="撤销 SA 授权会话并停止本地使用凭据")
     setup.add_argument("--save-coding-token", action="store_true", help="在当前项目加密保存 CODING 个人访问令牌")
     args = parser.parse_args()
-    if not 0 <= args.port <= 65535:
-        parser.error("端口需要介于 0 与 65535 之间")
     app = None
     try:
         if args.save_coding_token:
@@ -93,11 +111,11 @@ def main() -> int:
         if args.login or args.auth_status or args.logout or args.resume_auth_epoch is not None:
             action = "resume" if args.resume_auth_epoch is not None else "login" if args.login else "logout" if args.logout else "status"
             return account_action(action, settings, expected_epoch=args.resume_auth_epoch)
-        directory = (args.data_dir or state_root() / args.mode).resolve()
-        app = Application(args.mode, directory, settings, project_root=args.project_dir)
-        with Workbench(app, args.port) as server:
+        mode, port, directory = launch_settings(args, os.environ)
+        app = Application(mode, directory, settings, project_root=args.project_dir)
+        with Workbench(app, port) as server:
             app.start()
-            print(f"LazyHz SuperAgent {args.mode} · {server.access_url}", flush=True)
+            print(f"LazyHz SuperAgent {mode} · {server.access_url}", flush=True)
             if args.open:
                 webbrowser.open(server.access_url)
             server.serve_forever()

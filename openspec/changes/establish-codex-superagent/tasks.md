@@ -128,7 +128,7 @@
 
 ## 2026-12-01 Worker 工作区与 Docker
 
-- [x] 增加 `.sa/environments.toml` 与仓库 `environment` 引用；环境文件存在或进程变量 `SA_WORKSPACE_EXECUTION=docker` 启用，`disabled` 关闭。该开关与 `SA_DOCKER_BIN` 不读取 `.env.local`。只使用本机已有镜像并固定实际 image ID。[配置样例](../../../examples/environments.toml)
+- [x] 增加 `.sa/environments.toml` 与仓库 `environment` 引用；环境文件存在或配置 `SA_WORKSPACE_EXECUTION=docker` 启用，`disabled` 关闭。该开关与 `SA_DOCKER_BIN`、DeepSeek、启动模式、端口和数据路径均支持项目 `.env.local`。只使用本机已有镜像并固定实际 image ID。[配置样例](../../../examples/environments.toml)
 - [x] 实现 `read/write` 分别授权、`auto_read` 及任务内升级；等待批准前结束当前 Turn，保留原问题与已有权限。操作结果进入业务存储，不依赖 Trace。
 - [x] Docker 模式按 Task、仓库在数据目录 `workspaces` 下准备独立 clone；保留旧 worktree、不自动迁移或容器化，跨仓修复分支尽量同名。
 - [x] 实现 `workspace_list/request/read/apply_patch/exec/process`，按 Task/run ID/call ID 去重并持久化实际结果；pending 申请写入 SQLite，在核对原生 Turn 终态后恢复，更新的可信指令允许重新申请授权。

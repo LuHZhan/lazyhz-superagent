@@ -60,9 +60,12 @@ def auth_mode(env) -> str:
 def runtime_settings(env, project_root: Path) -> dict[str, str]:
     """Read only documented keys; OAuth credentials never come from project env files."""
     names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
-             "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE")
+             "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
+             "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
     settings = dict(env)
     settings.update({key: value for key, value in project_values(env, project_root, *names).items() if value})
+    if settings.get("SA_CODEX_HOME"):
+        settings["SA_CODEX_HOME"] = str((project_root / settings["SA_CODEX_HOME"]).resolve())
     return settings
 
 

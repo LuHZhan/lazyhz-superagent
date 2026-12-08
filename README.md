@@ -58,7 +58,11 @@ Trace 按 Task 展示分派、Worker 消息、工具参数与结果、权限解�
 
 ### 接入真实平台
 
-1. 在启动 SA 的 PowerShell 中配置 `DEEPSEEK_API_KEY`，按下文「CODING 联调配置」设置项目、账号和访问凭据。Router 默认使用 `deepseek-flash`，可用 `SA_DEEPSEEK_MODEL` 指定模型。
+日常使用可在项目根目录的 `.env.local` 设置 `SA_MODE=live`、`SA_PORT=4315`，从该目录运行 `python -m sa`。也可用 `--project-dir` 明确指定配置目录。命令行参数优先，其次为非空进程环境变量、项目配置和默认值。切换到不同于文件中 `SA_MODE` 的模式时，忽略文件中的端口和数据目录，避免混用任务库。
+
+保留既有任务时，令 `SA_DATA_DIR` 指向原数据目录，`SA_CODEX_HOME` 指向原会话根目录（SIWC 自动追加 `siwc`）。文件中的这两个相对路径均从项目目录解析。旧会话保留创建时的工具定义，启用 Docker 后请用新会话执行工作区操作。除 CODING 账号名单外，修改后重启生效。
+
+1. 在项目 `.env.local` 或启动 SA 的 PowerShell 中配置 `DEEPSEEK_API_KEY`，按下文「CODING 联调配置」设置项目、账号和访问凭据。Router 默认使用 `deepseek-flash`，可用 `SA_DEEPSEEK_MODEL` 指定模型。
 2. 安装本项目依赖后，`SA_CODEX_BIN` 告诉 SA 去哪里找到独立安装的 `codex.exe`。默认使用 SA 自己的 Sign in with ChatGPT（SIWC）授权：在系统浏览器的 OpenAI 页面登录，并允许 SA 使用订阅额度。随后 SA 启动专用 App Server；桌面 Codex 不参与这次认证。
 
 ```powershell
@@ -145,7 +149,7 @@ repo:novel-agent 生成接口遗漏完成事件
 
 Windows 宿主运行 SA，Docker Desktop 的 Linux 引擎运行项目命令。把[环境示例](examples/environments.toml)复制到 `.sa/environments.toml`，仓库条目的 `environment` 指向其中的环境 ID，例如 `default`。默认使用[Python 开发镜像](docker/worker-python/README.md)，预装 Python、`rg`、Git 和 Ruff 0.17.6；其他工具链需另行准备并验收镜像，镜像内须有 Python 3。
 
-`.sa/environments.toml` 存在时自动启用，也可在启动 SA 的 PowerShell 中设置下列进程环境变量。设置 `disabled` 则显式关闭；修改后重启 Python 后台。这两个设置目前不从 `.env.local` 读取。
+`.sa/environments.toml` 存在时自动启用，也可在启动 SA 的 PowerShell 中设置下列进程环境变量。设置 `disabled` 则显式关闭；修改后重启 Python 后台。`SA_WORKSPACE_EXECUTION` 和 `SA_DOCKER_BIN` 均可写入项目 `.env.local`。
 
 ```powershell
 $env:SA_WORKSPACE_EXECUTION = 'docker'

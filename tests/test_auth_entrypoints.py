@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from sa.__main__ import account_action
+from sa.__main__ import account_action, launch_settings
 from sa.app import Application, auth_mode, codex_settings, runtime_settings
 
 
@@ -102,6 +102,30 @@ class AuthenticationEntrypoints(unittest.TestCase):
             self.assertEqual(values['SA_CODEX_MODEL'], 'selected-model')
             self.assertNotIn('ACCESS_TOKEN', values)
             self.assertEqual(runtime_settings({'SA_CODEX_AUTH_MODE': 'cli'}, root)['SA_CODEX_AUTH_MODE'], 'cli')
+
+    def test_project_launch_preserves_paths_and_keeps_other_modes_separate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / '.env.local').write_text(
+                'SA_MODE=live\nSA_PORT=4315\nSA_DATA_DIR=existing/data\n'
+                'SA_CODEX_HOME=existing/home\nSA_WORKSPACE_EXECUTION=docker\nSA_WORKERS=3\n'
+                'DEEPSEEK_API_KEY=test-only\nSA_TRACE_ENABLED=1\nSA_CODEX_ROLLOUT_TRACE=1\n'
+                'CODING_AUTHOR_ID=101\n', encoding='utf-8')
+            args = SimpleNamespace(project_dir=root, mode=None, port=None, data_dir=None)
+            self.assertEqual(launch_settings(args, {}), ('live', 4315, root / 'existing/data'))
+            settings = runtime_settings({}, root)
+            self.assertNotIn('SA_WORKERS', settings)
+            self.assertEqual(settings['SA_WORKSPACE_EXECUTION'], 'docker')
+            self.assertEqual(settings['DEEPSEEK_API_KEY'], 'test-only')
+            self.assertEqual(settings['SA_CODEX_HOME'], str(root / 'existing/home'))
+            self.assertNotIn('CODING_AUTHOR_ID', settings)  # Reloaded by each poll.
+            args.mode = 'demo'
+            with patch('sa.__main__.state_root', return_value=root / 'state'):
+                self.assertEqual(launch_settings(args, {}), ('demo', 4310, root / 'state/demo'))
+            args.port = 0
+            args.data_dir = root / 'explicit'
+            self.assertEqual(launch_settings(args, {'SA_PORT': '4321', 'SA_MODE': 'live'}),
+                             ('demo', 0, root / 'explicit'))
 
     def test_snapshot_exposes_only_safe_account_fields(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -500,7 +500,11 @@ Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共�
 
 工作目录属于 Task，在容器重建后继续使用。Docker 模式设置 `TaskWorkspaces.clone_root = <当前任务数据目录>/workspaces`，按 Task、仓库建立拥有独立 `.git` 的 clone，初始代码取各仓远端个人开发分支的已记录 SHA，跨仓修复分支尽量同名。已有 worktree 的记录和改动保留；工具遇到旧工作区返回明确阻塞，不自动迁移或挂入容器。未启用 Docker 时保留原 worktree 准备行为。
 
-`.sa/repositories.toml` 的仓库条目用 `environment` 引用 `.sa/environments.toml` 的环境 ID。环境文件存在或进程环境变量 `SA_WORKSPACE_EXECUTION=docker` 时启用，`disabled` 显式关闭；可用进程变量 `SA_DOCKER_BIN` 指定 Docker CLI。两者目前不从 `.env.local` 读取，配置在启动时生效。环境字段为 `image/python/user/cpus/memory_mb/pids_limit/tmpfs_mb/timeout_seconds/network`，首版仅允许 `network="none"` 和非 root 数字 UID:GID。示例使用 `python:3.13-slim`，需预先准备；SA 不自动 pull，先 inspect 镜像并固定实际 image ID 后创建容器。未实现自动依赖安装、准备脚本或 Windows 环境。[仓库示例](../../../examples/repositories.toml) · [环境示例](../../../examples/environments.toml)
+`.sa/repositories.toml` 的仓库条目用 `environment` 引用 `.sa/environments.toml` 的环境 ID。环境文件存在或配置 `SA_WORKSPACE_EXECUTION=docker` 时启用，`disabled` 显式关闭；可用 `SA_DOCKER_BIN` 指定 Docker CLI。两者均在启动时读取。
+
+`python -m sa` 从当前目录或 `--project-dir` 的 `.env.local` 按字段读取配置，命令行优先于非空进程环境、文件和默认值。支持 `SA_MODE/SA_PORT/SA_DATA_DIR`、DeepSeek 密钥与模型、Codex、Docker 和 Trace 设置。切换到文件指定模式以外的模式时跳过文件端口与数据目录。文件中相对数据目录和 Codex 根目录按项目解析。CODING 账号仍逐轮读取，SIWC 凭据仍由授权存储管理。
+
+环境字段为 `image/python/user/cpus/memory_mb/pids_limit/tmpfs_mb/timeout_seconds/network`，首版仅允许 `network="none"` 和非 root 数字 UID:GID。示例使用 Python 开发镜像，需预先准备；SA 不自动 pull，先 inspect 镜像并固定实际 image ID 后创建容器。未实现自动依赖安装、准备脚本或 Windows 环境。[仓库示例](../../../examples/repositories.toml) · [环境示例](../../../examples/environments.toml)
 
 容器按 Task 和环境 ID 创建，同 Task 同环境的已获准仓库逐个挂载；不同环境使用不同实例。容器使用独立 `/tmp`，不提供跨 Task 可写缓存或预热池。持久化记录实际 image ID、代码 SHA、挂载和资源配置；项目锁文件和已准备的镜像共同决定依赖，业务项目能否在该 Linux 工具链通过仍须单独验收。
 
