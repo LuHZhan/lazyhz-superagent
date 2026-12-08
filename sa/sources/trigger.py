@@ -20,3 +20,5 @@ class Trigger:
     description: str = ""
     attachments: list[dict] = field(default_factory=list)
     labels: list[dict] = field(default_factory=list)
+    workspace_kind: str | None = None
+    merge_mode: str = "review"

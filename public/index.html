@@ -11,6 +11,9 @@
   <svg class="icon-library" aria-hidden="true"><defs>
     <symbol id="i-sa" viewBox="0 0 56 56"><path d="M32 8H21c-11 0-15 13-5 17l9 4c10 4 6 17-4 17H8M26 46 42 11l9 35M33 33h15" fill="none" stroke="currentColor" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8 M5 10v10h5v-6h4v6h5V10"/></symbol>
+    <symbol id="i-brand-cube" viewBox="0 0 24 24"><path d="m5 7 7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.4"/><rect x="14" y="4" width="6" height="6" rx="1.4"/><rect x="4" y="14" width="6" height="6" rx="1.4"/><rect x="14" y="14" width="6" height="6" rx="1.4"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13 7 5h10l3 8v6H4zM4 13h5l1.5 2h3l1.5-2h5"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><path d="M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 15.5l5 5 M18 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0"/></symbol>
     <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 6h18 M6 12h12 M10 18h4"/></symbol>
@@ -32,23 +35,26 @@
   <main class="chat-layout" id="workbench">
     <aside class="rail" id="task-sidebar" aria-label="任务列表">
       <div class="rail-brand">
-        <h1><a class="brand strip-mark" href="/"><svg class="ui-icon" aria-hidden="true"><use href="#i-sa"></use></svg> SuperAgent</a></h1>
-        <button type="button" class="icon-btn" id="search-tasks" aria-label="搜索任务" title="搜索任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg></button>
+        <a class="brand strip-mark" href="/" aria-label="LazyHz SuperAgent 工作台"><span class="rail-brandmark"><svg class="ui-icon" aria-hidden="true"><use href="#i-brand-cube"></use></svg></span><span>LazyHz<small>SUPERAGENT</small></span></a>
         <button type="button" class="icon-btn" id="new-task" aria-label="新对话" title="新对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg></button>
         <button id="back-chat" class="mobile-back" type="button">返回</button>
       </div>
+      <p class="rail-nav-label">WORKSPACE</p>
       <nav class="app-dock" aria-label="工作台导航">
-        <button id="go-home" title="工作台首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg><span>工作台</span></button>
+        <button id="go-home" type="button" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>工作台</span></button>
+        <a href="/architecture"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>架构图</span></a>
         <button id="waiting-tasks" title="等待回复的任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg><span>等待回复</span><small id="waiting-count"></small></button>
-        <a href="/architecture" title="系统架构"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>系统架构</span></a>
       </nav>
       <div class="rail-summary">
-        <h2>任务 <span id="total">—</span></h2>
-        <span id="counts"></span>
-        <button type="button" class="icon-btn" id="filter-tasks" aria-label="筛选任务" title="筛选任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-filter"></use></svg></button>
+        <h2>任务列表</h2><span id="total" aria-live="polite"></span>
       </div>
-      <input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索标题或任务编号" hidden>
-      <select id="task-filter" aria-label="任务状态" hidden><option value="">全部状态</option><option value="waiting">等待回复</option><option value="running">执行中</option><option value="failed">失败</option><option value="uncertain">待核对</option><option value="completed">本轮完成</option></select>
+      <div class="rail-filters" role="group" aria-label="按任务状态筛选">
+        <button type="button" data-task-filter="" aria-pressed="true">全部<span data-task-tally></span></button>
+        <button type="button" data-task-filter="active" aria-pressed="false">进行中<span data-task-tally></span></button>
+        <button type="button" data-task-filter="failed" aria-pressed="false">失败<span data-task-tally></span></button>
+        <button type="button" data-task-filter="completed" aria-pressed="false">成功<span data-task-tally></span></button>
+      </div>
+      <label class="workbench-search rail-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索标题或编号…" autocomplete="off"></label>
       <div class="task-list" id="tasks"></div>
       <footer class="rail-foot">
         <div class="rail-controls">
@@ -67,8 +73,9 @@
     </aside>
     <button type="button" id="browse-tasks" class="icon-btn expand-rail" aria-label="展开任务列表" title="展开任务列表"><svg class="ui-icon" aria-hidden="true"><use href="#i-panel"></use></svg></button>
     <section class="start-page" id="start-page" aria-label="工作台">
-      <header class="workspace-bar"><button type="button" class="mobile-back" id="home-list">任务列表</button><h2>工作台</h2><button id="create-shortcut" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建任务</button></header>
+      <header class="workspace-bar"><button type="button" class="mobile-back" id="home-list">任务列表</button><div class="workbench-crumb"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>LazyHz SuperAgent</span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><strong>工作台</strong></div><button id="create-shortcut" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建任务</button></header>
       <div class="start-content">
+        <div class="workbench-heading"><p>WORKBENCH</p><h1>工作台</h1></div>
         <div class="start-notice" id="start-notice"><span id="start-hint">正在读取工作区…</span><button id="hint-action" type="button">查看任务</button></div>
         <form id="start-form" class="input-box" hidden>
           <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-describedby="project-hint" disabled></select></label>
@@ -81,8 +88,26 @@
           </div>
         </form>
         <p id="start-error" class="error" role="status"></p>
-        <section class="recent" aria-labelledby="recent-heading">
-          <header><h3 id="recent-heading">我的任务</h3><button type="button" id="card-check" hidden>处理最近异常</button><button type="button" id="choose-task">全部任务 <svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></button></header>
+        <section class="recent workbench-panel" id="coding-inbox" aria-labelledby="coding-heading" hidden>
+          <header>
+            <h2 id="coding-heading"><svg class="ui-icon" aria-hidden="true"><use href="#i-inbox"></use></svg>信道收件箱</h2>
+            <span id="coding-count" class="workbench-count" role="status"></span>
+            <select id="coding-filter" aria-label="审批状态">
+              <option value="pending" selected>待审批</option>
+              <option value="accepted">已受理</option>
+              <option value="closed">已关闭</option>
+              <option value="all">全部状态</option>
+            </select>
+          </header>
+          <div class="inbox-tools">
+            <div id="inbox-channels" role="group" aria-label="按信道筛选"></div>
+            <label class="workbench-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="inbox-search" type="search" aria-label="搜索收件箱" placeholder="搜索标题、编号或来源…" autocomplete="off"></label>
+          </div>
+          <p class="muted" id="coding-empty" role="status"></p>
+          <div id="coding-defects"></div>
+        </section>
+        <section class="recent workbench-panel" aria-labelledby="recent-heading">
+          <header><h2 id="recent-heading"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg>我的任务</h2><button type="button" id="card-check" hidden>处理最近异常</button><button type="button" id="choose-task">全部任务 <svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></button></header>
           <div class="views" role="group" aria-label="任务视图"><button data-view="" aria-pressed="true">最近</button><button data-view="waiting" aria-pressed="false">等待回复</button><button data-view="running" aria-pressed="false">执行中</button></div>
           <div id="recent-tasks"></div>
         </section>
@@ -160,6 +185,37 @@
       <label for="task-instruction">指令</label>
       <textarea id="task-instruction" name="instruction" required>排查读档后角色位置错误，先确认复现步骤。</textarea>
       <div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit">创建任务</button></div>
+    </form>
+  </dialog>
+  <dialog id="coding-review" aria-labelledby="coding-review-title">
+    <form id="coding-review-form">
+      <h2 id="coding-review-title"></h2>
+      <p class="muted" id="coding-review-meta"></p>
+      <p id="coding-review-description" class="defect-description"></p>
+      <a id="coding-review-link" target="_blank" rel="noopener noreferrer">在 CODING 查看原单 ↗</a>
+      <div id="coding-review-input">
+        <label>任务指令<textarea id="coding-instruction" maxlength="12000" rows="4" required></textarea></label>
+        <label>工作区模式
+          <select id="coding-workspace-mode" aria-describedby="coding-workspace-hint">
+            <option id="coding-worktree-option" value="worktree" disabled>基础仓库 worktree</option>
+            <option value="clone" selected>独立 clone</option>
+          </select>
+        </label>
+        <p id="coding-workspace-hint" class="muted"></p>
+        <label>MR 交付方式
+          <select id="coding-merge-mode" aria-describedby="coding-merge-hint">
+            <option value="review" selected>人工 Review</option>
+            <option value="auto" disabled>条件满足后自动合并（待核验）</option>
+          </select>
+        </label>
+        <p id="coding-merge-hint" class="muted">当前保存交付方式。推送和创建 MR 待接入，自动合并还须核验 CODING 分支保护和提交校验。</p>
+      </div>
+      <p class="error" role="status" id="coding-review-error"></p>
+      <div class="actions">
+        <button type="button" class="secondary" id="coding-review-close">关闭</button>
+        <button type="button" id="coding-open-task" hidden>打开任务</button>
+        <button type="submit" id="coding-approve">批准并启动 Worker</button>
+      </div>
     </form>
   </dialog>
   <script type="application/json" id="preview-examples">

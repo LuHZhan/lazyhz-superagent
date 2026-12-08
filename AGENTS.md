@@ -28,7 +28,7 @@
 
 ## 项目边界
 
-- 项目全名为 LazyHz SuperAgent，简称 SA，仓库名为 `lazyhz-superagent`。用户在 CODING 原 BUG 单以 `@SA` 发出指令；对外评论沿用已约定的署名 `SAC：`。
+- 项目全名为 LazyHz SuperAgent，简称 SA，仓库名为 `lazyhz-superagent`。CODING 缺陷由用户在本地工作台批准后受理，原 BUG 单的本人 `@SA` 评论可预填指令。对外评论沿用已约定的署名 `SAC：`。
 - SA 在个人本地运行。首版 Router 使用 DeepSeek API，Worker 使用 Codex App Server 和本人订阅额度，两种凭据和费用分别管理。使用官方支持的接入方式，遵守授权和额度限制；接入成功、模型调用成功与完整功能验收分别记录。
 - 后台和后续自研 Worker Harness 采用 Python，首版 Worker 的 Turn 内循环由 Codex 管理。用 `python -m sa` 启动；TypeScript / Node.js 原型和测试作为行为参考。
 - CODING 是首个可选信源，经统一信源管线进入任务管理；信源、代码托管和执行后端分别适配。SA 持有业务状态，Codex 持有其执行会话。

@@ -1,5 +1,14 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+### CODING 缺陷审批（CODING-REVIEW-01）
+
+当前 Python live 入口以工作台审批为准。本节替代本文早期描述中由 CODING 评论直接创建 Task 的入口。
+
+- CODING Source 完成分页并按现有账号配置核对处理人后，将范围内缺陷写入 SQLite 的 `coding_inbox`。同一信源实例与缺陷编号唯一，成功同步覆盖可见集合。未完成的分页保留上一份清单。状态变化继续通过原有 `issues` 表影响已受理任务。
+- 本人的最新有效 `@SA` 评论作为建议保存。评论建议通过首次监听时间和评论 ID 核对，轮询期间只采集缺陷与建议指令。浏览器读取 `GET /api/state` 的 `codingDefects` 字段，按缺陷展示标题、描述、标签、处理人 ID 和已有任务。
+- `POST /api/coding/defects/{issue}/approve` 提交确认后的指令及建议评论 ID。后台核对清单和建议版本，再通过 CODING 详情接口检查关闭状态与处理人。核对失败保留缺陷条目。核对成功时构造 CODING Trigger，沿用任务材料、信源项目与分派机制。
+- 以信源实例和 `workbench-approval:{issue}` 作为持久受理键。重复请求返回原任务，归并后沿用事件当前关联的任务。已有 CODING 任务的缺陷直接提供任务入口。工作台首版每张缺陷只提供一次启动入口，已受理任务的后续交互在原对话进行。
+
 <a id="repository-selection"></a>
 ## Worker 语义选仓与工作区申请（REPO-SELECT-01，2026-12-04）
 
@@ -167,6 +176,8 @@ Python 信源和本地核对脚本共用个人令牌读取入口。进程和文�
 <a id="local-worker-workbench"></a>
 
 ### UI-03 本地真实 Worker 工作台（2026-12-03）
+
+**信道收件箱。** 前端从 `/api/state` 的 `codingDefects` 读取 CODING 的待审批、已受理及已关闭记录，保留原审批接口。非 CODING 的 Task 按 `source` 进入已受理视图并链接到原对话，`local` 和 `localhost` 归入同一信道。状态和关键词共同决定信道计数，信道筛选约束可见行。列表刷新保留筛选条件，数据未变化时不重建列表。其他信道的待审批数据仍由各信源适配器负责提供。
 
 **配置与进程。** `--mode worker` 通过 Worker 使用 CodexWorkerRuntime、SA 独立 SIWC 及 Docker 工具，要求启用 Docker 工作区。`--project-dir` 决定 `.sa/repositories.toml`、`.sa/environments.toml` 和 `.env.local` 的读取根；`--data-dir` 决定 Store、执行目录与任务 clone 的位置，默认使用 `state_root()/worker`。两项路径各有职责，配置根不授予模型任意目录访问。`demo`、`worker`、`live` 默认分开保存数据；已有独立验收记录不隐式导入，也不复制桌面 Codex 会话。可并行保留 4310 演示和 4311 本地真实工作台。
 
@@ -685,7 +696,7 @@ ARCH-01/STATE-01/BACKEND-01/TRACE-01/DELIVERY-01/RELATION-01/ROUTE-02 的验收�
 
 当前实现使用 Node.js + strict TypeScript，HTTP 后台监听 127.0.0.1，浏览器通过启动时生成的随机令牌访问任务 API，并校验 Host / Origin。Store 保存任务、评论去重记录、首次监听时间、Router / Worker threadId 及待投递输入。JSON 临时文件原子替换，独占目录锁限制单进程访问。等待状态可恢复，运行中断标为 uncertain。
 
-CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及评论受理。当前只调用 DescribeIssueListWithPage 和 DescribeIssueCommentList。无法唯一识别列表或必要字段时停止本轮扫描并显示错误。需要实测分页、时间格式、关闭状态 ID 和 RawContent。Scheduler 保留 3 个普通名额及人工续办额外名额。CodexEngine 通过 stdio JSON-RPC 完成 initialize、account/read、thread/start、thread/resume、turn/start 和完成事件处理。采用专用 CLI 登录候选，读取本项目 `.sa/codex-home`，子进程仅继承基础系统变量，独立空工作区运行。结构化输出 kind=question/result 驱动本地问答。
+CodingSource 封装三个职责，包括 Open API 调用、全量范围扫描及评论受理。当前只调用 DescribeIssueListWithPage 和 DescribeIssueCommentList。无法唯一识别列表或必要字段时停止本轮扫描并显示错误。需要实测分页、时间格式、关闭状态 ID 和 RawContent。Scheduler 按 D3 调度就绪回合。CodexEngine 通过 stdio JSON-RPC 完成 initialize、account/read、thread/start、thread/resume、turn/start 和完成事件处理。采用专用 CLI 登录候选，读取本项目 `.sa/codex-home`，子进程仅继承基础系统变量，独立空工作区运行。结构化输出 kind=question/result 驱动本地问答。
 
 首版异常恢复采取保留并人工核对，尚未实现 uncertain 自动对账、新指令自动语义合并、源渠道问答、Outbox 及 Git/MR。真实订阅推理与 CODING 集成待联调。当前通过 TypeScript 构建、状态与 HTTP 回归测试及 Chrome 演示闭环；App Server 初始化和未登录提示实测通过。
 

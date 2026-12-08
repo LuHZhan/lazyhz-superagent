@@ -13,6 +13,7 @@ from .routing.deepseek import DeepSeekRouter
 from .routing.demo import DemoRouter
 from .routing.local import LocalRouter
 from .sources.coding.env import project_values
+from .sources.coding.inbox import DefectInbox
 from .sources.coding.source import CodingSource
 from .sources.pipeline import SourcePipeline
 from .sources.trigger import Trigger
@@ -131,7 +132,8 @@ class Application:
                 self.workers.tools = self.workspace_tools
             self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
-            self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root)
+            self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root,
+                                                 inbox=DefectInbox(self.store))
                            if mode == "live" else None)
             if self.source:
                 self.service.workspaces.source_projects[self.source.config.source_instance] = self.source.config.project
@@ -200,7 +202,9 @@ class Application:
             except (RuntimeError, OSError, ValueError):
                 authentication.update(authenticated=False, suspended=True, reason="credential_store_error")
             authentication["restartRequired"] = self.workers.auth_restart_required
-        return {"runtime": "python", "mode": self.mode,
+        defects = (self.source.inbox.snapshot(self.source.config.source_instance)
+                   if self.source and self.source.inbox else None)
+        return {"runtime": "python", "mode": self.mode, "codingDefects": defects,
                 "source": "CODING" if self.source else "localhost" if self.mode == "worker" else "未配置",
                 "canCreateLocalTask": self.mode == "worker" and bool(self.local_projects),
                 "localProjects": self.local_projects,

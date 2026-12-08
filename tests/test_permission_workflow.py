@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import tests.test_workspace_tools as fixtures
 from sa.routing.router import RoutingDecision
+from sa.sources.trigger import Trigger
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
@@ -370,6 +371,43 @@ class PermissionWorkflow(unittest.TestCase):
         self.assertEqual(self.worker.interpret_permissions.call_count, calls + 1)
         self.assertEqual(self.effects("api"), {"read": "allow", "write": "deny"})
         self.assertEqual([m["text"] for m in task["messages"]].count("后端允许读取哪些资料？"), 1)
+
+    def test_permission_clarification_delivers_original_follow_up_to_execution_session(self):
+        self.accept("补充复现资料")
+        self.request("web", "read")
+        self.prepare()
+        self.finish_feedback()
+        original = self.store.tasks()[0]
+        task_id = original["id"]
+        instruction = "修复章节详情弹层，保留其他入口"
+        answer = "只改前端"
+        self.intents[instruction] = []
+        self.questions[instruction] = "这次修复针对哪个仓库？"
+        follow_up = Trigger("localhost", "localhost", "follow-up:fix", f"localhost:{task_id}",
+                            "", "", "owner", instruction, task_id=task_id)
+        self.service.accept(follow_up)
+        calls = self.worker.run_turn.call_count
+        self.service.execute(self.service.claim(True))
+        pending = self.store.tasks()[0]
+        self.assertEqual(pending["status"], "waiting")
+        self.assertEqual(self.worker.run_turn.call_count, calls)
+        self.reopen()
+
+        question_id = pending["questionId"]
+        reply = Trigger("localhost", "localhost", question_id, f"localhost:{task_id}", "", "",
+                        "owner", answer, task_id=task_id, reply_to=question_id)
+        self.service.accept(reply)
+        self.service.accept(reply)
+        self.finish_feedback()
+        task, text, session, _ = self.worker.run_turn.call_args.args
+        self.assertEqual((task["id"], session), (task_id, original["threadId"]))
+        self.assertIn(instruction, text)
+        self.assertIn(self.questions[instruction], text)
+        self.assertIn(answer, text)
+        self.assertEqual(self.worker.run_turn.call_count, calls + 1)
+        self.assertEqual([m["text"] for m in self.contexts[-1]["messages"]], [answer])
+        self.assertEqual(self.effects("web")["write"], "allow")
+        self.assertEqual(self.store.tasks()[0]["repositories"][0]["grantedAccess"], "read")
 
     def resolve_batches(self):
         for _ in range(10):

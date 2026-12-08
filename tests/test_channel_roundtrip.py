@@ -47,6 +47,7 @@ class ChannelRoundtrip(unittest.TestCase):
         first_comment = None
         route_requests = []
         comment_reads = []
+        detail_status = {21: 1, 22: 1, 23: 3}
 
         def https_peer(host, timeout):
             connection = Mock()
@@ -64,13 +65,24 @@ class ChannelRoundtrip(unittest.TestCase):
                 else:
                     self.assertEqual((host, path, payload["ProjectName"]), ("example.coding.net", "/open-api", "novel"))
                     if payload["Action"] == "DescribeIssueListWithPage":
-                        body = {"Response": {"Data": {"PageNumber": 1, "TotalPage": 1, "List": [issue(21)]}}}
+                        page = payload["PageNumber"]
+                        rows = {1: [issue(21), issue(23, status=3)], 2: [issue(22, assignee=8), issue(24, assignee=9)]}
+                        body = {"Response": {"Data": {"PageNumber": page, "TotalPage": 2, "List": rows[page]}}}
+                    elif payload["Action"] == "DescribeIssue":
+                        code = payload["IssueCode"]
+                        body = {"Response": {"Issue": {**issue(code, status=detail_status[code]),
+                                                        "Assignee": {"Id": 8 if code == 22 else 7}}}}
                     else:
-                        self.assertEqual((payload["Action"], payload["IssueCode"]), ("DescribeIssueCommentList", 21))
-                        if first_comment is None:
-                            first_comment = comment(321, time.time_ns() // 1_000_000 + 1, "@SA 排查读档")
-                        comment_reads.append(first_comment["CommentId"])
-                        body = {"Response": {"CommentList": [first_comment]}}
+                        self.assertEqual(payload["Action"], "DescribeIssueCommentList")
+                        code = payload["IssueCode"]
+                        self.assertIn(code, (21, 22, 23))
+                        comments = []
+                        if code == 21:
+                            if first_comment is None:
+                                first_comment = comment(321, time.time_ns() // 1_000_000 + 1, "@SA 排查读档")
+                            comments.append(first_comment)
+                            comment_reads.append(first_comment["CommentId"])
+                        body = {"Response": {"CommentList": comments}}
                 response = io.BytesIO(json.dumps(body).encode())
                 response.status = 200
                 return response
@@ -95,11 +107,43 @@ class ChannelRoundtrip(unittest.TestCase):
                   patch("sa.app.siwc_auth", return_value=auth),
                   patch.object(CodexWorkerRuntime, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok", provider]) as turns):
                 with live_workbench(root / "data", env) as server:
+                    until = time.monotonic() + 5
+                    while server.app.last_scan is None and time.monotonic() < until:
+                        time.sleep(0.02)
+                    _, state = request(server, "/api/state")
+                    defects = {row["issue"]: row for row in state["codingDefects"]}
+                    self.assertEqual(set(defects), {"21", "22", "23"})
+                    self.assertEqual(defects["21"]["suggestedInstruction"], "排查读档")
+                    self.assertEqual(defects["22"]["suggestedInstruction"], "")
+                    self.assertTrue(defects["23"]["closed"])
+                    self.assertEqual(state["tasks"], [])
+                    turns.assert_not_called()
+                    self.assertEqual(route_requests, [])
+                    detail_status[22] = 3  # Closed after the list scan, before approval.
+                    for code in (22, 23):
+                        result, body = request(server, f"/api/coding/defects/{code}/approve", {"instruction": "排查"})
+                        self.assertEqual(result, 400)
+                        self.assertIn("已关闭", body["error"])
+                    self.assertEqual(server.app.store.tasks(), [])
+                    path = "/api/coding/defects/21/approve"
+                    self.assertEqual(request(server, path, {"instruction": "排查读档"})[0], 400)
+                    approval = {"instruction": defects["21"]["suggestedInstruction"], "draftId": defects["21"]["draftId"]}
+                    self.assertEqual(request(server, path, approval, headers={"Origin": "https://example.org"})[0], 403)
+                    for options in ({"workspaceKind": "other"}, {"workspaceKind": "worktree"}, {"mergeMode": "auto"}):
+                        self.assertEqual(request(server, path, {**approval, **options})[0], 400)
+                    self.assertFalse(server.app.store.tasks())
+                    status, accepted = request(server, path, approval)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(request(server, path, approval), (200, accepted))
                     before = await_task(server, "waiting")
+                    self.assertFalse(before["canFollowUp"])
+                    self.assertEqual((before["workspaceKind"], before["mergeMode"]), ("clone", "review"))
+                    self.assertEqual(before["id"], accepted["taskId"])
                     self.assertEqual((before["source"], before["instruction"]), ("coding", "排查读档"))
                     self.assertEqual(before["messages"][-1]["text"], issue(21)["Description"])
                 with live_workbench(root / "data", env) as server:
                     waiting = await_task(server, "waiting")
+                    self.assertEqual(request(server, path, approval), (200, accepted))
                     for key in ("id", "assignmentId", "workerId", "threadId", "questionId"):
                         self.assertTrue(before[key], key)
                         self.assertEqual(waiting[key], before[key], key)
@@ -115,6 +159,21 @@ class ChannelRoundtrip(unittest.TestCase):
                         "issue": "21", "title": "BUG 21", "description": issue(21)["Description"],
                         "instruction": answer["text"], "labels": [],
                     })
-                self.assertEqual(turns.call_count, 2)
+                    self.assertTrue(done["canFollowUp"])
+                    follow_path = f"/api/tasks/{done['id']}/follow-up"
+                    follow = {"text": "继续检查读档失败原因", "eventId": "acceptance-follow-up"}
+                    source = server.app.source.config.source_instance
+                    server.app.inputs.observe_issue(source, "21", True, True)
+                    self.assertEqual(request(server, follow_path, follow)[0], 400)
+                    server.app.inputs.observe_issue(source, "21", True, False)
+                    self.assertEqual(request(server, follow_path, follow), (200, accepted))
+                    self.assertEqual(request(server, follow_path, follow), (200, accepted))
+                    self.assertEqual(request(server, follow_path, {**follow, "text": "另一条指令"})[0], 400)
+                    continued = await_task(server, "completed")
+                    for key in ("id", "assignmentId", "workerId", "threadId", "workspaceKind"):
+                        self.assertEqual(continued[key], done[key])
+                    self.assertEqual(sum(m["text"] == follow["text"] for m in continued["messages"]), 1)
+                    self.assertEqual(json.loads(continued["messages"][-1]["text"])["instruction"], follow["text"])
+                self.assertEqual(turns.call_count, 3)
         self.assertEqual(comment_reads, [321, 321])
         self.assertEqual([route["instruction"] for route in route_requests], ["排查读档"])

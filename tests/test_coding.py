@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from sa.routing.demo import DemoRouter
+from sa.sources.coding.inbox import DefectInbox
 from sa.sources.coding.source import CodingConfig, CodingSource, command
 from sa.sources.pipeline import SourcePipeline
 from sa.tasks.service import TaskService
@@ -128,6 +129,25 @@ class CodingTests(unittest.TestCase):
             self.scan([[issue(11)], [issue(11)]], {11: []})
         with self.assertRaisesRegex(ValueError, "缺失"):
             self.scan([[], [issue(11)]], {11: []})
+
+    def test_review_without_comment_and_failed_page_keeps_previous_list(self):
+        self.source.inbox = DefectInbox(self.store)
+        self.scan([[issue(11)], [issue(12, 8)]], {11: [], 12: []})
+        instance = self.config.source_instance
+        self.assertEqual([row["issue"] for row in self.source.inbox.snapshot(instance)], ["12", "11"])
+        self.assertEqual(self.store.tasks(), [])
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.scan([[issue(13)], [issue(13)]], {13: []})
+        self.assertEqual([row["issue"] for row in self.source.inbox.snapshot(instance)], ["12", "11"])
+
+        # A list row is sufficient for review; CODING is rechecked before acceptance.
+        confirmed = {**issue(11), "Assignee": {"Id": 7}}
+        with patch.object(self.source, "_call", return_value={"Issue": confirmed}) as call:
+            task_id = self.source.approve("11", None, "先复现，别修改代码")
+            call.assert_called_once_with("DescribeIssue", IssueCode=11)
+        task, = self.store.tasks()
+        self.assertEqual((task["id"], task["issue"], task["instruction"]), (task_id, "11", "先复现，别修改代码"))
+        self.assertEqual(self.source.inbox.snapshot(instance, "11")[0]["taskId"], task_id)
 
     def test_open_api_request_and_error_response(self):
         connection = Mock()

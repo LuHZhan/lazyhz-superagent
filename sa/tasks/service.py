@@ -14,11 +14,12 @@ from ..errors import BackendError
 from ..observability import safe_emit
 from ..repositories import RepositoryCatalog
 from ..routing.router import Router
+from ..sources.coding.inbox import approval_event
 from ..sources.trigger import Trigger
 from ..workers.runtime import DeliveryUncertain, WorkerOutput
 from ..workers.worker import Workers
 from .materials import TaskMaterials
-from .store import Store, identifier, now
+from .store import Store, can_follow_up, identifier, now
 from .timing import TaskTiming
 from .workspaces import PREPARE, TaskWorkspaces
 
@@ -96,29 +97,42 @@ class TaskService:
                    (trigger.source, trigger.source_instance, trigger.event_id, trigger.thread_id,
                     trigger.actor_id, trigger.content)):
             raise ValueError("事件缺少身份、来源或正文")
-        is_reply = trigger.source == "localhost"
+        is_local = trigger.source == "localhost"
+        is_reply = is_local and bool(trigger.reply_to)
+        kind = "reply" if is_reply else "input" if is_local else "accepted"
+        worker_input = trigger.content
+        if trigger.workspace_kind not in (None, "clone", "worktree") or trigger.merge_mode not in ("review", "auto"):
+            raise ValueError("工作区模式或 MR 交付方式无效")
         with self.store.transaction() as db:
             old = db.execute("""SELECT task_id,data FROM events WHERE source_instance=? AND event_id=?""",
                              (trigger.source_instance, trigger.event_id)).fetchone()
             if old:
-                if is_reply and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
-                    raise ValueError("原问题已收到其他答复")
+                if is_local and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
+                    raise ValueError("原问题已收到其他答复" if is_reply else "此后续指令的请求标识已使用")
                 if trigger.source == "local" and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
                     raise ValueError("此请求已提交其他任务内容，请刷新后重新创建")
                 task_id = old["task_id"]
-            elif is_reply:
-                task_id = self._reply(db, trigger)
+            elif is_local:
+                task_id = self._reply(db, trigger) if is_reply else self._follow_up(db, trigger)
+                if is_reply:
+                    worker_input = self._permission_reply_input(db, trigger, task_id)
                 priority = 1
             else:
                 if trigger.task_id or trigger.reply_to:
                     raise ValueError("外部指令须由 Router 确定归属")
                 task_id = identifier()
                 blocked = _block_reason(db, trigger.source_instance, trigger.issue, initial=True)
+                if trigger.source == "coding" and trigger.event_id == approval_event(trigger.issue):
+                    visible = db.execute("""SELECT 1 FROM coding_inbox WHERE source_instance=?
+                                         AND issue=? AND visible=1""",
+                                         (trigger.source_instance, trigger.issue)).fetchone()
+                    if blocked or not visible:
+                        raise ValueError(blocked or "缺陷已离开当前监听范围，请刷新后查看")
                 db.execute("""INSERT INTO tasks(id,source,source_instance,issue,title,instruction,description,
-                           stage,status,error) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                           stage,status,error,workspace_kind,merge_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                            (task_id, trigger.source, trigger.source_instance, trigger.issue,
                             trigger.title, trigger.content, trigger.description, "skipped" if blocked else "route",
-                            "paused" if blocked else "queued", blocked))
+                            "paused" if blocked else "queued", blocked, trigger.workspace_kind, trigger.merge_mode))
                 priority = 0
             if not old:
                 self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
@@ -128,16 +142,48 @@ class TaskService:
                 db.execute("""INSERT INTO events(source_instance,event_id,task_id,data,priority,state,worker_input)
                            VALUES (?,?,?,?,?,?,?)""",
                            (trigger.source_instance, trigger.event_id, task_id,
-                            json.dumps(asdict(trigger), ensure_ascii=False), priority, "ready", trigger.content))
+                            json.dumps(asdict(trigger), ensure_ascii=False), priority, "ready", worker_input))
         if not old:
-            safe_emit(self.trace, "task.reply" if is_reply else "task.accepted", task_id=task_id,
+            safe_emit(self.trace, f"task.{kind}", task_id=task_id,
                       data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
                             "sourceInstance": trigger.source_instance, "threadId": trigger.thread_id,
                             "eventId": trigger.event_id, "questionId": trigger.reply_to, "receivedAt": received_at})
             if is_reply:
                 self.timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
-            self.timing.observe(self.store, self.trace, task_id, reason="reply" if is_reply else "accepted")
-            self.route_ready.set()
+            self.timing.observe(self.store, self.trace, task_id, reason=kind)
+            if not is_local or is_reply:
+                self.route_ready.set()
+        return task_id
+
+    @staticmethod
+    def _permission_reply_input(db: sqlite3.Connection, trigger: Trigger, task_id: str) -> str:
+        # The permission interpreter runs outside the execution session.
+        # A reply to its question must carry the instruction it held back.
+        question = db.execute("""SELECT b.run_id,m.text FROM permission_batches b JOIN messages m
+                               ON b.question_id=m.id WHERE b.task_id=? AND b.question_id=? AND b.state='applied'""",
+                              (task_id, trigger.reply_to)).fetchone()
+        if question is None:
+            return trigger.content
+        original = db.execute("""SELECT worker_input FROM events WHERE task_id=? AND run_id=?
+                               AND state='done' AND native_turn IS NULL""", (task_id, question["run_id"])).fetchone()
+        if original is None:
+            raise ValueError("无法核对权限澄清对应的原指令，已保留原问题")
+        return (f"继续执行以下待办指令：\n{original['worker_input']}\n\n"
+                f"权限澄清：\n{question['text']}\n\n"
+                f"你的答复：\n{trigger.content}")
+
+    @staticmethod
+    def _follow_up(db: sqlite3.Connection, trigger: Trigger) -> str:
+        task_id = trigger.task_id
+        if not task_id:
+            raise ValueError("请在原任务内发送后续指令")
+        row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not row or not can_follow_up(row):
+            raise ValueError("当前任务无法继续处理，请刷新任务状态")
+        blocked = _block_reason(db, row["source_instance"], row["issue"])
+        if blocked:
+            raise ValueError(blocked)
+        db.execute("UPDATE tasks SET status='queued',error=NULL WHERE id=?", (task_id,))
         return task_id
 
     @staticmethod
@@ -176,9 +222,12 @@ class TaskService:
                 request = replace(original, content="\n".join(m["role"] + "：" + m["text"] for m in messages))
             candidates = [dict(c) for c in db.execute("""SELECT t.id,t.title,t.status,t.instruction
                               FROM tasks t JOIN threads h ON t.id=h.task_id WHERE h.source_instance=?
-                              AND h.thread_id=? AND t.id!=? AND (t.worker_id IS NOT NULL OR
+                              AND h.thread_id=? AND t.id!=?
+                              AND (? IS NULL OR (t.workspace_kind=? AND t.merge_mode=?))
+                              AND (t.worker_id IS NOT NULL OR
                               (t.status='paused' AND t.stage IN ('clarify','route')))""",
-                              (original.source_instance, original.thread_id, task_id))]
+                              (original.source_instance, original.thread_id, task_id,
+                               original.workspace_kind, original.workspace_kind, original.merge_mode))]
         started = monotonic()
         routing_id = identifier()
         routed_event = json.loads(events[-1]["data"])
@@ -354,7 +403,8 @@ class TaskService:
             event = pending[0]
             if (db.execute("SELECT 1 FROM workspace_operations WHERE task_id=? AND run_id=? LIMIT 1",
                            (task_id, event["run_id"])).fetchone()
-                    or db.execute("SELECT 1 FROM repository_requests WHERE task_id=? AND status IN ('pending','preparing')",
+                    or db.execute("""SELECT 1 FROM repository_requests WHERE task_id=?
+                                  AND status IN ('pending','preparing','waiting_workspace')""",
                                   (task_id,)).fetchone()
                     or db.execute("SELECT 1 FROM permission_batches WHERE task_id=? AND state IN ('running','uncertain')",
                                   (task_id,)).fetchone()

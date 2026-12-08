@@ -12,12 +12,14 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sa.errors import BackendError
 from sa.sources.pipeline import SourcePipeline
 from sa.sources.trigger import Trigger
 from sa.tasks.store import Store
 
 from .attachments import discover_materials, fetch_material
 from .env import project_values
+from .inbox import DefectInbox, approval_event, defect_url
 from .token import load_coding_token
 
 
@@ -106,16 +108,17 @@ class CodingSource:
     PAGE_SIZE = 100
 
     def __init__(self, config: CodingConfig, store: Store, service: SourcePipeline,
-                 *, reload_accounts: Callable[[], CodingConfig] | None = None):
+                 *, reload_accounts: Callable[[], CodingConfig] | None = None, inbox: DefectInbox | None = None):
         self.config = config
         self.store = store
         self.service = service
+        self.inbox = inbox
         self._reload_accounts = reload_accounts
         self._stopped = threading.Event()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], store: Store, service: SourcePipeline,
-                 *, project_root: Path | None = None) -> CodingSource | None:
+                 *, project_root: Path | None = None, inbox: DefectInbox | None = None) -> CodingSource | None:
         root = (project_root or Path.cwd()).resolve()
         settings = project_values(env, root, "CODING_PROJECT", "CODING_ENDPOINT", "CODING_CLOSED_STATUS_IDS")
         project = settings["CODING_PROJECT"]
@@ -143,7 +146,7 @@ class CodingSource:
                 token=token, username=username,
             )
 
-        return cls(load_accounts(), store, service, reload_accounts=load_accounts)
+        return cls(load_accounts(), store, service, reload_accounts=load_accounts, inbox=inbox)
 
     def close(self) -> None:
         self._stopped.set()
@@ -186,8 +189,28 @@ class CodingSource:
         since = self.store.listening_since(instance)
         outstanding = self.store.tracked_issue_codes(instance)
         first_error = None
-        for code, issue in self._list_issues(config):
+        issues = list(self._list_issues(config))
+        if self._stopped.is_set():
+            return
+        in_scope = []
+        for code, issue in issues:
             outstanding.discard(code)
+            try:
+                if self._observe_issue(config, code, issue):
+                    in_scope.append((code, issue))
+            except (RuntimeError, ValueError) as error:
+                first_error = first_error or error
+        if self.inbox is not None and first_error is None:
+            self.inbox.sync(instance, [
+                {"issue": code, "title": self._title(issue, code),
+                 "description": str(issue.get("Description") or ""),
+                 "assigneeId": str(issue["AssigneeId"]), "labels": _labels(issue.get("Labels")),
+                 "url": defect_url(instance, config.project, code)}
+                for code, issue in in_scope
+            ])
+        for code, issue in in_scope:
+            if self._stopped.is_set():
+                return
             try:
                 self._scan_issue(config, code, issue, since)
             except (RuntimeError, ValueError) as error:
@@ -238,7 +261,7 @@ class CodingSource:
                 return
             page += 1
 
-    def _refresh_tracked_issue(self, config: CodingConfig, code: str) -> None:
+    def _issue_details(self, code: str) -> dict:
         detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
         if not isinstance(detail, dict) or _identifier(detail.get("Code"), "Code") != code:
             raise ValueError(f"CODING 工单详情与请求的 BUG {code} 不符")
@@ -249,7 +272,49 @@ class CodingSource:
             if not isinstance(assignee, dict):
                 raise ValueError("CODING 工单详情 Assignee 格式有误")
             assignee = _identifier(assignee.get("Id"), "Assignee.Id")
-        self._observe_issue(config, code, {**detail, "AssigneeId": assignee})
+        return {**detail, "AssigneeId": assignee}
+
+    def _refresh_tracked_issue(self, config: CodingConfig, code: str) -> None:
+        self._observe_issue(config, code, self._issue_details(code))
+
+    @staticmethod
+    def _title(issue: dict, code: str) -> str:
+        return str(issue.get("Name") or issue.get("Title") or f"BUG {code}")
+
+    def approve(self, code: str, draft_id: str | None, instruction: str, *,
+                workspace_kind: str = "clone", merge_mode: str = "review") -> str:
+        if self.inbox is None:
+            raise ValueError("当前信源未启用工作台审批")
+        config = self._reload_accounts() if self._reload_accounts else self.config
+        instance = config.source_instance
+        defects = self.inbox.snapshot(instance, code)
+        if not defects:
+            raise ValueError("缺陷已离开当前监听范围，请刷新后查看")
+        defect = defects[0]
+        if defect["taskId"]:
+            return defect["taskId"]
+        draft = self.inbox.draft(instance, code, draft_id)
+        try:
+            detail = self._issue_details(code)
+            in_scope = self._observe_issue(config, code, detail)
+        except (RuntimeError, ValueError) as error:
+            raise BackendError("无法核对 CODING 缺陷状态，请稍后重试") from error
+        if not in_scope:
+            raise ValueError("缺陷处理人已转出范围")
+        status = _identifier(detail.get("IssueStatusId", detail.get("StatusId")), "IssueStatusId")
+        if status in config.closed_statuses:
+            raise ValueError("缺陷已关闭，不能启动任务")
+        description = str(detail.get("Description", defect["description"]) or "")
+        attachments = [{**reference, "issueCode": code,
+                        **({"commentId": draft.event_id} if reference["origin"] == "comment" and draft else {})}
+                       for reference in discover_materials(description, draft.content if draft else "")]
+        return self.service.accept(Trigger(
+            source="coding", source_instance=instance, event_id=approval_event(code),
+            thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(detail, code),
+            actor_id=config.author, content=instruction, description=description,
+            attachments=attachments, labels=_labels(detail["Labels"]) if "Labels" in detail else defect["labels"],
+            workspace_kind=workspace_kind, merge_mode=merge_mode,
+        ))
 
     def _observe_issue(self, config: CodingConfig, code: str, issue: dict) -> bool:
         if not code.isascii() or not code.isdigit():
@@ -264,8 +329,6 @@ class CodingSource:
 
     def _scan_issue(self, config: CodingConfig, code: str, issue: dict, since: float) -> None:
         instance = config.source_instance
-        if not self._observe_issue(config, code, issue):
-            return
         payload = self._call("DescribeIssueCommentList", IssueCode=int(code))
         events = []
         for comment in _rows(payload.get("CommentList"), "CommentList"):
@@ -284,6 +347,18 @@ class CodingSource:
         if not events:
             return
         recorded = self.store.recorded_event_ids(instance, [event_id for _, event_id, _ in events])
+        if self.inbox is not None:
+            # Review drafts use only the latest eligible comment. A confirmed task
+            # continues on its own workbench thread.
+            latest = max((event for event in events if event[1] not in recorded), default=None)
+            if latest:
+                created, event_id, instruction = latest
+                self.inbox.suggest(Trigger(
+                    source="coding", source_instance=instance, event_id=event_id,
+                    thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(issue, code),
+                    actor_id=config.author, content=instruction,
+                ), created)
+            return
         labels = _labels(issue.get("Labels"))
         if "Labels" not in issue and any(event_id not in recorded for _, event_id, _ in events):
             # Only fetch metadata for new commands. Never add a detail request to every poll row.
@@ -306,7 +381,7 @@ class CodingSource:
                            for reference in discover_materials(description, instruction)]
             self.service.accept(Trigger(
                 source="coding", source_instance=instance, event_id=event_id,
-                thread_id=f"{instance}/bugs/{code}", issue=code, title=str(issue.get("Name") or issue.get("Title") or f"BUG {code}"),
+                thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(issue, code),
                 actor_id=config.author, content=instruction, description=description, attachments=attachments,
                 labels=labels,
             ))

@@ -113,6 +113,23 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
             return
+        approval = re.fullmatch(r"/api/coding/defects/([0-9]{1,18})/approve", path)
+        if self.command == "POST" and approval and app.source and app.source.inbox:
+            data = self._body()
+            draft_id = required(data, "draftId", 128) if data.get("draftId") is not None else None
+            workspace = data.get("workspaceKind", "clone")
+            merge = data.get("mergeMode", "review")
+            if workspace not in ("clone", "worktree") or merge not in ("review", "auto"):
+                raise ValueError("工作区模式或 MR 交付方式无效")
+            if workspace == "worktree" and not (getattr(app.workspace_tools, "worktree_enabled", False)):
+                raise ValueError("当前后台未启用 Docker worktree 工作区")
+            if merge == "auto":
+                raise ValueError("当前 CODING 接入尚未核验自动合并条件，请选择人工 Review")
+            task_id = app.source.approve(approval[1], draft_id, required(data, "instruction"),
+                                         workspace_kind=workspace, merge_mode=merge)
+            app.scheduler.wake()
+            self._json(200, {"taskId": task_id})
+            return
         attachment_match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/attachments/([a-zA-Z0-9_-]+)", path)
         if self.command == "GET" and attachment_match:
             material = app.service.materials.read(*attachment_match.groups())
@@ -170,7 +187,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})
             return
-        match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/(reply|retry|reconcile|repository-decision|workspace-stop)", path)
+        match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/(reply|follow-up|retry|reconcile|repository-decision|workspace-stop)", path)
         if self.command == "POST" and match:
             task_id, action = match.groups()
             data = self._body()
@@ -192,9 +209,10 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             elif action == "retry":
                 task_id = app.service.retry(task_id)
             else:
-                question_id = required(data, "questionId", 128)
+                question_id = required(data, "questionId", 128) if action == "reply" else None
+                event_id = question_id or "follow-up:" + required(data, "eventId", 100)
                 task_id = app.inputs.accept(Trigger(
-                    source="localhost", source_instance="localhost", event_id=question_id,
+                    source="localhost", source_instance="localhost", event_id=event_id,
                     thread_id=f"localhost:{task_id}", issue="", title="", actor_id="owner",
                     content=required(data, "text"), task_id=task_id, reply_to=question_id,
                 ), editing=data.get("editing"))

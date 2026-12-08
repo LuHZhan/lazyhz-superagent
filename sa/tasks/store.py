@@ -25,6 +25,12 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def can_follow_up(row: sqlite3.Row) -> bool:
+    return bool(row["stage"] == "work" and row["status"] == "completed" and row["worker_id"]
+                and row["assignment_id"] and row["session_id"] and not row["question_id"]
+                and not row["run_id"] and not row["hold_reason"])
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS listeners (
     source_instance TEXT PRIMARY KEY, since REAL NOT NULL
@@ -34,11 +40,17 @@ CREATE TABLE IF NOT EXISTS issues (
     in_scope INTEGER NOT NULL, closed INTEGER NOT NULL,
     PRIMARY KEY(source_instance,issue)
 );
+CREATE TABLE IF NOT EXISTS coding_inbox (
+    source_instance TEXT NOT NULL, issue TEXT NOT NULL, data TEXT NOT NULL,
+    visible INTEGER NOT NULL, draft TEXT, draft_at REAL, draft_id TEXT,
+    PRIMARY KEY(source_instance,issue)
+);
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY, source TEXT NOT NULL, source_instance TEXT NOT NULL,
     issue TEXT NOT NULL, title TEXT NOT NULL, instruction TEXT NOT NULL, description TEXT NOT NULL,
     stage TEXT NOT NULL, status TEXT NOT NULL, worker_id TEXT, assignment_id TEXT,
-    session_id TEXT, question_id TEXT, run_id TEXT, error TEXT, hold_reason TEXT
+    session_id TEXT, question_id TEXT, run_id TEXT, error TEXT, hold_reason TEXT,
+    workspace_kind TEXT, merge_mode TEXT NOT NULL DEFAULT 'review'
 );
 CREATE INDEX IF NOT EXISTS tasks_awaiting_router ON tasks(stage,status)
 WHERE stage='route' AND status='queued';
@@ -127,6 +139,11 @@ class Store:
                 raise ValueError("无法识别此 SA 数据库版本")
             self._db.executescript(SCHEMA)
             with self.transaction() as db:
+                task_columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+                if "workspace_kind" not in task_columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
+                if "merge_mode" not in task_columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN merge_mode TEXT NOT NULL DEFAULT 'review'")
                 columns = {r[1] for r in db.execute("PRAGMA table_info(repository_requests)")}
                 for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
                                          ("granted_access", "TEXT"),
@@ -244,16 +261,22 @@ class Store:
         repositories = [dict(entry) for entry in db.execute(
             """SELECT repo_id AS repoId, reason, status, question_id AS questionId, branch,
                       base_sha AS baseSha, worktree_path AS worktreePath, error,
+                      CASE WHEN json_valid(config) THEN json_extract(config,'$[2]') END AS baseBranch,
                       access, granted_access AS grantedAccess, workspace_kind AS workspaceKind
                FROM repository_requests WHERE task_id=? ORDER BY rowid""", (row["id"],))]
         repository_question = any(item["status"] == "pending" and item["questionId"] == row["question_id"]
                                   for item in repositories)
+        blocked = db.execute("""SELECT 1 FROM issues WHERE source_instance=? AND issue=?
+                             AND (closed=1 OR in_scope=0)""", (row["source_instance"], row["issue"])).fetchone()
         return {
+            "workspaceKind": row["workspace_kind"],
+            "mergeMode": row["merge_mode"],
             "id": row["id"], "source": row["source"], "issue": row["issue"],
             "attachments": TaskMaterials.view(db, row["id"]),
             "labels": Store.task_labels(db, row["id"]),
             "title": row["title"], "instruction": row["instruction"], "description": row["description"],
             "status": row["status"], "error": row["error"],
+            "canFollowUp": can_follow_up(row) and not blocked,
             "retryable": row["status"] == "failed",
             "reconcilable": row["status"] == "uncertain" and bool(evidence or permission_evidence),
             "workerId": row["worker_id"], "assignmentId": row["assignment_id"],

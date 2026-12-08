@@ -2,7 +2,7 @@
 
 Worker 执行分层：`Worker → WorkerRuntime → CodexWorkerRuntime`。每个 Worker 独占 Runtime 实例；SA 持有工具实现与实时授权，Codex 通过动态工具回调，Docker 执行实际文件操作和命令。详见 [WORKER-01 设计](openspec/changes/establish-codex-superagent/design.md) 和 [人类概览](openspec/changes/establish-codex-superagent/overview.md)。
 
-LazyHz SuperAgent（简称 **SA**，仓库名 `lazyhz-superagent`）是面向个人的本地 Agent 工作台。在 CODING 的 BUG 单下发出 `@SA 请排查……` 是首版约定的任务入口。
+LazyHz SuperAgent（简称 **SA**，仓库名 `lazyhz-superagent`）是面向个人的本地 Agent 工作台。Python live 模式将监听范围内的 CODING 缺陷同步到工作台，用户在工作台批准后启动任务。
 
 目标架构中，Router 使用 DeepSeek API，负责分发和必要的重新分派。SA 用 Assignment 记录每个 Task 由哪个 Worker 实体负责。首版执行适配器通过专用 Codex CLI 启动 App Server，使用个人订阅额度运行 Worker 会话。Worker 负责具体任务的提问、结果和交付请求，SA 校验后经适配器执行。CODING 经统一信源管线接入。SA 保存业务状态并据此续办任务，可选的 Trace 模块提供本地执行轨迹回看。详见[人类概览](openspec/changes/establish-codex-superagent/overview.md)、[技术设计](openspec/changes/establish-codex-superagent/design.md)和[模块流转图](public/architecture.html#module-flow)。
 
@@ -75,7 +75,7 @@ python -m sa --mode live --port 4311 --open
 ```
 
 3. `live` 表示用真实 CODING、DeepSeek 和 Codex 处理任务。打开的 Python 工作台地址为 `127.0.0.1:4311`。如果已有工作台占用该端口，改用另一端口；4310 的演示可继续运行。端口号由启动参数决定，不能据端口判断是否为真实模式。
-4. 首次联调时，等 Python 工作台显示 CODING 的「最近成功扫描」时间，再由本人在范围内的开放 BUG 下发 `@SA 请排查读档崩溃`。首次监听会跳过更早的历史指令。Worker 需要补充材料时，在本地原任务回答。默认约 60 秒扫描一轮，不同任务的就绪 Worker 回合可以并行，人工续办优先领取。
+4. 打开工作台首页的「CODING 缺陷」，选择缺陷，核对任务指令后点击「批准并启动 Worker」。无需先在 CODING 发评论。有效的本人 `@SA` 评论会预填待审批指令。Worker 需要补充材料时，在本地原任务回答。默认约 60 秒扫描一轮。SA 调度不同任务的 Worker 时不设固定并发上限，已就绪的人工续办优先领取。同一任务的回合保持串行。
 
 SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows 使用当前用户 DPAPI 加密和访问权限保护；其他系统使用受限文件权限。凭据与源码、模型输入、浏览器存储、日志分离。SIWC 的 Codex 状态目录默认是同级 `codex-home-siwc`；显式配置 `SA_CODEX_HOME` 时使用其 `siwc` 子目录，不能指向桌面 Codex 目录。App Server 子进程只取得本次所需的 access token，续期由 SA 串行处理。DeepSeek 和 CODING 凭据只供各自适配器使用。四项 `SA_CODEX_*` 设置可写入 `.env.local`，进程环境优先，见[无凭据配置示例](examples/siwc.env)。
 
@@ -101,7 +101,7 @@ ID token 的 `iat` / `nbf` 允许固定 30 秒的签发方时钟偏差，`exp` �
 
 ### CODING 联调配置
 
-在项目根目录的 `.env.local` 填入团队实际的项目名、CODING 用户 ID 和关闭状态 ID。下面用示例数字演示只监听分给本人（ID 为 101）的 BUG。监听另一位同事的 BUG 时，把处理人名单改成例如 `101,202`。两种配置都只有指定的本人账号能发起任务。
+在项目根目录的 `.env.local` 填入团队实际的项目名、CODING 用户 ID 和关闭状态 ID。下面用示例数字演示只监听分给本人（ID 为 101）的 BUG。监听另一位同事的 BUG 时，把处理人名单改成例如 `101,202`。只有指定的本人账号所发的 `@SA` 评论可成为待审批指令。
 
 ```dotenv
 CODING_TOKEN=
@@ -116,7 +116,7 @@ Python 后台每轮扫描开始时一并读取 `CODING_AUTHOR_ID` 和 `CODING_AS
 
 `.env.local` 是 Git 忽略的本机明文文件。个人令牌优先取进程中的非空 `CODING_TOKEN`，其次取文件中的值，最后尝试 Windows 当前用户的 DPAPI 密文 `.sa/coding-token.dpapi`。运行 `python -m sa --save-coding-token` 可用加密文件保存个人令牌。本地核对脚本 `.sa/check_coding.py` 使用同样的个人令牌读取顺序。若用项目令牌进行 Basic 认证，请在启动进程的环境中同时显式设置 `CODING_USERNAME` 和 `CODING_TOKEN`。旧 Node.js 原型沿用环境变量。
 
-首次监听后会补读离线期间的指令，失败时退避重试。目标团队的返回结构、分页和富文本评论仍待真实接口核验。当前问答在 localhost，CODING 评论写回和 MR 交付安排在后续迭代。
+首次监听后会补读离线期间的本人指令，失败时退避重试。列表默认只显示待审批缺陷，无评论也可审批。可通过「已关闭」查看关闭的缺陷，或通过「全部」查看含已有任务的完整清单。批准时重新读取原单，核对范围和关闭状态。一个缺陷在列表中对应一个已有任务入口，重复批准不会创建新任务。当前问答在 localhost，CODING 评论写回和 MR 交付安排在后续迭代。
 
 轮询按处理人筛选 BUG，范围内每张 BUG 仍需读取完整评论列表并按来源评论 ID 去重。因此，评论多的项目每次扫描可能超过 60 秒。新指令先保存到 SQLite，由后台依次判断任务归属。即使上一条指令仍在等待 DeepSeek，下一条指令也可以受理。
 
