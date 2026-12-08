@@ -62,7 +62,7 @@ def local_workbench(root, worker=None, *, mode="worker", execution="docker"):
     binary = root / "codex.exe"
     binary.touch()
     env = {"SA_CODEX_BIN": str(binary), "SA_CODEX_HOME": str(root / "codex-home"),
-           "SA_CODEX_AUTH_MODE": "siwc", "SA_WORKSPACE_EXECUTION": execution, "SA_WORKERS": "1"}
+           "SA_CODEX_AUTH_MODE": "siwc", "SA_WORKSPACE_EXECUTION": execution}
     auth = Mock()
     auth.status.return_value = {"authenticated": True, "planAuthorized": True, "suspended": False}
     with (

@@ -129,7 +129,7 @@ class Application:
                 self.service.workspaces.clone_root = directory / "workspaces"
                 self.workspace_tools = WorkspaceTools(self.service.workspaces, self.workspace_executor, trace=self.trace)
                 self.workers.tools = self.workspace_tools
-            self.scheduler = Scheduler(self.service, slots=int(env.get("SA_WORKERS", "3")))
+            self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
             self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root)
                            if mode == "live" else None)

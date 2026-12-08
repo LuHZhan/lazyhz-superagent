@@ -75,7 +75,7 @@ python -m sa --mode live --port 4311 --open
 ```
 
 3. `live` 表示用真实 CODING、DeepSeek 和 Codex 处理任务。打开的 Python 工作台地址为 `127.0.0.1:4311`。如果已有工作台占用该端口，改用另一端口；4310 的演示可继续运行。端口号由启动参数决定，不能据端口判断是否为真实模式。
-4. 首次联调时，等 Python 工作台显示 CODING 的「最近成功扫描」时间，再由本人在范围内的开放 BUG 下发 `@SA 请排查读档崩溃`。首次监听会跳过更早的历史指令。Worker 需要补充材料时，在本地原任务回答。默认约 60 秒扫描一轮，普通执行名额由 `SA_WORKERS` 设置，默认 3 个，人工答复另有 1 个名额。
+4. 首次联调时，等 Python 工作台显示 CODING 的「最近成功扫描」时间，再由本人在范围内的开放 BUG 下发 `@SA 请排查读档崩溃`。首次监听会跳过更早的历史指令。Worker 需要补充材料时，在本地原任务回答。默认约 60 秒扫描一轮，不同任务的就绪 Worker 回合可以并行，人工续办优先领取。
 
 SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows 使用当前用户 DPAPI 加密和访问权限保护；其他系统使用受限文件权限。凭据与源码、模型输入、浏览器存储、日志分离。SIWC 的 Codex 状态目录默认是同级 `codex-home-siwc`；显式配置 `SA_CODEX_HOME` 时使用其 `siwc` 子目录，不能指向桌面 Codex 目录。App Server 子进程只取得本次所需的 access token，续期由 SA 串行处理。DeepSeek 和 CODING 凭据只供各自适配器使用。四项 `SA_CODEX_*` 设置可写入 `.env.local`，进程环境优先，见[无凭据配置示例](examples/siwc.env)。
 

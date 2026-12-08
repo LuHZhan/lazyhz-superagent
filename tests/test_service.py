@@ -3,7 +3,7 @@ import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from sa.errors import BackendError
 from sa.repositories import Repository, RepositoryCatalog
@@ -478,7 +478,7 @@ class ServiceTest(unittest.TestCase):
         self.route(command("new", text="可以继续核对"))
         self.assertEqual(self.service.claim(True).event.event_id, "new")
 
-    def test_reserved_capacity_is_for_a_human_reply(self):
+    def test_ready_tasks_and_human_reply_can_run_at_the_same_time(self):
         self.route(command("waiting", "waiting"))
         self.run_turn("question", "需要版本")
         held = threading.Event()
@@ -500,15 +500,54 @@ class ServiceTest(unittest.TestCase):
         scheduler.start()
         try:
             with lock:
-                self.assertTrue(lock.wait_for(lambda: len(seen) == 3, timeout=3))
+                self.assertTrue(lock.wait_for(lambda: len(seen) == 5, timeout=3))
+                self.assertCountEqual(seen, [str(i) for i in range(5)])
             self.service.accept(reply(self.store.tasks()[0], "1.1"))
             scheduler.wake()
             with lock:
-                self.assertTrue(lock.wait_for(lambda: len(seen) >= 4, timeout=3))
-                self.assertEqual(seen[3:], ["waiting"])
+                self.assertTrue(lock.wait_for(lambda: len(seen) == 6, timeout=3))
+                self.assertEqual(seen[-1], "waiting")
         finally:
             held.set()
             scheduler.close()
+        self.assertTrue(all(task["status"] == "completed" for task in self.store.tasks()))
+
+    def test_ready_human_reply_is_claimed_before_new_task(self):
+        waiting_id = self.route(command("waiting", "waiting"))
+        self.run_turn("question", "需要版本")
+        waiting = self.store.tasks()[0]
+        new_id = self.route(command("new", "new"))
+        self.service.accept(reply(waiting, "1.1"))
+
+        self.assertEqual(self.service.claim(True).task["id"], waiting_id)
+        self.assertEqual(self.service.claim(True).task["id"], new_id)
+
+    def test_thread_start_failure_leaves_input_queued_for_retry(self):
+        self.route(command())
+        start = threading.Thread.start
+        finished = threading.Event()
+        observed = []
+
+        def finish(*_args):
+            finished.set()
+            return WorkerOutput("result", "完成")
+
+        def start_worker(thread):
+            if thread.name == "sa-worker" and not observed:
+                observed.append(self.store.tasks()[0]["status"])
+                raise RuntimeError("can't start new thread")
+            return start(thread)
+
+        self.worker.run_turn.side_effect = finish
+        scheduler = Scheduler(self.service)
+        with self.assertLogs("sa.tasks.scheduler", level="WARNING"), patch.object(threading.Thread, "start", start_worker):
+            try:
+                scheduler.start()
+                self.assertTrue(finished.wait(4))
+            finally:
+                scheduler.close()
+        self.assertEqual(observed, ["queued"])
+        self.assertEqual(self.store.tasks()[0]["status"], "completed")
 
 
 if __name__ == "__main__":

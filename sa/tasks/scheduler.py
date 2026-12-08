@@ -1,20 +1,17 @@
 """Local scheduling of routing and Worker turns."""
 
+import logging
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 from .service import TaskService
 
 
 class Scheduler:
-    def __init__(self, service: TaskService, slots: int = 3):
-        if slots < 1:
-            raise ValueError("普通执行名额至少为 1")
+    def __init__(self, service: TaskService):
         self.service = service
-        self.slots = slots
         self._wake = threading.Event()
         self._stopping = threading.Event()
-        self._pool = ThreadPoolExecutor(max_workers=slots + 1, thread_name_prefix="sa-worker")
+        self._workers: set[threading.Thread] = set()
         self._thread = threading.Thread(target=self._run, name="sa-scheduler", daemon=True)
         self._router = threading.Thread(target=self._run_router, name="sa-router", daemon=True)
 
@@ -35,18 +32,42 @@ class Scheduler:
                 self.wake()
 
     def _run(self) -> None:
-        running = set()
         while not self._stopping.is_set():
             self._wake.wait()
             self._wake.clear()
-            running = {future for future in running if not future.done()}
-            while len(running) <= self.slots and not self._stopping.is_set():
-                work = self.service.claim(allow_new=len(running) < self.slots)
-                if work is None:
-                    break
-                future = self._pool.submit(self.service.execute, work)
-                running.add(future)
-                future.add_done_callback(lambda _: self.wake())
+            self._workers = {worker for worker in self._workers if worker.is_alive()}
+            while not self._stopping.is_set() and self._start_turn():
+                pass
+
+    def _start_turn(self) -> bool:
+        claimed = threading.Event()
+        has_work = False
+
+        def run_turn() -> None:
+            nonlocal has_work
+            # 线程成功启动后才领取任务，线程资源不足时任务会保留在队列。
+            try:
+                work = None if self._stopping.is_set() else self.service.claim(allow_new=True)
+                has_work = work is not None
+            finally:
+                claimed.set()
+            if work is not None:
+                try:
+                    self.service.execute(work)
+                finally:
+                    self.wake()
+
+        worker = threading.Thread(target=run_turn, name="sa-worker")
+        try:
+            worker.start()
+        except RuntimeError:
+            logging.getLogger(__name__).warning("无法启动 Worker 线程，将重试领取任务", exc_info=True)
+            if not self._stopping.wait(1):
+                self.wake()
+            return False
+        self._workers.add(worker)
+        claimed.wait()
+        return has_work
 
     def stop(self) -> None:
         self._stopping.set()
@@ -59,4 +80,6 @@ class Scheduler:
             self._thread.join()
         if self._router.ident is not None:
             self._router.join()
-        self._pool.shutdown(wait=True)
+        for worker in self._workers:
+            worker.join()
+        self._workers.clear()

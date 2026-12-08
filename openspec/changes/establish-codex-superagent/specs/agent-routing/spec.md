@@ -4,6 +4,19 @@ ARCH-01、STATE-01、BACKEND-01、TRACE-01、RELATION-01、ROUTE-02 和下述修
 
 ## ADDED Requirements
 
+### Requirement: D3 Worker 调度并发
+
+SA SHALL 允许不同 Task 的就绪回合并行执行，调度器不得因运行中的 Worker 数量达到固定名额而暂停领取。Task 的领取须保持原子性，同一 Task 只允许一个活动回合。多个回合同时就绪时，人工答复后的续办优先于普通输入，同优先级按入队顺序领取。Trace 仍记录入队与领取事件。
+
+#### Scenario: 普通任务与人工续办并行
+- GIVEN 五个不同 Task 的普通回合均已就绪
+- WHEN Scheduler 领取这些回合，且另一个 Task 收到人工答复
+- THEN 五个普通回合均可在前序回合完成前开始执行，人工续办也可在这些回合运行期间被领取。
+
+#### Scenario: 线程启动资源不足
+- WHEN 宿主暂时无法启动新的 Worker 线程
+- THEN SA 保留尚未领取的输入并在资源可用后重试，且不得将该输入提前标为已领取。
+
 ### Requirement: UI-03 本地真实 Worker 交互
 
 实现与验证状态（2026-12-03）：本地入口和下述业务行为已实现，HTTP/Git 程序回归通过。真实 4311 页面已完成创建、web 修复与工具展示，答复已进入原任务；续办遇到 `rate_limited` 后按本人选择保持暂停，正式批准后的真实执行仍待完成。此状态不修改下述要求，也不表示完整真实闭环已通过。[证据](../../design.md#local-worker-workbench)

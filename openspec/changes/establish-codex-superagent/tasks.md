@@ -183,7 +183,7 @@
 - [x] 创建 feat/channel-prototype 分支和 strict TypeScript 工程。
 - [x] 实现 localhost 任务列表、对话和一次回复后续办。
 - [x] 实现任务持久化、评论去重、等待恢复和中断待核对。
-- [x] 实现 3+1 调度及演示 Engine。
+- [x] 实现调度及演示 Engine。D3 修订后移除固定并发名额，回归覆盖五个普通任务与一个人工续办同时执行、优先领取和线程启动失败后重试。
 - [x] 实现 CODING 只读轮询适配器，错误显示和退避。
 - [x] 实现独立目录下 Codex App Server 的 Router / Worker 会话适配。
 - [x] 验证 App Server 初始化和空目录未登录提示。

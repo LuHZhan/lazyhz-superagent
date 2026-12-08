@@ -300,7 +300,7 @@ Router 可返回新任务分派、已有任务归属、必要的重新分派或�
 | 入口与装配 | Python 后台入口创建共享 Store、Router 适配器、Worker 运行时适配器、任务服务和 Scheduler。CODING 轮询与 localhost HTTP 处理器接入同一任务服务 | 两个入口各自核验来源并转换为 Trigger，交给 `TaskService.accept(trigger)`。读取任务使用查询入口 |
 | `TaskService` | 通过构造函数接收 Store、Router 和 Workers；执行与恢复只调用顶层 Worker。集中处理任务规则与状态变化 | 受理输入、应用分派决定、领取可执行任务并推进一轮、保存问题或结果 |
 | `Router` 接口 | 由入口注入。首版内部通过 HTTPS 调用 DeepSeek API | `route(context)` 返回 `RoutingDecision`。任务服务检查决定并记录委派 |
-| Scheduler | 持有任务服务的引用，管理并发名额与唤醒 | 有名额时调用任务服务领取并运行一个已获准的回合。问题已保存并进入等待时释放名额 |
+| Scheduler | 持有任务服务的引用，调度就绪回合并处理唤醒 | 启动 Worker 线程后，由该线程原子领取并运行一个已获准的回合 |
 | Worker 实体与 `WorkerRuntime` 接口 | Assignment 关联 Task 和受派 Worker。入口注入运行时接口，首版连接由 Codex CLI 启动的 App Server | `run_turn(...)` 使用本次委派、`WorkerInput` 和可选的 `SessionRef`。适配器经 stdio 创建或恢复会话并启动 Turn，将会话引用、运行状态及 `WorkerOutput` 交回 SA |
 
 这些对象采用组合、构造函数注入和接口实现。接口定义可替换的行为，持久化记录保存 Task、Worker 与 Session 的对应关系。共同的 Agent 身份可以用数据表达，首轮建议省去共同的 `Agent.run()` 基类。Scheduler 和信源适配器共享的服务引用由入口统一管理。
@@ -406,7 +406,7 @@ Task 表达目标工作，Thread 表达信源的讨论边界。不得在 Thread 
 ### ROUTE-01：Fast / Slow Path（候选）
 
 1. Trigger 持久化并去重，验证接收范围、作者身份与当前任务状态。
-2. 普通补充材料或明确关联待答问题的回复可走 Fast Path；投递到原任务的有序收件队列，等待执行名额，不能绕过暂停/关闭和 3+1 限额。
+2. 普通补充材料或明确关联待答问题的回复可走 Fast Path；投递到原任务的有序收件队列，等待当前回合结束或被调度器领取，仍须遵守暂停与关闭状态。
 3. 新事项、归属冲突、范围不明、跨任务协调走 Slow Path，交 Router 生成决定。目标已明确的推送权限等指令由 Worker 理解，SA 核验真实用户输入及授权范围后处理，不能用 Worker 自述代替用户许可；目标不明交 Router 判断归属，不用关键词匹配擅自放行。
 4. active Worker 输入先排队，在受支持的回合边界交付；不假设 CLI 支持中途注入，不并发启动同一会话的冲突回合。
 5. 投递按 eventId + assignmentId 记录待投递/已确认/结果不明。重启先核对可读取的会话历史，结果不明时标记待核对，不盲目重发执行。
@@ -811,9 +811,7 @@ CODING Open API
 - **D1（已确认）** 已受理 BUG 转给处理人名单之外的人时，暂停执行、保留任务和已有状态，在 localhost 提醒用户决定是否继续。用已保存的 BUG 身份持续读取状态，候选列表筛选不能删除已有任务的跟踪记录。具体停止和恢复协议仍需验证。
 - **D4（已确认）** 首版手动启动 SA 后台，网页关闭后后台继续运行。主动退出后台后，下次启动核对持久化状态与实际执行状态再恢复。
 - **D5（已确认）** 故障集中显示在 localhost，短暂网络故障自动退避重试，权限失效或需要人工处理时明确显示阻塞。执行恢复须核对任务和已发生的动作，发送结果不明时遵循 CONN-04。
-- **D3（已确认）** 默认 3 个 BUG Worker 执行名额、上限可配置、超额排队，另为人工消息唤醒已有任务预留 1 个额外名额，人工续办优先于新任务。等待答复且无后台命令或子 Agent 运行时才释放名额，启动和唤醒前预留名额以避免超限。Router 和子 Agent 的资源另行计量。
-
-SAD 本地源码依据为 `src/policy.ts` 的 `maxWorkers` 默认 3，`src/limits.ts` 允许 1–16，`src/executor/dsh.ts` 的 `WorkerSlots` 在启动和唤醒前预留名额，允许人工唤醒多占 1 个名额。活跃 turn、后台 shell 或子 Agent 运行期间持有工单名额。SA 已确认采用默认 3 个普通名额和 1 个人工续办额外名额，默认最多同时执行 4 张 BUG。额外名额用于人工消息唤醒已有任务。Codex 上的实际后台状态和资源计量需验证。
+- **D3（2026-12-07 修订）** SA 移除固定 Worker 名额及对应的 `SA_WORKERS` 配置。Scheduler 为各次就绪回合启动独立线程；线程成功启动后，TaskService 才以事务领取输入，人工续办优先，同一 Task 的活动回合仍互斥。线程启动失败时保持输入在队列并重试。关闭后台时先停止领取，再等待已启动的线程退出。Router 继续由独立线程串行分派。
 
 ### 发送
 
@@ -972,7 +970,7 @@ codex-plugin-cc 的 getCodexAuthStatusFromClient 调用 account/read（refreshTo
 2. 在专用目录中由本人完成一次官方 codex login 浏览器授权。若策略允许，显式选择 file 存储并限制目录 ACL，明确 auth.json 的落点。使用 keyring 时另验凭据条目的隔离。由 Codex 自行写入和续期，SA 只保存业务映射。排除 API key 覆盖、桌面凭据复制和向 Worker 暴露认证文件，文件读取边界另按 SEC-01 验证。[官方凭据存储说明](https://learn.chatgpt.com/docs/auth) · [状态目录与覆盖优先级](https://learn.chatgpt.com/docs/config-file/environment-variables)
 3. 先确认 provider 和 account/read 返回的 chatgpt 登录，再做短请求、关闭 SA 自己的进程、按原 threadId 续办。另在正常续期后验证后续请求，观察桌面仍可继续原对话。比对两端状态位置和配置，区分桌面自身的正常写入与 SA 的写入。失去授权时在 localhost 提示本人重新授权并保留任务。该候选的自然续期和双端并行尚无本机实测结论。
 
-**账号限制边界**　[使用条款](https://openai.com/policies/terms-of-use/) 限制账号共享、程序化抽取及绕过保护/用量限制；[Pro 说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers) 列明禁止共享凭据、转售访问和自动抽取；具体本地集成应遵循上列官方授权文档，不能从一般条款推出所有自动化都被禁止，也不能从技术接口可调用推出所有自动化都被允许。[账号警告说明](https://help.openai.com/en/articles/10562178-why-did-i-receive-a-warning-about-my-account) 说明异常/过度使用等可能引起合规关注，警告不等于立即封禁，持续违规可能进一步限制。没有公开资料保证 SA 或 D3 的 3+1 永不触发账号审查，也没有依据量化封号概率。当前仅本人发起和授权、他人不能通过 SA 使用本人账户的边界应持续保持；达到额度时等待，禁止通过更换身份或规避限制继续调用。
+**账号限制边界**　[使用条款](https://openai.com/policies/terms-of-use/) 限制账号共享、程序化抽取及绕过保护/用量限制；[Pro 说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers) 列明禁止共享凭据、转售访问和自动抽取；具体本地集成应遵循上列官方授权文档，不能从一般条款推出所有自动化都被禁止，也不能从技术接口可调用推出所有自动化都被允许。[账号警告说明](https://help.openai.com/en/articles/10562178-why-did-i-receive-a-warning-about-my-account) 说明异常/过度使用等可能引起合规关注，警告不等于立即封禁，持续违规可能进一步限制。没有公开资料保证 SA 的任意并发水平都不会触发账号审查，也没有依据量化封号概率。当前仅本人发起和授权、他人不能通过 SA 使用本人账户的边界应持续保持；达到额度时等待，禁止通过更换身份或规避限制继续调用。
 
 建议将认证作为 SA 后台内的独立模块，维护本应用的授权与凭据引用。初次注册使用真实 SA 应用名和持久 host ID，按官方 OAuth/OIDC + PKCE 流程验证返回身份、state、nonce 及 scope。后续登录沿用注册的 client ID 与 host ID。只有身份登录成功而缺少 chatgpt.tokens.use.direct 时，将订阅推理标记为不可用。[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) · [授权缺失处理](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery)
 
@@ -980,7 +978,7 @@ codex-plugin-cc 的 getCodexAuthStatusFromClient 调用 account/read（refreshTo
 
 SA 负责新流程的令牌续期。采用官方 env_key 配置时，续期后需用新 token 重启 App Server，再恢复持久化 thread。应协调所有受影响会话，在可恢复边界轮换并保留发送中的输入状态。官方说明 store=false 下本地历史和 thread/resume 仍可使用；该流程支持本地 shell、MCP 与子 Agent，但托管工具存在限制。[预览限制与续期行为](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
 
-额度按同一账号共享，D3 的 3+1 是 SA 调度参数。普通网络故障与额度不足、认证过期、政策拒绝分开处理。确认额度不足后保留队列并显示可用的恢复时间；用户新增消费或更换计费路径需明确选择。托管 ChatGPT 认证的 account/rateLimits/read 在本机 schema 存在，新订阅 provider 的限额观测方式需联调确认。[Codex 订阅说明](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [额度说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers)
+同一账号的任务共享额度。普通网络故障与额度不足、认证过期、政策拒绝分开处理。确认额度不足后保留队列并显示可用的恢复时间；用户新增消费或更换计费路径需明确选择。托管 ChatGPT 认证的 account/rateLimits/read 在本机 schema 存在，新订阅 provider 的限额观测方式需联调确认。[Codex 订阅说明](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [额度说明](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers)
 
 ### 9.3 ENG-02 本机核验与兼容问题
 
@@ -1020,7 +1018,7 @@ SA 负责新流程的令牌续期。采用官方 env_key 配置时，续期后�
 | 平台读取与归一化 | sources/github.ts 的轮询、游标和 Trigger | CodingSource 负责 60 秒轮询、指定项目/处理人筛选、作者验证与评论去重 |
 | 模型判断 | app/sessions.ts 的 orchestrator 角色 | DeepSeek Router 根据事件与候选任务返回分派决定，SA 校验并持久化 |
 | 任务执行 | executor/dsh.ts 的持久 Worker 会话 | 每张受理 BUG 的任务绑定独立 Worker thread，人工答复继续同一映射 |
-| 调度 | WorkerSlots 和 Effects | SA 原子预留 3 个普通名额及 1 个人工续办名额，按 D3 排队和释放 |
+| 调度 | WorkerSlots 和 Effects | SA 按 D3 原子领取就绪回合，人工续办优先 |
 | 输入投递 | app/delivery.ts 的 requestId、历史和 inbox 核对 | SA 自建输入投递记录并读取可用历史核对，结果不明时保留待核对状态 |
 | 问题与回传 | 持久 Store、Effects、Outbox | localhost 问题独立保存，CODING 回写继续使用 Outbox |
 | 运行恢复 | docs/003-execution.md 的重启核对 | SA 恢复任务记录，Codex 恢复线程历史，适配器核对已发生动作 |
@@ -1043,7 +1041,7 @@ SAD 参考提交为 6337fc823ce20251c8de8085948165c81aaa701e。其 AgentDelivery
 1. SA 先持久化来源和任务，再让 Router 判断。执行器校验 Router 的结构化输出与已有授权，创建或复用 Worker 映射。
 2. 适配器完成 initialize/initialized 后调用 thread/start，并在派发业务输入前保存返回的 threadId。持久模式和历史目录需要显式核验。创建线程回执丢失时先查可核对的线程元数据，避免同时启动重复 Worker。
 3. 首轮建议 Worker 用 outputSchema 返回阶段结果，状态可表示需要信息、排查结果或执行阻塞。需要信息时由 SA 原子保存结果和唯一待答问题，然后在 localhost 呈现。该轮完成且后台工作清空后释放执行名额。
-4. 用户答复先保存到原 questionId，再排入同一 Worker 的输入队列。人工续办优先，必要时使用额外名额。新进程先用 `thread/resume` 恢复原线程，再用 `turn/start` 提交答复。
+4. 用户答复先保存到原 questionId，再排入同一 Worker 的输入队列。人工续办优先领取。新进程先用 `thread/resume` 恢复原线程，再用 `turn/start` 提交答复。
 5. 用户在 Worker 仍执行时补充信息，可由 turn/steer 携带 expectedTurnId 追加。只有明确返回未接受且核对 turn 已结束后，才转为新 turn；发送结果不明时先恢复核对。
 6. 面板读取 SA 保存的事件和问题。模型请求完成后，再校验阶段结果与业务状态。实时 delta 可展示，恢复依赖持久化历史和业务记录。
 
@@ -1062,7 +1060,7 @@ SAD 参考提交为 6337fc823ce20251c8de8085948165c81aaa701e。其 AgentDelivery
 | 输入尚在本地队列 | 核对当前任务授权后投递一次 |
 | turn/start 或 steer 已发出但回执丢失 | 标记投递待核对，查历史和运行状态；只有证据确认未被接收时才重发 |
 | 输入已进历史但 turn 中断 | 在原线程创建恢复尝试，结合已有输出继续，核对外部动作 |
-| 执行状态未知 | 保守占用对应名额，核实旧执行是否结束，避免恢复后超过 D3 |
+| 执行状态未知 | 保留原回合状态，核实旧执行是否结束后再决定如何续办 |
 | token 续期需更换进程 | 保存输入状态，协调停止与重启，使用同一持久目录和 provider 恢复线程 |
 | thread 历史缺失或损坏 | 保留 taskId 并显示恢复阻塞，恢复路径另行核对 |
 
@@ -1087,7 +1085,7 @@ Codex 的模型角色指令承载职责，文件、工具、网络权限由运�
 | V3 | 同线程续办 | 独立验证线程保存一条信息，关闭进程后 resume，再次询问仍能使用该信息 | 通过：两个独立进程、同 threadId、两轮 completed、随机校验码准确恢复 |
 | V4 | 待答与重启 | 问题保存后重启，只显示一次；答复继续原 taskId 和 threadId | 方案已整理，待实现联调 |
 | V5 | 投递结果不明 | 模拟发送后回执丢失，核对恢复行为及同一答复的消费记录 | 待实现联调 |
-| V6 | 多 Worker 与隔离 | 3 个普通任务加 1 个人工续办，排队、停止、凭据与目录访问符合约束 | D3 已确认，运行未测 |
+| V6 | 多 Worker 与隔离 | 5 个普通任务与 1 个人工续办可同时执行；停止、凭据与目录访问符合约束 | 调度回归与真实运行分别验证 |
 | V7 | CODING 真实 BUG | 按 ACCEPT-01，从本人新评论到本地问答及原任务继续 | 用户联调时提供单号，待测 |
 
 本轮完成官方资料核对、独立 CLI 升级、配置与协议检查，以及 V3 的真实跨进程会话恢复。V2 尚未完整通过，V4–V6 依赖后续实现与联调；当前结果不覆盖运行中强制崩溃、令牌续期、业务问题去重和投递结果不明。继续以独立测试状态完成这些项目，再将真实 BUG 纳入联调。首轮结果作为代码修复与 MR 阶段的输入。
