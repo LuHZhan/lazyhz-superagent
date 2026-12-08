@@ -1,4 +1,4 @@
-// Trace is independently installable. Both pages share only this local appearance preference.
+// Trace remains an optional extension and inherits the workbench appearance when embedded.
 function bindAppearance() {
   const root = document.documentElement;
   if (!root) return;
@@ -20,7 +20,8 @@ function bindAppearance() {
 bindAppearance();
 
 const $ = id => document.getElementById(id);
-const preview = new URLSearchParams(location.search).get('preview') === '1';
+const query = new URLSearchParams(location.search);
+const preview = query.get('preview') === '1';
 $('preview-bar').hidden = !preview;
 $('preview-link').hidden = preview;
 if (preview) document.querySelector('.strip-mark').href = '/?preview=1';
@@ -43,6 +44,12 @@ const roles = { user: '你', assistant: 'SuperAgent', system: '系统' };
 let tasks = [];
 const selectionKey = preview ? 'sa-preview-selected-task' : 'sa-selected-task';
 const viewKey = selectionKey + '-view';
+if (query.get('home') === '1') {
+  sessionStorage.setItem(viewKey, 'home');
+  sessionStorage.removeItem(selectionKey);
+  query.delete('home');
+  history.replaceState(null, '', location.pathname + (query.size ? '?' + query.toString() : '') + location.hash);
+}
 let selected = sessionStorage.getItem(viewKey) === 'thread' ? sessionStorage.getItem(selectionKey) : null;
 let canCreate = false;
 let traceAvailable = false;
@@ -59,6 +66,91 @@ let draftKey;
 let draftAction;
 let refreshVersion = 0;
 const pending = new Set();
+let taskModule = 'chat';
+let traceMount;
+
+function clearTraceMount() {
+  traceMount?.controller.abort();
+  traceMount = null;
+  $('task-trace-content').replaceChildren();
+}
+
+async function loadTaskTrace(taskId) {
+  if (traceMount?.taskId === taskId) {
+    traceMount.page?.refresh();
+    return;
+  }
+  clearTraceMount();
+  const mount = { taskId, controller: new AbortController() };
+  traceMount = mount;
+  const status = $('task-trace-status');
+  status.textContent = '正在加载执行轨迹…';
+  status.hidden = false;
+  $('task-trace-fallback').hidden = true;
+  try {
+    const { mountTrace } = await import('/trace.js');
+    if (mount.controller.signal.aborted) return;
+    mount.page = await mountTrace($('task-trace-content'), taskId, mount.controller.signal, returnToTaskChat);
+    if (traceMount === mount) status.hidden = true;
+  } catch {
+    if (traceMount !== mount) return;
+    status.textContent = '执行轨迹暂时无法加载。';
+    $('task-trace-fallback').hidden = false;
+  }
+}
+
+function showTaskModule(module) {
+  taskModule = module === 'trace' && !preview && traceAvailable && displayedTask ? 'trace' : 'chat';
+  const traceOpen = taskModule === 'trace';
+  const detail = $('detail');
+  detail.dataset.module = taskModule;
+  $('task-chat-panel').hidden = traceOpen;
+  $('task-trace-panel').hidden = !traceOpen;
+  for (const name of ['chat', 'trace']) {
+    const active = taskModule === name;
+    const tab = $('task-' + name + '-tab');
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  if (traceOpen) {
+    $('task-trace-panel').focus();
+    void loadTaskTrace(displayedTask);
+  }
+}
+
+async function returnToTaskChat(taskId) {
+  if (taskId && taskId !== displayedTask) {
+    const mount = traceMount;
+    const matches = task => task.id === taskId || task.mergedTaskIds?.includes(taskId);
+    if (!tasks.some(matches)) await refresh();
+    if (traceMount !== mount || taskModule !== 'trace') return;
+    const task = tasks.find(matches);
+    if (task) {
+      openTask(task.id);
+      return;
+    }
+    $('action-feedback').textContent = '所选任务已不可用，已返回原任务。';
+  }
+  showTaskModule('chat');
+  $('task-chat-tab').focus();
+}
+
+for (const name of ['chat', 'trace']) {
+  const tab = $('task-' + name + '-tab');
+  tab.onclick = () => showTaskModule(name);
+  tab.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? 'trace' : name === 'chat' ? 'trace' : 'chat';
+    showTaskModule(next);
+    if (taskModule === 'chat') $('task-chat-tab').focus();
+  };
+}
+$('task-trace-retry').onclick = () => {
+  clearTraceMount();
+  if (taskModule === 'trace') void loadTaskTrace(displayedTask);
+};
+$('task-trace-back').onclick = () => void returnToTaskChat();
 
 // Keep fixtures and simulated actions on this side of the API boundary.
 const previewKey = 'sa-workbench-preview-v1';
@@ -205,6 +297,7 @@ async function createTask(input, formKey) {
 }
 
 function openTask(id) {
+  taskModule = 'chat';
   selected = id;
   sessionStorage.setItem(selectionKey, id);
   sessionStorage.setItem(viewKey, 'thread');
@@ -511,6 +604,7 @@ function renderMaterials(task, switched) {
 }
 
 $('show-materials').onclick = () => {
+  if (taskModule === 'trace') showTaskModule('chat');
   $('materials').open = true;
   $('material-count').focus();
   $('materials').scrollIntoView({ block: 'start' });
@@ -669,12 +763,18 @@ function render() {
   $('task-error').textContent = task?.error ?? '';
   $('thread-info').hidden = !task?.threadId;
   $('thread-id').textContent = task?.threadId ?? '';
-  $('task-trace').hidden = !task || preview || !traceAvailable;
   $('task-delivery-mode').hidden = !task?.workspaceKind;
   $('task-delivery-mode').textContent = task?.workspaceKind
     ? `${task.workspaceKind === 'worktree' ? '基础仓库 worktree' : '独立 clone'} · ${task.mergeMode === 'auto' ? '条件满足后自动合并' : '人工 Review'}`
     : '';
   $('task-trace').href = task ? `/trace?task=${encodeURIComponent(task.id)}` : '/trace';
+  const traceEnabled = Boolean(task && !preview && traceAvailable);
+  $('task-tabs').hidden = !traceEnabled;
+  if (switched || !traceEnabled) {
+    if (traceMount) clearTraceMount();
+    taskModule = 'chat';
+  }
+  if ($('detail').dataset.module !== taskModule) showTaskModule(taskModule);
   if (switched) $('thread-info').open = false;
   renderMaterials(task, switched);
   renderRepositories(task, switched);
@@ -691,6 +791,7 @@ async function refresh() {
     worktreeAvailable = data.worktreeAvailable === true;
     renderCodingDefects(data.codingDefects, data.lastScan, data.sourceError, data.mode === 'worker');
     traceAvailable = data.trace?.enabled === true && data.trace?.state !== 'unavailable';
+    $('rail-trace').hidden = preview || !traceAvailable;
     const modeChanged = runtimeMode !== data.mode;
     runtimeMode = data.mode;
     const realWorker = runtimeMode === 'worker';

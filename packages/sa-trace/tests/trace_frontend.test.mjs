@@ -129,14 +129,141 @@ test('transport success cannot replace the workspace execution outcome or exit c
 });
 
 test('command activity rows show nested exit codes including zero', async () => {
-  const page = await tracePage([workspaceCommand(1, 1), workspaceCommand(2, 127), workspaceCommand(3, 0)]);
+  const workerFailure = { ...base, id: 4, kind: 'worker.failed', data: {} };
+  const page = await tracePage([workspaceCommand(1, 1), workspaceCommand(2, 127), workspaceCommand(3, 0), workerFailure]);
   page.get('tab-commands').click();
   const content = page.get('activity-content').textContent;
   assert.ok(content.includes('exit 1'));
   assert.ok(content.includes('exit 127'));
   assert.ok(content.includes('exit 0'));
-  assert.ok(page.get('stat-errors').textContent.startsWith('2 条错误观察'));
+  assert.equal(page.get('stat-tools').textContent, '3');
+  assert.equal(page.get('stat-errors').textContent, '2 次失败');
+  page.get('event-search').value = 'does not match';
+  page.get('show-tool-events').click();
+  assert.equal(page.get('event-search').value, '');
+  const toolRows = page.get('timeline').querySelectorAll('[data-event]');
+  assert.deepEqual(toolRows.map(row => row.dataset.event), ['1', '2', '3']);
+  assert.equal(toolRows[0].querySelectorAll('.event-symbol')[0].className, 'event-symbol error');
+  assert.equal(toolRows[2].querySelectorAll('.event-symbol')[0].className, 'event-symbol tool');
   assert.equal(page.get('connection-error').hidden, true);
+});
+
+test('tool result filters show one final observation per call and combine with search', async () => {
+  const delivered = { ...base, id: 4, kind: 'tool.result', data: { tool: 'workspace_exec', callId: 'call-1', result: { success: true } } };
+  const unfinished = { ...base, id: 5, kind: 'workspace.tool.started', data: { name: 'workspace_exec', callId: 'open' } };
+  const nativeFailure = { ...base, id: 6, kind: 'protocol.receive', data: { method: 'item/completed', params: {
+    item: { id: 'native', type: 'dynamicToolCall', tool: 'codex_tool', status: 'completed', success: false },
+  } } };
+  const page = await tracePage([workspaceCommand(1, 127), workspaceCommand(2, 0), delivered, unfinished, nativeFailure]);
+  const toolFilter = page.get('tool-result-filter');
+  assert.ok(toolFilter, 'tool result selector is available');
+  page.get('show-tool-events').click();
+  const ids = () => page.get('timeline').querySelectorAll('[data-event]').map(row => row.dataset.event);
+  toolFilter.value = 'failure';
+  toolFilter.handlers.change[0]();
+  assert.deepEqual(ids(), ['1', '6']);
+  page.get('event-search').value = 'test failure';
+  page.get('event-search').handlers.input[0]();
+  assert.deepEqual(ids(), ['1']);
+  page.get('event-search').value = '';
+  toolFilter.value = 'success';
+  toolFilter.handlers.change[0]();
+  assert.deepEqual(ids(), ['2']);
+  page.get('clear-filters').click();
+  assert.equal(toolFilter.value, '');
+  assert.equal(ids().length, 5);
+});
+
+test('processing time removes gaps and counts nested tool execution once', async () => {
+  const observed = [
+    ['router.started', 0, {}], ['router.completed', 2000, {}],
+    ['worker.started', 3000, {}, 'first'], ['worker.ended', 6000, {}, 'first'],
+    ['task.waiting', 6000, { questionId: 'q' }], ['task.reply', 96000, { questionId: 'q' }],
+    ['task.queued', 96000, { queueId: 'b' }], ['task.claimed', 98000, { queueId: 'b' }],
+    ['worker.started', 98000, {}, 'second'],
+    ['workspace.tool.started', 99000, { callId: 'a' }, 'second'],
+    ['workspace.tool.completed', 100000, { callId: 'a' }, 'second'], ['worker.ended', 102000, {}, 'second'],
+  ].map(([kind, at, data, runId], id) => ({ ...base, id: id + 1, kind, at, data, runId: runId ?? 'route' }));
+  const page = await tracePage(observed);
+  const mode = page.get('timing-mode');
+  assert.ok(mode, 'timing mode selector is available');
+  assert.equal(page.get('stat-duration').textContent, '1m 42s');
+  const laneLabels = () => page.get('timeline-lanes').querySelectorAll('.lane-label').map(lane => lane.textContent);
+  const tracks = page.get('phase-tracks');
+  assert.deepEqual(laneLabels(), ['SA 分派', 'Worker', '权限流程']);
+  assert.equal(tracks.getAttribute('aria-pressed'), 'false');
+  const selection = page.get('detail-id').textContent;
+  tracks.click();
+  assert.deepEqual(laneLabels(), ['SA 分派', 'Worker', '工具', '排队', '等待回复']);
+  assert.equal(tracks.getAttribute('aria-pressed'), 'true');
+  assert.equal(page.get('detail-id').textContent, selection);
+  mode.value = 'processing';
+  mode.handlers.change[0]();
+  assert.equal(page.get('stat-duration').textContent, '9s');
+  assert.equal(page.get('scale-ticks').children.at(-1).textContent, '0:09');
+  assert.doesNotMatch(page.get('timeline-lanes').textContent, /等待回复|排队/);
+  assert.equal(page.get('timeline-lanes').querySelectorAll('[data-phase="10"]').length, 1);
+  assert.equal(page.get('timeline').querySelectorAll('[data-event]').length, observed.length);
+  mode.value = 'elapsed';
+  mode.handlers.change[0]();
+  assert.equal(page.get('scale-ticks').children.at(-1).textContent, '1:42');
+  assert.match(page.get('timeline-lanes').textContent, /等待回复/);
+  tracks.click();
+  assert.deepEqual(laneLabels(), ['SA 分派', 'Worker', '权限流程']);
+  assert.equal(page.get('stat-duration').textContent, '1m 42s');
+});
+
+test('diagnostic folding preserves the selected event, failures and direct search', async () => {
+  const observed = ['model.request', 'model.response', 'model.failed', 'model.request', 'diagnostic.status', 'task.state']
+    .map((kind, index) => ({ ...base, id: index + 1, kind, turnId: 'turn-1', data: {} }));
+  const page = await tracePage(observed);
+  const timeline = page.get('timeline');
+  const groupEvents = () => timeline.querySelectorAll('.diagnostic-group').map(group => group.querySelectorAll('[data-event]').map(event => event.dataset.event));
+  timeline.querySelectorAll('[data-event="4"]')[0].click();
+  page.get('fold-diagnostics').click();
+  assert.deepEqual(groupEvents(), [['1', '2']]);
+  assert.equal(page.get('detail-id').textContent, '#4');
+  assert.equal(timeline.querySelectorAll('[data-event="3"]').length, 1);
+  const search = page.get('event-search');
+  search.value = 'model.response';
+  search.handlers.input[0]();
+  assert.deepEqual(groupEvents(), []);
+  assert.equal(timeline.querySelectorAll('[data-event="2"]').length, 1);
+  search.value = '';
+  search.handlers.input[0]();
+  page.get('raw-toggle').click();
+  assert.deepEqual(groupEvents(), []);
+  assert.equal(page.get('fold-diagnostics').disabled, true);
+});
+
+test('Trace labels observed LLM interactions separately from orchestration, tools and diagnostics', async () => {
+  const observations = [
+    { kind: 'router.started', component: 'router' },
+    { kind: 'model.request', component: 'router', source: 'deepseek_api' },
+    { kind: 'model.response', component: 'router', source: 'deepseek_api' },
+    { kind: 'model.failed', component: 'worker', source: 'codex_rollout' },
+    { kind: 'model.cancelled', component: 'worker', source: 'codex_rollout' },
+    { kind: 'diagnostic.status', component: 'worker', source: 'codex_rollout' },
+    { kind: 'task.queued' },
+    { kind: 'workspace.tool.started', component: 'workspace', data: { name: 'workspace_exec' } },
+    { kind: 'protocol.notification', data: { method: 'item/agentMessage/delta', params: { itemId: 'msg', delta: '完成' } } },
+    { kind: 'protocol.notification', data: { method: 'item/completed', params: { item: { id: 'msg', type: 'agentMessage' } } } },
+    { kind: 'protocol.notification', data: { method: 'item/reasoning/summaryTextDelta' } },
+    { kind: 'protocol.notification', data: { method: 'item/completed', params: { item: { type: 'reasoning' } } } },
+    { kind: 'protocol.notification', data: { method: 'thread/tokenUsage/updated' } },
+  ].map((event, index) => ({ ...base, sessionId: 'session-1', turnId: 'turn-1', id: index + 1, ...event }));
+  const page = await tracePage(observations);
+  const timeline = page.get('timeline');
+  const badges = () => timeline.querySelectorAll('[data-event]')
+    .filter(row => row.querySelectorAll('.event-llm')[0]?.textContent === 'LLM')
+    .map(row => Number(row.dataset.event));
+
+  assert.deepEqual(badges(), [2, 3, 4, 5, 9, 11, 12]);
+  const failure = timeline.querySelectorAll('[data-event="4"]')[0];
+  assert.match(failure.getAttribute('aria-label'), /LLM/);
+  assert.equal(failure.querySelectorAll('.error').length, 1);
+  page.get('raw-toggle').click();
+  assert.deepEqual(badges(), [2, 3, 4, 5, 9, 10, 11, 12]);
 });
 
 test('canonical task page preserves alias history and deduplicates pagination overlap', async () => {
@@ -203,27 +330,351 @@ test('permission session binding and deferred workspace requests retain their me
   assert.equal(session.category, 'permission');
   const request = normalizeEvent({ ...base, component: 'workspace', source: 'sa', kind: 'workspace.tool.completed', data: {
     name: 'workspace_request', callId: 'request-1', arguments: { repository_id: 'api', access: 'write', reason: 'repair' },
-    status: 'waiting', output: { kind: 'repository', text: '需要写权限' }, durationMs: 2,
+    status: 'waiting', output: { kind: 'repository_request', text: '需要写权限' }, durationMs: 2,
   } });
   assert.equal(request.tool, 'workspace_request');
   assert.equal(request.category, 'permission');
-  assert.equal(request.status, 'waiting');
+  assert.equal(request.status, 'pending');
+  assert.equal(request.success, true);
   assert.equal(request.failed, false);
 });
 
-test('Trace inherits the workbench appearance and the whole phase row selects its event', async () => {
+const requestEvents = (success) => {
+  const tool = 'workspace_request', callId = 'request-1';
+  const scope = { ...base, turnId: 'turn-1' };
+  const output = { kind: 'repository_request', text: '准备工作区' };
+  const contentItems = [{ type: 'inputText', text: JSON.stringify({ ...output, status: 'pending' }) }];
+  return [
+    { ...scope, id: 1, kind: 'workspace.tool.completed', source: 'sa', component: 'workspace', sessionId: null,
+      turnId: null, data: { name: tool, callId, status: 'waiting', output } },
+    { ...scope, id: 2, kind: 'tool.result', data: { tool, callId, result: { success: true, contentItems } } },
+    { ...scope, id: 3, kind: 'protocol.send', data: { method: 'turn/interrupt', params: { turnId: 'turn-1' } } },
+    { ...scope, id: 4, kind: 'protocol.receive', data: { method: 'item/completed', params: {
+      item: { id: callId, type: 'dynamicToolCall', tool, status: success ? 'completed' : 'failed',
+        success, contentItems: success ? contentItems : [] },
+    } } },
+  ];
+};
+
+test('deferred workspace calls stay successful in Trace, with original Codex outcomes in JSON', async () => {
+  for (const success of [false, true]) {
+    const events = requestEvents(success);
+    const page = await tracePage(events);
+    assert.equal(page.get('stat-tools').textContent, '1');
+    assert.equal(page.get('stat-errors').hidden, true);
+    assert.match(page.get('detail-heading').textContent, /等待工作区/);
+    assert.match(page.get('detail-content').textContent, /status.*pending.*success.*true/);
+    assert.doesNotMatch(page.get('detail-content').textContent, /"success": false/);
+    assert.equal(collectActivities(events).calls[0].status, 'pending');
+    assert.equal(collectActivities(events).calls[0].success, true);
+    page.get('detail-tab-io').click();
+    assert.match(page.get('detail-content').textContent, /"status": "pending"/);
+    assert.match(page.get('detail-content').textContent, /"success": true/);
+    page.get('detail-tab-json').click();
+    assert.match(page.get('detail-content').textContent, new RegExp('"success": ' + success));
+  }
+});
+
+test('failed repository calls still count when there is no matching SA interruption or the call reports an error', async () => {
+  const events = requestEvents(false);
+  const unrelatedInterrupt = { ...events[2], turnId: 'other-turn' };
+  const error = requestEvents(false);
+  error[3].data.params.item.contentItems = [{ type: 'inputText', text: 'tool failed' }];
+  for (const rows of [[events[0], events[1], unrelatedInterrupt, events[3]], error]) {
+    const page = await tracePage(rows);
+    assert.equal(page.get('stat-tools').textContent, '1');
+    assert.equal(page.get('stat-errors').textContent, '1 次失败');
+    assert.equal(collectActivities(rows).calls[0].success, false);
+  }
+  const denied = normalizeEvent({ ...events[0], data: { name: 'workspace_request', result: { status: 'denied' } } });
+  assert.equal(denied.status, 'denied');
+  assert.equal(denied.success, true);
+});
+
+test('Trace groups stages on the same track and each interval selects its event', async () => {
   const page = await tracePage([
     { ...base, id: 1, kind: 'worker.started', data: {} },
-    { ...base, id: 2, kind: 'worker.ended', data: { status: 'returned' } },
+    { ...base, id: 2, at: '2026-12-03T10:00:10Z', kind: 'worker.ended', data: { status: 'returned' } },
+    { ...base, id: 3, runId: 'run-b', at: '2026-12-03T10:00:20Z', kind: 'worker.started', data: {} },
+    { ...base, id: 4, runId: 'run-b', at: '2026-12-03T10:00:40Z', kind: 'worker.ended', data: { status: 'returned' } },
   ]);
   assert.equal(page.get('appearance').getAttribute('aria-pressed'), 'true');
   page.get('appearance').onclick();
   assert.equal(page.appearance.get('sa-appearance'), 'light');
-  const lane = page.get('timeline-lanes').querySelectorAll('[data-phase]')[0];
-  assert.equal(lane.tag, 'button');
-  assert.ok(lane.querySelectorAll('.lane-track').length);
-  lane.click();
+  const tracks = page.get('timeline-lanes').querySelectorAll('.lane-track');
+  assert.equal(tracks.length, 1);
+  const intervals = tracks[0].querySelectorAll('[data-phase]');
+  assert.equal(intervals.length, 2);
+  assert.equal(intervals[0].tag, 'button');
+  assert.equal(intervals[0].style.width, '25%');
+  assert.equal(intervals[1].style.width, '50%');
+  assert.deepEqual(page.get('scale-ticks').children.map(tick => tick.textContent), ['0:00', '0:10', '0:20', '0:30', '0:40']);
+  intervals[0].click();
   assert.equal(page.get('detail-id').textContent, '#1');
+  intervals[1].click();
+  assert.equal(page.get('detail-id').textContent, '#3');
+});
+
+test('five Worker runs stay on one track and mixed short and long runs remain selectable', async () => {
+  const start = Date.parse(base.at);
+  const runs = [[0, 14], [39, 67], [3563, 7], [4335, 7], [4345, 65]];
+  const page = await tracePage(runs.flatMap(([offset, duration], i) => {
+    const run = { ...base, runId: 'run-' + i, data: {} };
+    return [
+      { ...run, id: 2 * i + 1, at: start + offset * 1000, kind: 'worker.started' },
+      { ...run, id: 2 * i + 2, at: start + (offset + duration) * 1000, kind: 'worker.ended' },
+    ];
+  }));
+  const lanes = page.get('timeline-lanes');
+  const tracks = lanes.querySelectorAll('.lane-track');
+  assert.equal(tracks.length, 1);
+  const marks = tracks[0].querySelectorAll('.lane-mark');
+  assert.deepEqual(marks.map(mark => mark.textContent), ['2', '', '2']);
+  assert.equal(tracks[0].querySelectorAll('.lane-face').length, 5);
+  marks[2].click();
+  assert.equal(page.get('phase-group-heading').textContent, '2 次 Worker 执行');
+  const items = page.get('phase-group-items').children;
+  assert.deepEqual(items.map(item => item.dataset.phase), ['7', '9']);
+  items[1].click();
+  assert.equal(page.get('detail-id').textContent, '#9');
+  page.get('phase-zoom').click();
+  assert.deepEqual(lanes.querySelectorAll('[data-phase]').map(item => item.dataset.phase), ['7', '9']);
+});
+
+test('short calls cluster by call identity, expand at their real durations, and remain selectable', async () => {
+  const start = Date.parse(base.at);
+  const call = (id, offset, kind, callId) => ({
+    ...base, id, at: start + offset, kind, data: { callId, name: 'workspace_exec' },
+  });
+  const observed = [
+    { ...base, id: 1, kind: 'worker.started', data: {} },
+    call(2, 1000, 'workspace.tool.started', 'a'),
+    call(3, 1076, 'workspace.tool.completed', 'a'),
+    { ...call(4, 1077, 'tool.result', 'a'), data: { callId: 'a', tool: 'workspace_exec' } },
+    call(5, 2500, 'workspace.tool.started', 'b'),
+    call(6, 3000, 'workspace.tool.failed', 'b'),
+    call(7, 300000, 'workspace.tool.started', 'c'),
+    call(8, 300050, 'workspace.tool.completed', 'c'),
+    { ...base, id: 9, at: start + 600000, kind: 'worker.ended', data: {} },
+  ];
+  const page = await tracePage(observed);
+  const lanes = page.get('timeline-lanes');
+  assert.equal(lanes.querySelectorAll('.lane-tick').length, 0);
+  assert.equal(page.get('phase-tracks').hidden, false);
+  page.get('phase-tracks').click();
+  assert.equal(lanes.querySelectorAll('.lane-tick').length, 3);
+  const group = lanes.querySelectorAll('.lane-cluster')[0];
+  assert.equal(group.textContent, '2');
+  assert.equal(page.get('stat-tools').textContent, '3');
+  group.click();
+  const details = page.get('phase-group-items');
+  assert.deepEqual(details.children.map(item => item.dataset.phase), ['2', '5']);
+  assert.match(details.textContent, /76 ms/);
+  assert.match(details.textContent, /500 ms.*失败/);
+  details.children[1].click();
+  assert.equal(page.get('detail-id').textContent, '#5');
+  page.get('phase-zoom').click();
+  assert.equal(lanes.querySelectorAll('.lane-cluster').length, 0);
+  assert.equal(lanes.querySelectorAll('[data-phase="7"]').length, 0);
+  assert.equal(lanes.querySelectorAll('[data-phase="5"]').length, 1);
+  assert.equal(page.get('stat-duration').textContent, '10m 0s');
+  page.get('phase-reset').click();
+  assert.equal(lanes.querySelectorAll('.lane-cluster')[0].textContent, '2');
+});
+
+test('nearby queue intervals share numeric markers without stacking their click targets', async () => {
+  const entries = [0, 500, 52000, 76000, 3540000, 3576000, 4370000, 4383000, 4385000];
+  const startedAt = Date.parse(base.at);
+  const observed = entries.flatMap((offset, i) => {
+    const data = { queueId: String(i), stage: i === 0 ? 'route' : 'work' };
+    return [
+      { ...base, id: 2 * i + 1, at: startedAt + offset, kind: 'task.queued', data },
+      { ...base, id: 2 * i + 2, at: startedAt + offset + i + 1, kind: 'task.claimed', data },
+    ];
+  });
+  const page = await tracePage(observed);
+  const lanes = page.get('timeline-lanes');
+  const clusters = () => lanes.querySelectorAll('.lane-cluster');
+  assert.deepEqual(clusters().map(marker => marker.textContent), ['4', '2', '3']);
+  assert.equal(lanes.querySelectorAll('.lane-track').length, 1);
+
+  clusters()[0].click();
+  assert.equal(page.get('phase-group-heading').textContent, '4 次排队');
+  const details = page.get('phase-group-items').children;
+  assert.deepEqual(details.map(item => item.dataset.phase), ['1', '3', '5', '7']);
+  assert.match(details[0].textContent, /Router.*1 ms/);
+  assert.match(details[3].textContent, /Worker.*4 ms/);
+  details[3].click();
+  assert.equal(page.get('detail-id').textContent, '#7');
+
+  page.get('phase-zoom').click();
+  assert.deepEqual(clusters().map(marker => marker.textContent), ['2']);
+  assert.equal(lanes.querySelectorAll('.lane-tick').length, 4);
+  clusters()[0].click();
+  page.get('phase-zoom').click();
+  assert.deepEqual(clusters().map(marker => marker.textContent), []);
+  assert.equal(lanes.querySelectorAll('.lane-mark').length, 2);
+  page.get('phase-reset').click();
+  assert.deepEqual(clusters().map(marker => marker.textContent), ['4', '2', '3']);
+});
+
+test('nearby permission phases are grouped and zoom into separate duration bars', async () => {
+  const startedAt = Date.parse(base.at);
+  const observed = [[1000, 24510], [3542000, 8709], [3579000, 21266], [4368000, 5688]]
+    .flatMap(([offset, duration], i) => {
+      const phase = { ...base, component: 'permission_interpreter', runId: `permission-${i}`, data: {} };
+      return [
+        { ...phase, id: 2 * i + 1, at: startedAt + offset, kind: 'permission.started' },
+        { ...phase, id: 2 * i + 2, at: startedAt + offset + duration, kind: 'permission.completed' },
+      ];
+    });
+  const page = await tracePage(observed);
+  const track = page.get('timeline-lanes').querySelectorAll('.lane-track')[0];
+  const groups = track.querySelectorAll('.lane-cluster');
+  assert.deepEqual(groups.map(marker => marker.textContent), ['2']);
+  groups[0].click();
+  assert.equal(page.get('phase-group-heading').textContent, '2 次权限解释');
+  const details = page.get('phase-group-items').children;
+  assert.deepEqual(details.map(item => item.dataset.phase), ['3', '5']);
+  assert.match(details[0].textContent, /8\.709 s/);
+  assert.match(details[1].textContent, /21\.266 s/);
+  page.get('phase-zoom').click();
+  const zoomed = page.get('timeline-lanes').querySelectorAll('.lane-track')[0];
+  assert.equal(zoomed.querySelectorAll('.lane-cluster').length, 0);
+  assert.equal(zoomed.querySelectorAll('.lane-tick').length, 0);
+  assert.deepEqual(zoomed.querySelectorAll('[data-phase]').map(item => item.dataset.phase), ['3', '5']);
+});
+
+test('task card uses observed backends and groups confirmed file changes by repository', async () => {
+  const tool = (id, name, repository, args, result, kind = 'workspace.tool.completed') => ({
+    ...base, id, kind, source: 'sa', component: 'workspace',
+    data: { name, callId: 'file-' + id, arguments: { repository_id: repository, ...args }, result },
+  });
+  const observed = [
+    { ...base, id: 1, kind: 'router.started', data: { backend: 'DeepSeekRouter' } },
+    { ...base, id: 2, kind: 'worker.started', data: { backend: 'CodexWorkerRuntime' } },
+    tool(3, 'workspace_read', 'web', { path: 'read-only.py' }, { text: 'read only' }),
+    tool(4, 'workspace_apply_patch', 'web', { path: 'failed.py' }, { status: 'failed' }),
+    tool(5, 'workspace_apply_patch', 'web', { path: 'pending.py' }, null, 'workspace.tool.started'),
+    tool(6, 'workspace_apply_patch', 'web', { path: 'app.py' }, {
+      operationId: 'op-6', status: 'completed', result: { changed: true, path: 'app.py' },
+    }),
+    tool(7, 'workspace_git', 'web', { action: 'diff' }, {
+      exitCode: 0, stdout: 'app.py | 2 ++\n .../other.py | 1 +\n 2 files changed',
+    }),
+    tool(8, 'workspace_git', 'api', { action: 'status' }, {
+      exitCode: 0, stdout: 'M src/config.py\n?? build/\n?? src/new.py',
+    }),
+    { ...base, id: 9, kind: 'protocol.receive', data: { method: 'item/completed', params: {
+      item: { id: 'native', type: 'fileChange', status: 'completed', changes: [
+        { path: '/workspace/api/native.py', kind: 'update' },
+        { path: '/elsewhere/unattributed.py', kind: 'update' },
+      ] },
+    } } },
+  ];
+  const page = await tracePage(observed, { mode: 'worker', task: {
+    id: 'task-a', title: '实际任务', status: 'running', repositories: [{ repoId: 'web' }, { repoId: 'api' }, { repoId: 'empty' }],
+  } });
+  assert.equal(page.get('runtime-mode').textContent, 'Codex Worker');
+  assert.equal(page.get('sidebar-router').textContent, 'DeepSeek Router');
+  assert.equal(page.get('sidebar-task-status').textContent, '执行中');
+  const repos = page.get('sidebar-repos').querySelectorAll('.repo-mini');
+  const files = repo => repo.querySelectorAll('.repo-mini-file').map(file => [file.textContent, file.title]);
+  assert.deepEqual(files(repos[0]), [['other.py', '.../other.py（路径缩写）'], ['app.py', 'app.py']]);
+  assert.deepEqual(files(repos[1]), [['native.py', 'native.py'], ['config.py', 'src/config.py'], ['new.py', 'src/new.py']]);
+  assert.match(repos[0].textContent, /2 个文件/);
+  assert.match(repos[2].textContent, /未记录改动/);
+  repos[0].querySelectorAll('.repo-mini-file')[1].click();
+  assert.equal(page.get('detail-id').textContent, '#7');
+  const reRenders = page.get('sidebar-repos').replacements;
+  await page.tick();
+  assert.equal(page.get('sidebar-repos').replacements, reRenders);
+});
+
+test('Trace task selection filters real states and replaces task-specific records', async () => {
+  const longTitle = '【全局走查】分支社区顶部章节详情弹层显示多余按钮';
+  const tasks = [
+    { id: 'task-a', issue: '4729', title: longTitle, status: 'completed' },
+    { id: 'task-b', issue: '4738', title: '检查深链路', status: 'running' },
+    { id: 'task-c', issue: '4734', title: '检查上传', status: 'failed' },
+    { id: 'task-d', issue: '4741', title: '首页白屏', status: 'queued' },
+    { id: 'task-e', issue: '4742', title: '等待复现回复', status: 'waiting' },
+    { id: 'task-f', issue: '4743', title: '已暂停核对', status: 'paused' },
+  ];
+  const page = await tracePage(tasks.map(({ id }, index) => ({ ...base, id: index + 1, taskId: id,
+    kind: 'task.state', data: { reason: `只有 ${id} 可见` },
+  })), { tasks });
+  const list = page.get('trace-task-list');
+  const ids = () => list.querySelectorAll('[data-trace-task]').map(row => row.dataset.traceTask);
+  assert.equal(ids().length, 6);
+  const firstTask = list.querySelectorAll('[data-trace-task="task-a"]')[0];
+  assert.equal(firstTask.children[0].textContent, '分支社区顶部章节详情弹层显示多余按钮');
+  assert.equal(firstTask.title, longTitle);
+  const prior = list.replacements;
+  await page.tick();
+  assert.equal(list.replacements, prior);
+  page.query('[data-task-filter="running"]').click();
+  await page.flush();
+  assert.deepEqual(ids(), ['task-e', 'task-d', 'task-b']);
+  assert.match(list.textContent, /等待回复.*排队中.*执行中/);
+  list.querySelectorAll('[data-trace-task="task-b"]')[0].click();
+  await page.flush();
+  assert.equal(page.get('page-title').textContent, '检查深链路');
+  assert.equal(page.get('detail-id').textContent, '#2');
+  page.query('[data-task-filter="failed"]').click();
+  await page.flush();
+  assert.deepEqual(ids(), ['task-c']);
+  assert.equal(page.get('detail-id').textContent, '#3');
+  assert.equal(page.replacedUrls.at(-1), '/trace?task=task-c');
+  page.query('[data-task-filter="completed"]').click();
+  await page.flush();
+  assert.deepEqual(ids(), ['task-a']);
+  assert.equal(page.get('detail-id').textContent, '#1');
+  assert.equal(page.get('page-title').textContent, longTitle);
+  const search = page.get('trace-task-search');
+  search.value = '全局走查';
+  search.handlers.input[0]();
+  assert.deepEqual(ids(), ['task-a']);
+  search.value = '#4734';
+  search.handlers.input[0]();
+  assert.equal(page.get('trace-task-empty').hidden, false);
+  page.query('[data-task-filter="all"]').click();
+  await page.flush();
+  assert.deepEqual(ids(), ['task-c']);
+  assert.equal(page.get('trace-task-empty').hidden, true);
+  assert.equal(page.get('detail-id').textContent, '#3');
+});
+
+test('rapid Trace task changes discard a delayed response for the previous task', async () => {
+  const tasks = ['task-a', 'task-b', 'task-c'].map(id => ({ id, title: id, status: 'completed' }));
+  let hold;
+  const page = await tracePage(tasks.map(({ id }, index) => ({ ...base, id: index + 1, taskId: id,
+    kind: 'task.input', data: { text: id },
+  })), { tasks, beforeTrace: id => id === 'task-a' && hold });
+  let release;
+  hold = new Promise(resolve => { release = resolve; });
+  const poll = page.tick();
+  const list = page.get('trace-task-list');
+  list.querySelectorAll('[data-trace-task="task-b"]')[0].click();
+  list.querySelectorAll('[data-trace-task="task-c"]')[0].click();
+  release();
+  await poll;
+  await page.flush();
+  assert.equal(page.get('detail-id').textContent, '#3');
+  assert.equal(page.replacedUrls.at(-1), '/trace?task=task-c');
+  assert.deepEqual(page.get('timeline').querySelectorAll('[data-event]').map(row => row.dataset.event), ['3']);
+  assert.equal(page.requests.some(({ path }) => path.startsWith('/api/tasks/task-b/')), false);
+});
+
+test('Trace sidebar toggles the icon rail and updates the accessible action', async () => {
+  const page = await tracePage([]);
+  const button = page.get('trace-sidebar-toggle');
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  button.click();
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(button.getAttribute('aria-label'), '展开左侧面板');
+  button.click();
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
 });
 
 test('page polling preserves detail tabs and selection, and following moves only with new events', async () => {
@@ -260,6 +711,78 @@ test('page polling preserves detail tabs and selection, and following moves only
   assert.equal(page.get('connection-error').hidden, true);
 });
 
+test('clicking an event selects it without expanding inline details', async () => {
+  const page = await tracePage([workspaceCommand(1, 0), workspaceCommand(2, 127)]);
+  const timeline = page.get('timeline');
+  assert.equal(page.get('detail-id').textContent, '#2');
+  timeline.querySelectorAll('[data-event="1"]')[0].click();
+  assert.equal(page.get('detail-id').textContent, '#1');
+  assert.equal(timeline.querySelectorAll('.trace-line-body')[0].hidden, true);
+  assert.equal(timeline.querySelectorAll('[data-event-toggle="1"]')[0].getAttribute('aria-expanded'), 'false');
+});
+
+test('inline command details follow the same call across polls and keep raw events independent', async () => {
+  const command = workspaceCommand(2, 127);
+  command.data.callId = 'call-1';
+  const start = {
+    ...command, id: 1, kind: 'workspace.tool.started',
+    data: { name: 'workspace_exec', callId: 'call-1', arguments: command.data.arguments },
+  };
+  const observed = [start];
+  const page = await tracePage(observed);
+  const timeline = page.get('timeline');
+  const row = () => timeline.querySelectorAll('[data-event="1"]')[0];
+  const toggle = () => timeline.querySelectorAll('[data-event-toggle="1"]')[0];
+  const preview = () => timeline.querySelectorAll('.trace-line-body')[0];
+  page.get('detail-tab-io').click();
+  assert.equal(toggle().getAttribute('aria-expanded'), 'false');
+  toggle().click();
+  assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+  row().click();
+  assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+  assert.match(preview().textContent, /python3 -m unittest/);
+  assert.match(preview().textContent, /未记录输出/);
+  assert.equal(page.get('detail-id').textContent, '#1');
+  assert.equal(page.get('detail-tab-io').getAttribute('aria-selected'), 'true');
+
+  observed.push(command, { ...workspaceCommand(3, 0), runId: 'run-other',
+    data: { name: 'workspace_exec', callId: 'call-1', result: { stdout: 'different run' } } });
+  await page.tick();
+  assert.equal(toggle().getAttribute('aria-expanded'), 'true');
+  assert.match(preview().textContent, /test output/);
+  assert.match(preview().textContent, /test failure/);
+  assert.doesNotMatch(preview().textContent, /different run/);
+  assert.equal(page.get('detail-id').textContent, '#1');
+
+  toggle().click();
+  assert.equal(toggle().getAttribute('aria-expanded'), 'false');
+  assert.equal(preview().hidden, true);
+  page.get('raw-toggle').click();
+  toggle().click();
+  assert.match(preview().textContent, /未记录输出/);
+  assert.doesNotMatch(preview().textContent, /test output/);
+});
+
+test('automatic polls keep Refresh stable and service a manual refresh queued during polling', async () => {
+  const page = await tracePage([]);
+  const refresh = page.get('refresh');
+  const countStateRequests = () => page.requests.filter(({ path }) => path === '/api/state').length;
+  const initialReads = countStateRequests();
+
+  const automatic = page.tick();
+  assert.equal(refresh.disabled, false);
+  refresh.click();
+  await automatic;
+  assert.equal(countStateRequests(), initialReads + 1);
+  assert.equal(refresh.disabled, false);
+
+  refresh.click();
+  assert.equal(refresh.disabled, true);
+  await page.tick();
+  assert.equal(countStateRequests(), initialReads + 2);
+  assert.equal(refresh.disabled, false);
+});
+
 test('bare Trace URL reads state and events without an Authorization header or stored key', async () => {
   const page = await tracePage([]);
   assert.ok(page.requests.some(request => request.path === '/api/state'));
@@ -289,17 +812,22 @@ test('forbidden Trace requests explain the rejected origin instead of asking for
 
 // Run the actual page script against a small DOM surface and deterministic local HTTP data.
 // This exercises its event handlers and polling, instead of duplicating their state transitions.
-async function tracePage(observed, { hash = '', responseStatus = 200 } = {}) {
+async function tracePage(observed, { hash = '', responseStatus = 200, writeClipboard, beforeTrace, mode = 'demo',
+  task = { id: 'task-a', title: '测试任务', status: 'completed' }, tasks = [task] } = {}) {
   const [html, script] = await Promise.all([
     readFile(new URL('../src/sa_trace/assets/trace.html', import.meta.url), 'utf8'),
     readFile(new URL('../src/sa_trace/assets/trace.js', import.meta.url), 'utf8'),
   ]);
-  const matches = (element, selector) => selector.startsWith('[data-')
-    ? selector.slice(6, -1).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) in element.dataset
-    : selector.startsWith('.') && element.className.split(' ').includes(selector.slice(1));
+  const matches = (element, selector) => {
+    const dataAttribute = selector.match(/^\[data-([\w-]+)(?:="([^"]+)")?\]$/);
+    if (!dataAttribute) return selector.startsWith('.') && element.className.split(' ').includes(selector.slice(1));
+    const [, name, expected] = dataAttribute;
+    const value = element.dataset[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
+    return expected === undefined ? value !== undefined : value === expected;
+  };
   class Element {
     constructor(tag = 'div') {
-      Object.assign(this, { tag, children: [], dataset: {}, attributes: {}, handlers: {}, style: {}, value: '', className: '', scrollTop: 0, scrollHeight: 100, replacements: 0, hidden: false, content: '' });
+      Object.assign(this, { tag, children: [], dataset: {}, attributes: {}, handlers: {}, style: {}, value: '', className: '', scrollTop: 0, scrollHeight: 100, clientWidth: 600, replacements: 0, hidden: false, disabled: false, content: '' });
       this.classList = { toggle() {} };
     }
     set textContent(value) { this.content = String(value); this.children = []; }
@@ -342,6 +870,7 @@ async function tracePage(observed, { hash = '', responseStatus = 200 } = {}) {
   runInNewContext(script.replace(/^export /gm, ''), {
     document, URL, URLSearchParams, AbortController, Intl, Date,
     window: { addEventListener() {} },
+    navigator: { clipboard: writeClipboard ? { writeText: writeClipboard } : undefined },
     localStorage: { getItem: k => appearance.get(k), setItem: (k,v) => appearance.set(k,v) },
     location: { pathname: '/trace', search: '?task=task-a', hash, href: 'http://localhost/trace?task=task-a' + hash },
     history: { replaceState(_state, _unused, url) { replacedUrls.push(url); } },
@@ -354,18 +883,56 @@ async function tracePage(observed, { hash = '', responseStatus = 200 } = {}) {
     fetch: async (path, options) => {
       requests.push({ path, options });
       return { ok: responseStatus === 200, status: responseStatus, json: async () => {
-      if (path === '/api/state') return { tasks: [{ id: 'task-a', title: '测试任务', status: 'completed' }], mode: 'demo', trace: health };
-      const after = Number(new URL(path, 'http://localhost').searchParams.get('after'));
-      return { taskId: 'task-a', events: observed.filter(event => event.id > after), cursor: observed.at(-1)?.id ?? after, hasMore: false, health };
+      if (path === '/api/state') return { tasks, mode, trace: health };
+      const url = new URL(path, 'http://localhost');
+      const id = decodeURIComponent(url.pathname.split('/').at(-2));
+      await beforeTrace?.(id);
+      const after = Number(url.searchParams.get('after'));
+      const events = observed.filter(event => event.taskId === id && event.id > after);
+      return { taskId: id, events, cursor: events.at(-1)?.id ?? after, hasMore: false, health };
       } };
     },
   });
   await flush();
-  return { get, appearance, requests, removedStorage, replacedUrls, async tick() { for (const callback of callbacks) callback(); await flush(); } };
+  return { get, query: document.querySelector, flush, appearance, requests, removedStorage, replacedUrls, async tick() { for (const callback of callbacks) callback(); await flush(); } };
 }
 
 const delta = (id, value, extra = {}) => ({ ...base, id, kind: 'protocol.receive', turnId: 't',
   data: { method: 'item/agentMessage/delta', params: { itemId: 'm', delta: value } }, ...extra });
+
+test('raw JSON copy writes the displayed payload and handles clipboard rejection', async () => {
+  const observed = [
+    { ...base, id: 1, kind: 'worker.started', data: {}, retention: { redacted: true } },
+    { ...base, id: 2, kind: 'worker.completed', data: { output: { text: '当前结果' } } },
+  ];
+  const copied = [];
+  let blocked = false;
+  const page = await tracePage(observed, { writeClipboard: async value => {
+    if (blocked) throw new Error('Permission denied');
+    copied.push(value);
+  } });
+  assert.equal(page.get('detail-json-actions').hidden, true);
+  page.get('timeline').querySelectorAll('[data-event="1"]')[0].click();
+  page.get('detail-tab-json').click();
+  assert.equal(page.get('detail-json-actions').hidden, false);
+  const box = page.get('detail-content').querySelectorAll('.detail-json-box')[0];
+  assert.ok(box?.children.includes(page.get('detail-json-actions')));
+  page.get('detail-copy-json').click();
+  await page.tick();
+  assert.deepEqual(copied, [JSON.stringify(observed[0], null, 2)]);
+  assert.equal(page.get('detail-copy-status').textContent, '已复制');
+
+  page.get('timeline').querySelectorAll('[data-event="2"]')[0].click();
+  assert.equal(page.get('detail-copy-status').textContent, '');
+  blocked = true;
+  page.get('detail-copy-json').click();
+  await page.tick();
+  assert.equal(copied.length, 1);
+  assert.match(page.get('detail-copy-status').textContent, /复制失败/);
+  page.get('detail-tab-summary').click();
+  assert.equal(page.get('detail-json-actions').hidden, true);
+  assert.equal(page.get('detail-content').querySelectorAll('.detail-json-box').length, 0);
+});
 
 test('messages retain identity across pages and use authoritative completion without duplicating text', () => {
   const first = delta(1, '第一', { retention: { redacted: true } });

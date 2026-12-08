@@ -30,6 +30,25 @@ const kindNames = {
 };
 const toolNames = { workspace_list: '列出任务仓库', workspace_read: '读取仓库文件', workspace_apply_patch: '修改仓库文件', workspace_exec: '执行容器命令', workspace_request: '申请仓库权限', workspace_process: '查询或停止容器命令' };
 const taskLabels = { queued: '排队中', running: '执行中', waiting: '等待回复', completed: '本轮完成', paused: '已暂停', uncertain: '待核对', failed: '失败' };
+const activeTaskStatuses = new Set(['queued', 'running', 'waiting']);
+const modelInteractionKinds = new Set(['model.request', 'model.response', 'model.failed', 'model.cancelled']);
+const workerLabels = { CodexWorkerRuntime: 'Codex Worker', DemoWorkerRuntime: '演示 Worker' };
+const routerLabels = { DeepSeekRouter: 'DeepSeek Router', LocalRouter: '程序分派', DemoRouter: '演示分派' };
+const runtimeBackends = {
+  demo: ['DemoWorkerRuntime', 'DemoRouter'],
+  worker: ['CodexWorkerRuntime', 'LocalRouter'],
+  live: ['CodexWorkerRuntime', 'DeepSeekRouter'],
+};
+
+function pendingWorkspaceRequest(event) {
+  return { ...event, status: 'pending', success: true, failed: false, category: 'permission',
+    title: '申请仓库权限 · 等待工作区', sub: short(event.body || [event.tool, event.repository, 'pending'].filter(Boolean).join(' · ')) };
+}
+
+function toolExecutionResult(tool, value) {
+  const result = record(value);
+  return tool.startsWith('workspace_') && typeof result.operationId === 'string' ? result.result : value;
+}
 
 export function normalizeEvent(event) {
   const data = record(event.data);
@@ -43,7 +62,7 @@ export function normalizeEvent(event) {
   // WorkspaceTools returns an operation envelope around the executor's actual result.
   // Unwrap only that known contract; ordinary tool results and permission waits stay intact.
   const workspaceResult = tool.startsWith('workspace_') ? record(result) : {};
-  const executionResult = typeof workspaceResult.operationId === 'string' ? record(workspaceResult.result) : record(result);
+  const executionResult = record(toolExecutionResult(tool, result));
   const callId = text(data.callId) || text(data.call_id) || text(params.callId) || text(params.call_id) ||
     (['dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange'].includes(item.type) ? text(item.id) : '');
   // A business event's data.threadId identifies its source conversation, not a native Agent session.
@@ -53,8 +72,16 @@ export function normalizeEvent(event) {
   const turnId = text(event.turnId) || text(params.turnId) || text(record(params.turn).id);
   const status = text(workspaceResult.status) || text(executionResult.status) || text(data.status) || text(params.status) || text(item.status) || text(record(params.turn).status);
   const exitCode = executionResult.exit_code ?? executionResult.exitCode ?? record(result).exit_code ?? record(result).exitCode ?? item.exitCode;
+  const request = tool === 'workspace_request';
+  const requestEnded = request && method === 'item/completed';
+  const nativeToolEnded = method === 'item/completed' &&
+    ['dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange'].includes(item.type);
   const failed = /(?:failed|error)$/.test(kind) || method === 'error' || status === 'failed' ||
-    record(result).success === false || (typeof exitCode === 'number' && exitCode !== 0);
+    record(result).success === false || executionResult.success === false || (typeof exitCode === 'number' && exitCode !== 0) ||
+    ((nativeToolEnded || requestEnded) && (item.success === false || ['interrupted', 'cancelled', 'aborted', 'terminated'].includes(status)));
+  const success = failed ? false : kind === 'workspace.tool.completed' ||
+    (nativeToolEnded && (item.success === true || status === 'completed' || exitCode === 0)) ||
+    record(result).success === true || executionResult.success === true ? true : undefined;
   let category = event.component === 'router' ? 'router' : 'worker';
   if (event.component === 'sa') category = 'sa';
   if (tool || /(?:tool|commandExecution|fileChange)/i.test(method) || ['dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange'].includes(item.type)) category = 'tool';
@@ -69,16 +96,19 @@ export function normalizeEvent(event) {
     const labels = { agentMessage: 'Worker 消息', reasoning: '已公开的推理内容', plan: '执行计划', commandExecution: '命令执行', fileChange: '文件修改', dynamicToolCall: '工具调用', mcpToolCall: 'MCP 工具调用', contextCompaction: '上下文压缩', collabToolCall: '子 Agent 协作' };
     title = `${labels[item.type] || item.type || '执行项'} · ${method.endsWith('started') ? '开始' : '结束'}`;
   }
+  if (requestEnded && failed) title = '申请仓库权限 · 失败';
   const body = text(record(data.output).text) || text(data.text) || text(item.text) || text(params.delta) || text(data.message) || text(data.summary) || text(data.reason);
   const command = text(args.command) || (Array.isArray(args.argv) ? args.argv.map(String).join(' ') : '') || text(item.command) || text(params.command);
   const repository = text(args.repository_id) || text(data.repositoryId) || text(data.repository_id);
   const path = text(args.path) || text(data.path);
-  return { ...event, data, params, item, itemId: text(event.itemId) || text(params.itemId) || text(item.id), method, kind, tool, args, result, exitCode, callId, sessionId, turnId, status, failed, category, title, body, command, repository, path,
+  const mapped = { ...event, data, params, item, itemId: text(event.itemId) || text(params.itemId) || text(item.id), method, kind, tool, args, result, exitCode, callId, sessionId, turnId, status, success, failed, category, title, body, command, repository, path,
     sub: short(body || command || [tool, repository, path, status].filter(Boolean).join(' · ') || method),
     role: componentNames[event.component] || text(event.component) || 'SA',
     sourceLabel: sourceNames[event.source] || text(event.source) || '未注明来源',
     timestamp: typeof event.at === 'number' ? event.at : Date.parse(event.at),
   };
+  return request && !failed && kind === 'workspace.tool.completed' && status === 'waiting' &&
+    record(data.output).kind === 'repository_request' ? pendingWorkspaceRequest(mapped) : mapped;
 }
 
 // Only merge positively identified messages. Keep the first ID stable across polls.
@@ -169,14 +199,139 @@ export function healthDescription(health) {
   return parts.join(' · ');
 }
 
+function isToolCall(event) {
+  return Boolean(event.tool || ['commandExecution', 'fileChange', 'dynamicToolCall', 'mcpToolCall'].includes(event.item.type))
+    && !['delta', 'outputDelta', 'requestApproval'].some(suffix => event.method.endsWith(suffix));
+}
+
+const toolCallKey = event => event.callId
+  ? JSON.stringify([event.runId || event.sessionId || '', event.callId])
+  : JSON.stringify([event.source, event.id]);
+
+function traceOutput(event, commandEvent) {
+  const result = toolExecutionResult(event.tool, event.result);
+  const { stdout, stderr, output, error } = record(result);
+  if (typeof stdout === 'string' || typeof stderr === 'string') {
+    const streams = [['标准输出', text(stdout)], ['标准错误', text(stderr)]].filter(([, value]) => value);
+    return streams.length ? streams : [['输出', '（空）']];
+  }
+  const value = event.item.aggregatedOutput ?? (event.method === 'item/commandExecution/outputDelta' ? event.params.delta : null)
+    ?? event.data.error ?? error ?? event.data.output ?? output
+    ?? (event.members ? event.body : commandEvent && typeof result !== 'string' ? null : result ?? event.body);
+  return value != null && value !== '' ? [['输出', value]] : [];
+}
+
+function tracePreview(event, linkedCall) {
+  const command = event.command || linkedCall?.command;
+  const commandEvent = Boolean(command || event.tool === 'workspace_exec' || event.item.type === 'commandExecution');
+  const ownOutput = traceOutput(event, commandEvent);
+  const relatedOutput = !ownOutput.length && linkedCall && linkedCall.id !== event.id ? traceOutput(linkedCall, commandEvent) : [];
+  const fields = command ? [['命令', command]] : [];
+  fields.push(...ownOutput, ...relatedOutput);
+  if (commandEvent && fields.length && !ownOutput.length && !relatedOutput.length) fields.push(['输出', '此事件未记录输出。']);
+  const outputEvent = relatedOutput.length ? linkedCall : event;
+  const result = record(toolExecutionResult(outputEvent.tool, outputEvent.result));
+  return { fields, relatedId: relatedOutput.length ? outputEvent.id : null,
+    truncated: event.retention?.truncated || event.data.truncated ||
+      outputEvent.retention?.truncated || outputEvent.data.truncated || result.truncated };
+}
+
+function projectWorkspaceRequests(mapped) {
+  const waiting = new Set(), replies = new Map(), interrupts = new Map();
+  return mapped.map((event, index) => {
+    const turn = event.runId && event.sessionId && event.turnId && JSON.stringify([event.runId, event.sessionId, event.turnId]);
+    if (event.kind === 'protocol.send' && event.method === 'turn/interrupt' && turn) interrupts.set(turn, index);
+    if (event.tool !== 'workspace_request' || !event.runId || !event.callId) return event;
+    const key = toolCallKey(event);
+    if (event.kind === 'workspace.tool.completed' && event.status === 'pending') waiting.add(key);
+    if (!waiting.has(key) || !turn) return event;
+    if (event.kind === 'tool.result' && event.success === true) {
+      replies.set(key, { turn, index });
+      return pendingWorkspaceRequest(event);
+    }
+    const reply = replies.get(key);
+    if (event.method !== 'item/completed' || reply?.turn !== turn) return event;
+    // A controlled interruption can close the native item before it consumes the pending reply.
+    const interruptedWithEmptyResult = event.item.status === 'failed' && event.item.success === false &&
+      Array.isArray(event.item.contentItems) && !event.item.contentItems.length && interrupts.get(turn) > reply.index;
+    return !event.failed || interruptedWithEmptyResult ? pendingWorkspaceRequest(event) : event;
+  });
+}
+
 export function collectActivities(events) {
+  return collectMappedActivities(projectWorkspaceRequests(events.map(normalizeEvent)));
+}
+
+function repoGitPaths(event, result) {
+  if (event.tool !== 'workspace_git' || result.exitCode !== 0 || typeof result.stdout !== 'string') return [];
+  const action = event.args.action;
+  if (action === 'diff') {
+    return result.stdout.split(/\r?\n/).flatMap(line => {
+      const path = line.match(/^\s*(.+?)\s+\|\s+(?:\d+\s*[+-]*|Bin .+|Unmerged)\s*$/)?.[1];
+      return path ? [path] : [];
+    });
+  }
+  if (action === 'status') {
+    return result.stdout.split(/\r?\n/).flatMap(line => {
+      // The Git adapter trims the leading space from the first unstaged status.
+      const path = line.match(/^(?:[ MADRCUT]{2}|[MADRCUT]|\?\?) (.+)$/)?.[1];
+      return path && !path.replace(/"$/, '').endsWith('/') ? [path] : [];
+    });
+  }
+  return [];
+}
+
+function observedRepositoryChanges(mapped, files) {
+  const changes = [];
+  for (const event of files) {
+    if (event.failed || !event.path) continue;
+    const result = record(toolExecutionResult(event.tool, event.result));
+    const patched = event.tool === 'workspace_apply_patch' &&
+      event.kind === 'workspace.tool.completed' && (result.changed === true || result.changed == null && result.status === 'applied');
+    const nativeChange = event.item.type === 'fileChange' && event.method === 'item/completed' && event.success === true;
+    if (patched || nativeChange) changes.push({ repository: event.repository, path: event.path, eventId: event.id });
+  }
+  for (const event of mapped) {
+    if (event.kind !== 'workspace.tool.completed' || event.failed || event.tool !== 'workspace_git' || !event.repository) continue;
+    const result = record(toolExecutionResult(event.tool, event.result));
+    for (const path of repoGitPaths(event, result)) changes.push({ repository: event.repository, path, eventId: event.id });
+  }
+  return changes;
+}
+
+function taskRepositories(repositories, changes) {
+  const byId = new Map(repositories.filter(repo => repo.repoId).map(repo => [repo.repoId, { ...repo, files: new Map() }]));
+  for (const { repository, path, eventId } of changes) {
+    let repo = byId.get(repository);
+    let name = path;
+    // Native events can omit the repository field. An explicit mount prefix is evidence.
+    if (!repository) {
+      const normalized = path.replaceAll('\\', '/');
+      const matches = [];
+      for (const entry of byId.values()) {
+        const host = text(entry.worktreePath).replaceAll('\\', '/').replace(/\/$/, '');
+        const prefix = [`/workspace/${entry.repoId}`, host].find(value => value && normalized.startsWith(value + '/'));
+        if (prefix) matches.push({ repo: entry, name: normalized.slice(prefix.length + 1) });
+      }
+      if (matches.length === 1) ({ repo, name } = matches[0]);
+    }
+    if (!repo && repository) {
+      repo = { repoId: repository, files: new Map() };
+      byId.set(repository, repo);
+    }
+    const previous = repo?.files.get(name);
+    if (repo && name && (!previous || eventId > previous.eventId)) repo.files.set(name, { path: name, eventId });
+  }
+  return [...byId.values()].map(repo => ({ id: repo.repoId, files: [...repo.files.values()].sort((a, b) => a.path.localeCompare(b.path)) }));
+}
+
+function collectMappedActivities(mapped) {
   const calls = new Map();
   const files = [];
   const commands = [];
   const permissions = [];
   const sessions = new Map();
-  for (const raw of events) {
-    const event = normalizeEvent(raw);
+  for (const event of mapped) {
     if (event.sessionId) {
       const previous = sessions.get(event.sessionId);
       const turns = previous?.turns || new Set();
@@ -184,15 +339,15 @@ export function collectActivities(events) {
       sessions.set(event.sessionId, { ...event, firstEventId: previous?.firstEventId ?? event.id, turns });
     }
     if (event.category === 'permission' || event.kind.startsWith('permission.')) permissions.push(event);
-    const isTool = event.tool || ['commandExecution', 'fileChange', 'dynamicToolCall', 'mcpToolCall'].includes(event.item.type);
-    if (!isTool || ['delta', 'outputDelta', 'requestApproval'].some(suffix => event.method.endsWith(suffix))) continue;
+    if (!isToolCall(event)) continue;
     // Business and protocol observations of the same call share runId + callId.
-    const key = event.callId ? `${event.runId || event.sessionId || ''}:${event.callId}` : `${event.source}:${event.id}`;
+    const key = toolCallKey(event);
     const previous = calls.get(key);
     // A successful protocol response only confirms delivery of the tool result.
     // Keep the observed workspace outcome as the primary record for the activity row.
     const keepExecution = previous && ['workspace.tool.completed', 'workspace.tool.failed'].includes(previous.kind) &&
-      (event.kind === 'tool.result' || event.kind.startsWith('protocol.'));
+      (event.kind === 'tool.result' || event.kind.startsWith('protocol.')) &&
+      !(previous.status === 'pending' && event.tool === 'workspace_request' && event.failed);
     const primary = keepExecution ? previous : event;
     const secondary = keepExecution ? event : previous;
     const merged = previous ? {
@@ -220,7 +375,14 @@ export function collectActivities(events) {
 
 const stamp = value => typeof value === 'number' ? (Number.isFinite(new Date(value).getTime()) ? value : null)
   : text(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
-const phaseNames = { router: 'Router', worker: 'Worker', tool: '工具', queue: '排队', wait: '等待回复', edit: '编辑活动' };
+const phaseNames = { router: 'Router', worker: 'Worker', tool: '工具', permission: '权限解释', queue: '排队', wait: '等待回复', edit: '编辑活动' };
+const clusterNames = { ...phaseNames, router: 'SA 分派', worker: 'Worker 执行', tool: '工具调用' };
+function clusterCaption(phases) {
+  const kind = phases[0].kind;
+  if (phases.some(phase => phase.kind !== kind)) return `${phases.length} 个权限流程区间`;
+  const name = clusterNames[kind];
+  return `${phases.length} 次${/^[A-Za-z]/.test(name) ? ' ' : ''}${name}`;
+}
 
 // A missing endpoint is a boundary, never a duration. Only extend a verified open phase.
 export function collectPhases(mapped, task = {}, now = Date.now()) {
@@ -286,7 +448,7 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
         at = stamp(first ? d.questionAt : d.receivedAt) ?? at;
         legacyQuestion = null;
       }
-    } else if (/^(router|worker|workspace\.tool)\.(started|ended|completed|failed|cancelled|interrupted|terminated|aborted)$/.test(e.kind)) {
+    } else if (/^(router|worker|permission|workspace\.tool)\.(started|ended|completed|failed|cancelled|interrupted|terminated|aborted)$/.test(e.kind)) {
       kind = e.kind.startsWith('workspace.') ? 'tool' : e.kind.split('.')[0];
       first = e.kind.endsWith('.started');
       identity = kind === 'tool' ? (e.callId || e.itemId) && [e.runId, e.callId || e.itemId]
@@ -308,8 +470,11 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
     // Repeated starts without distinct IDs are ambiguous. Do not pair them by proximity.
     if (first && prior && !approximate) { open.set(key, 'ambiguous'); }
     const pair = !first && prior && prior !== 'ambiguous';
-    const phase = pair ? prior : { kind, id: e.id, label: kind === 'tool' && e.tool ? '工具 · ' + e.tool : phaseNames[kind],
+    const queueTarget = kind === 'queue' && { route: 'Router', work: 'Worker' }[d.stage];
+    const label = [phaseNames[kind], kind === 'tool' ? e.tool : queueTarget].filter(Boolean).join(' · ');
+    const phase = pair ? prior : { kind, id: e.id, label,
       start: null, end: null, approximate, identity, runId: e.runId };
+    if (kind === 'tool') phase.callKey = toolCallKey(e);
     if (!pair) phases.push(phase);
     if (first) {
       phase.start = at;
@@ -338,32 +503,174 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
   return phases.sort((a, b) => (a.start ?? a.end ?? Infinity) - (b.start ?? b.end ?? Infinity));
 }
 
-function startTracePage() {
-  const $ = id => document.getElementById(id);
+const TICK_THRESHOLD = 4;
+
+function processingPhases(phases) {
+  let elapsed = 0;
+  let coveredUntil = -Infinity;
+  // Processing phases each have one interval. Keep concurrent work aligned on the same time axis.
+  return phases.filter(phase => ['router', 'worker', 'tool', 'permission'].includes(phase.kind)).map(phase => {
+    if (!phase.spans.length) return phase;
+    const [actualStart, actualEnd] = phase.spans[0];
+    coveredUntil = Math.max(coveredUntil, actualStart);
+    const start = elapsed - (coveredUntil - actualStart);
+    const end = start + phase.duration;
+    elapsed = Math.max(elapsed, end);
+    coveredUntil = Math.max(coveredUntil, actualEnd);
+    return { ...phase, start, end: phase.running ? null : end, spans: [[start, end]], actualStart, actualEnd };
+  });
+}
+
+function layoutPhaseMarks(phases, min, max, width, target) {
+  if (!width) return [];
+  const scale = width / Math.max(1, max - min);
+  const position = at => Math.max(0, Math.min(width, (at - min) * scale));
+  const bounds = (center, length) => {
+    const size = Math.min(width, Math.max(target, length));
+    const left = Math.max(0, Math.min(width - size, center - size / 2));
+    return [left, left + size];
+  };
+  const unique = new Set();
+  const intervals = [];
+  for (const phase of phases) {
+    if (!phase.spans.length) continue;
+    const [start, end] = phase.spans[0];
+    if (end < min || start > max || (end > start && (end === min || start === max))) continue;
+    if (phase.callKey) {
+      if (unique.has(phase.callKey)) continue;
+      unique.add(phase.callKey);
+    }
+    const x = position(start), size = position(end) - x;
+    const [left, right] = bounds(x + size / 2, size);
+    intervals.push({ phase, x, size, left, right });
+  }
+  // Share one click target when intervals collide, keeping their actual positions.
+  const marks = [];
+  for (const interval of intervals.sort((a, b) => a.left - b.left)) {
+    const last = marks.at(-1);
+    if (last && interval.left < last.right) {
+      last.parts.push(interval);
+      last.right = Math.max(last.right, interval.right);
+    } else {
+      marks.push({ left: interval.left, right: interval.right, parts: [interval] });
+    }
+  }
+  return marks;
+}
+
+// The workbench loads these optional assets only when the user opens Trace.
+export async function mountTrace(container, taskId, signal, onReturnToChat) {
+  const response = await fetch('/trace', { cache: 'no-store', signal });
+  if (!response.ok) throw new Error('无法读取 Trace 页面。');
+  const markup = await response.text();
+  if (signal.aborted) return;
+  const page = new DOMParser().parseFromString(markup, 'text/html');
+  const app = page.getElementById('trace-app');
+  const announcer = page.getElementById('announcer');
+  const symbols = page.querySelector('.symbol-library');
+  if (!app || !announcer || !symbols) throw new Error('Trace 页面资源版本不一致。');
+  const host = document.createElement('div');
+  const root = host.attachShadow({ mode: 'open' });
+  const css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = '/trace.css';
+  root.append(css, symbols, app, announcer);
+  root.getElementById('appearance').hidden = true;
+  const standalone = root.getElementById('standalone-trace');
+  standalone.href = '/trace?task=' + encodeURIComponent(taskId);
+  standalone.hidden = false;
+  container.replaceChildren(host);
+  return startTracePage(root, { initialTaskId: taskId, signal, onReturnToChat });
+}
+
+function startTracePage(root = document, { initialTaskId, signal, onReturnToChat } = {}) {
+  const embedded = root !== document;
+  const $ = id => root.getElementById(id);
   const node = (tag, value = '', className = '') => {
     const element = document.createElement(tag);
     element.textContent = value;
     if (className) element.className = className;
     return element;
   };
-  const hash = location.hash.slice(1);
-  // Discard obsolete local access credentials; retain ordinary navigation anchors.
-  try { sessionStorage.removeItem('sac-token'); } catch { /* Storage may be disabled. */ }
-  if (/^[a-f0-9]{64}$/i.test(hash)) {
-    history.replaceState(null, '', location.pathname + location.search);
+  const svgNamespace = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs = {}) {
+    const el = document.createElementNS(svgNamespace, tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    return el;
   }
-  let taskId = new URLSearchParams(location.search).get('task') || '';
+  function traceIcon(name) {
+    if (!document.createElementNS) return null;
+    const drawing = svg('svg', { viewBox: '0 0 24 24', class: 'trace-icon', 'aria-hidden': 'true' });
+    const definition = $('i-' + name);
+    if (definition) drawing.append(...Array.from(definition.childNodes, child => child.cloneNode(true)));
+    return drawing;
+  }
+  function marker(event) {
+    const type = event.failed ? 'error' : /wait|approval/.test(event.kind) ? 'wait'
+      : event.kind === 'worker.completed' ? 'done' : event.category;
+    const icon = { router:'trace', worker:'agent', tool:'terminal', permission:'shield', error:'error',
+      wait:'clock', done:'check', model:'token', task:'user', user:'user' }[type] ?? 'info';
+    const symbol = node('span', '', 'event-symbol ' + type);
+    symbol.setAttribute('aria-hidden', 'true');
+    const drawing = traceIcon(icon);
+    if (drawing) symbol.append(drawing);
+    return symbol;
+  }
+  function chart(id, values, bars = false) {
+    const target = $(id);
+    const signature = JSON.stringify(values);
+    if (target.dataset.values === signature) return;
+    target.dataset.values = signature;
+    if (!document.createElementNS || values.length < 2) { target.replaceChildren(); return; }
+    const drawing = svg('svg', { viewBox:'0 0 80 35', role:'img',
+      'aria-label':bars ? '最近已上报的会话累计 Token' : '最近已观测阶段时长' });
+    const max = Math.max(1, ...values);
+    const points = values.map((value, index) => [4 + index * 72 / (values.length - 1), 31 - 25 * value / max]);
+    if (bars) {
+      for (const [x, y] of points) drawing.append(svg('path', { d:`M ${x} 31 V ${y}`, class:'chart-bar' }));
+    } else {
+      const path = points.map(point => point.join(' ')).join(' L ');
+      drawing.append(svg('path', { d:`M ${path} V 34 H 4 Z`, class:'chart-fill' }), svg('path', { d:'M ' + path }));
+    }
+    target.replaceChildren(drawing);
+  }
+  if (!embedded) {
+    const hash = location.hash.slice(1);
+    // Discard obsolete local access credentials; retain ordinary navigation anchors.
+    try { sessionStorage.removeItem('sac-token'); } catch { /* Storage may be disabled. */ }
+    if (/^[a-f0-9]{64}$/i.test(hash)) history.replaceState(null, '', location.pathname + location.search);
+  }
+  let taskId = initialTaskId ?? new URLSearchParams(location.search).get('task') ?? '';
   let rawView = false, identifiersOpen = false, rows = [], projection;
-  let tasks = [], events = [], health = {}, cursor = 0, generation = 0, selectedId = null;
+  let tasks = [], events = [], health = {}, cursor = 0, generation = 0, selectedId = null, expandedId = null;
+  const taskFilters = Array.from(root.querySelectorAll('[data-task-filter]'));
+  let taskFilter = 'all', taskListSignature, tasksLoaded = false;
+  let configuredMode = '';
   let category = 'all', detailView = 'summary', activityView = 'files', follow = true;
-  let busy = false, lastStateRead = 0, evicted = 0, taskMissing = false;
+  let busy = false, manualRefreshPending = false, lastStateRead = 0, evicted = 0, taskMissing = false;
   let timelineSignature, detailSignature, activitySignature, lanesSignature;
-  let lastTimelineEventId = null, detailIdentity = null;
+  let lastTimelineEventId = null, detailIdentity = null, detailJson = null;
+  const jsonActions = $('detail-json-actions');
+  const copyJsonButton = $('detail-copy-json');
+  const copyJsonStatus = $('detail-copy-status');
+  let phaseRange = null, phaseExtent = [], phaseGroupIds = [], phaseGroup = [], phaseGroupSignature;
+  let showAllTracks = false, foldDiagnostics = false;
+  let sidebarCollapsed;
+  const compactSidebar = globalThis.matchMedia?.('(max-width: 920px)');
+  const coarsePointer = globalThis.matchMedia?.('(pointer: coarse)');
   const MAX_EVENTS = 10000;
   const time = at => at != null && Number.isFinite(new Date(at).getTime()) ? new Date(at).toLocaleTimeString('zh-CN', { hour12: false }) : '—';
+  const relativeTime = ms => {
+    const seconds = Math.floor(Math.max(0, ms) / 1000);
+    if (seconds >= 86400) return `${Math.floor(seconds / 86400)}d ${Math.floor(seconds / 3600) % 24}h`;
+    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  };
   const elapsed = milliseconds => {
     if (!Number.isFinite(milliseconds) || milliseconds < 0) return '—';
     const seconds = Math.floor(milliseconds / 1000);
+    const hours = Math.floor(seconds / 3600);
+    if (hours >= 24) return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+    if (hours) return `${hours} 小时 ${Math.floor(seconds / 60) % 60} 分`;
     return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   };
   const number = value => value === null ? '—' : new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 }).format(value);
@@ -372,7 +679,8 @@ function startTracePage() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch(path, { cache: 'no-store', signal: controller.signal });
+      const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      const response = await fetch(path, { cache: 'no-store', signal: requestSignal });
       if (response.status === 403) throw new Error('请求来源被拒绝，请从本机工作台地址直接打开页面。');
       let value;
       try { value = await response.json(); } catch { throw new Error('Trace 接口未返回有效 JSON，请确认连接的是新版 Python 后台。'); }
@@ -386,7 +694,15 @@ function startTracePage() {
     }
   }
 
+  function updateTaskLink(id) {
+    const url = new URL(embedded ? '/trace' : location.href, location.origin ?? location.href);
+    if (id) url.searchParams.set('task', id); else url.searchParams.delete('task');
+    if (embedded) $('standalone-trace').href = url.pathname + url.search;
+    else history.replaceState(null, '', url.pathname + url.search);
+  }
+
   function chooseTask(id) {
+    if (!id || id === taskId) return;
     taskId = id;
     generation++;
     lastStateRead = 0;
@@ -394,59 +710,57 @@ function startTracePage() {
     health = {};
     cursor = 0;
     evicted = 0;
-    selectedId = null;
+    selectedId = expandedId = null;
     lastTimelineEventId = null;
     timelineSignature = detailSignature = activitySignature = lanesSignature = null;
+    phaseRange = null;
+    phaseGroupIds = [];
     taskMissing = false;
-    const url = new URL(location.href);
-    if (id) url.searchParams.set('task', id); else url.searchParams.delete('task');
-    history.replaceState(null, '', url.pathname + url.search);
+    category = 'all';
+    for (const control of root.querySelectorAll('[data-kind]')) control.setAttribute('aria-pressed', String(control.dataset.kind === category));
+    for (const id of ['event-search', 'source-filter', 'session-filter', 'tool-result-filter', 'activity-search']) $(id).value = '';
+    $('timeline').scrollTop = 0;
+    updateTaskLink(id);
     $('connection-error').hidden = true;
+    $('sync-status').textContent = '正在读取任务轨迹…';
     render();
     void poll();
   }
 
-  async function refreshTasks() {
+  async function refreshTasks(requestGeneration) {
     const state = await api('/api/state');
+    if (signal?.aborted || requestGeneration !== generation) return;
     tasks = Array.isArray(state.tasks) ? state.tasks : [];
+    tasksLoaded = true;
     health = state.trace && typeof state.trace === 'object' ? state.trace : { enabled: false, state: 'unavailable' };
-    const previous = $('task-select').value;
-    const options = [node('option', '选择任务')];
-    options[0].value = '';
-    for (const task of [...tasks].reverse()) {
-      const option = node('option', task.title || task.id);
-      option.value = task.id;
-      options.push(option);
-    }
-    $('task-select').replaceChildren(...options);
-    $('task-select').value = taskId || previous;
-    const modes = { demo: '演示模式 · 模拟执行', worker: '真实 Codex Worker', live: 'DeepSeek Router · Codex Worker' };
-    $('runtime-mode').textContent = modes[state.mode] || state.mode || 'SA 后台';
+    configuredMode = text(state.mode);
     taskMissing = Boolean(taskId && !tasks.some(task => task.id === taskId));
     lastStateRead = Date.now();
   }
 
   async function poll() {
-    if (busy) return;
+    if (busy || signal?.aborted || (embedded && root.host.closest('[hidden]'))) return;
     busy = true;
-    $('refresh').disabled = true;
+    const manual = manualRefreshPending;
+    manualRefreshPending = false;
+    if (manual) {
+      lastStateRead = 0;
+      $('refresh').disabled = true;
+    }
     const requestGeneration = generation;
     try {
-      if (Date.now() - lastStateRead > 8000) await refreshTasks();
-      if (requestGeneration !== generation) return;
+      if (Date.now() - lastStateRead > 8000) await refreshTasks(requestGeneration);
+      if (signal?.aborted || requestGeneration !== generation) return;
       if (taskId && traceAvailable(health)) {
         let more = false;
         // Catch up without one unbounded request or an overlapping poll.
         for (let page = 0; page < 4; page++) {
           const data = await readTracePage(api, taskId, cursor, health);
-          if (requestGeneration !== generation) return;
+          if (signal?.aborted || requestGeneration !== generation) return;
           if (!data) break;
           if (typeof data.taskId === 'string' && data.taskId && data.taskId !== taskId) {
             taskId = data.taskId;
-            const url = new URL(location.href);
-            url.searchParams.set('task', taskId);
-            history.replaceState(null, '', url.pathname + url.search);
-            $('task-select').value = taskId;
+            updateTaskLink(taskId);
           }
           taskMissing = !tasks.some(task => task.id === taskId);
           if (data.events.length) events = mergeTraceEvents(events, data.events);
@@ -466,14 +780,82 @@ function startTracePage() {
       $('connection-error').hidden = true;
       render();
     } catch (error) {
-      if (requestGeneration !== generation) return;
+      if (signal?.aborted || requestGeneration !== generation) return;
       $('connection-error').textContent = error instanceof Error ? error.message : '读取失败，稍后自动重试。';
       $('connection-error').hidden = false;
       $('sync-status').textContent = '连接中断 · 已保留当前记录';
     } finally {
       busy = false;
-      $('refresh').disabled = false;
+      if (manual) $('refresh').disabled = false;
+      if (manualRefreshPending || requestGeneration !== generation) void poll();
     }
+  }
+
+  function renderTaskList(selectFirst = false) {
+    if (!tasksLoaded) return;
+    const query = $('trace-task-search').value.trim().replace(/^#(?=\d)/, '').toLocaleLowerCase();
+    const matchesStatus = (task, filter) => filter === 'all' ||
+      (filter === 'running' ? activeTaskStatuses.has(task.status) : task.status === filter);
+    const entries = tasks.slice().reverse().map(task => ({
+      id: task.id, title: task.title || task.id, issue: task.issue, source: task.source, status: task.status,
+      lastActivity: stamp(task.messages?.at(-1)?.at),
+    }));
+    const matching = entries.filter(task => matchesStatus(task, taskFilter) &&
+      [task.id, task.title, task.issue, task.source].some(value => String(value ?? '').toLocaleLowerCase().includes(query)));
+    matching.sort((left, right) => (right.lastActivity ?? 0) - (left.lastActivity ?? 0));
+    if (selectFirst && matching.length && !matching.some(task => task.id === taskId)) {
+      chooseTask(matching[0].id);
+      return;
+    }
+    const counts = taskFilters.map(button => entries.filter(task => matchesStatus(task, button.dataset.taskFilter)).length);
+    const signature = JSON.stringify([taskId, taskFilter, query, matching, counts]);
+    if (taskListSignature === signature) return;
+    taskListSignature = signature;
+    for (const [index, button] of taskFilters.entries()) {
+      button.setAttribute('aria-pressed', String(button.dataset.taskFilter === taskFilter));
+      const count = $('trace-task-count-' + button.dataset.taskFilter);
+      count.textContent = counts[index] > 99 ? '99+' : counts[index];
+      count.title = `${counts[index]} 项`;
+    }
+    const empty = matching.length === 0;
+    const emptyLabel = tasks.length ? '没有匹配的任务。试试更换状态或清空搜索。' : '尚无任务。';
+    $('trace-task-count').textContent = `${matching.length} 项`;
+    $('trace-task-empty').textContent = emptyLabel;
+    $('trace-task-empty').hidden = !empty;
+    $('trace-app').dataset.taskListEmpty = String(empty);
+    const list = $('trace-task-list');
+    const focused = root.activeElement?.dataset.traceTask;
+    const fragment = document.createDocumentFragment();
+    for (const task of matching) {
+      const item = node('li');
+      const row = node('button', '', 'trace-task-row');
+      row.type = 'button';
+      row.dataset.traceTask = task.id;
+      row.setAttribute('aria-current', String(task.id === taskId));
+      row.title = task.title;
+      const status = node('span', '', 'trace-task-status');
+      status.dataset.state = task.status || '';
+      status.append(node('span', '', 'trace-task-dot'), node('span', taskLabels[task.status] || task.status || '—'));
+      const meta = node('span', '', 'trace-task-row-meta');
+      if (task.issue) meta.append(node('span', '#' + task.issue, 'mono'));
+      meta.append(status);
+      if (task.lastActivity !== null) {
+        const lastActivity = node('time', time(task.lastActivity));
+        lastActivity.dateTime = new Date(task.lastActivity).toISOString();
+        lastActivity.title = '最近消息 · ' + new Date(task.lastActivity).toLocaleString('zh-CN');
+        meta.append(lastActivity);
+      }
+      const listTitle = task.title.replace(/^【全局走查】\s*/, '') || task.title;
+      row.append(node('strong', listTitle), meta);
+      const chevron = traceIcon('chevron');
+      if (chevron) row.append(chevron);
+      row.addEventListener('click', () => chooseTask(task.id));
+      item.append(row);
+      fragment.append(item);
+    }
+    if (empty) fragment.append(node('li', tasks.length ? '没有匹配的任务' : '尚无任务', 'trace-task-list-note'));
+    list.replaceChildren(fragment);
+    if (focused) Array.from(list.querySelectorAll('[data-trace-task]')).find(row => row.dataset.traceTask === focused)?.focus({ preventScroll: true });
   }
 
   function updateOptions(id, values, label) {
@@ -495,7 +877,12 @@ function startTracePage() {
 
   function filteredEvents(mapped) {
     const query = $('event-search').value.trim().toLowerCase();
-    return mapped.filter(event => (category === 'all' || event.category === category) &&
+    const toolResult = category === 'tool' ? $('tool-result-filter').value : '';
+    const results = toolResult && new Set(projection.activities.calls
+      .filter(call => toolResult === 'failure' ? call.failed : call.success === true)
+      .map(call => call.id));
+    return mapped.filter(event => (category === 'all' || event.category === category || category === 'tool' && isToolCall(event)) &&
+      (!results || results.has(event.id)) &&
       (!$('source-filter').value || event.source === $('source-filter').value) &&
       (!$('session-filter').value || event.sessionId === $('session-filter').value) &&
       (!query || `${event.title} ${event.body} ${event.sub} ${event.itemId} ${stringify(event.data)}`.toLowerCase().includes(query)));
@@ -521,39 +908,105 @@ function startTracePage() {
     $('health-detail').textContent = healthDescription(health);
   }
 
+  function renderTaskCard(task, status) {
+    const backend = (kind, fallback) => projection.mapped.findLast(event => event.kind === kind && text(event.data.backend))?.data.backend || fallback;
+    const [fallbackWorker, fallbackRouter] = runtimeBackends[configuredMode] ?? [];
+    const worker = backend('worker.started', fallbackWorker);
+    const router = backend('router.started', fallbackRouter);
+    $('runtime-mode').textContent = workerLabels[worker] || worker || '—';
+    $('sidebar-router').textContent = routerLabels[router] || router || '—';
+    const state = $('sidebar-task-status');
+    state.textContent = status;
+    state.dataset.state = task?.status || '';
+    const repos = $('sidebar-repos');
+    const groups = taskRepositories(task?.repositories ?? [], projection.repositoryChanges);
+    const signature = JSON.stringify([taskId, groups]);
+    if (repos.dataset.value === signature) return;
+    repos.dataset.value = signature;
+    const fragment = document.createDocumentFragment();
+    for (const repo of groups) {
+      const section = node('div', '', 'repo-mini');
+      const header = node('div', '', 'repo-mini-head');
+      const icon = traceIcon('folder');
+      if (icon) header.append(icon);
+      const count = node('span', repo.files.length ? `${repo.files.length} 个文件` : '未记录改动', 'repo-mini-count');
+      count.dataset.hasChanges = String(repo.files.length > 0);
+      header.append(node('span', repo.id, 'mono'), count);
+      section.append(header);
+      if (repo.files.length) {
+        const list = node('ul', '', 'repo-mini-files');
+        for (const file of repo.files) {
+          const item = node('li');
+          const name = file.path.split(/[/\\]/).at(-1);
+          const button = node('button', name, 'repo-mini-file');
+          button.type = 'button';
+          button.title = /^\.{3}[/\\]/.test(file.path) ? `${file.path}（路径缩写）` : file.path;
+          button.addEventListener('click', () => {
+            selectEvent(file.eventId);
+            $('detail-heading').focus({ preventScroll: true });
+            $('detail-heading').scrollIntoView({ block: 'nearest' });
+          });
+          item.append(button);
+          list.append(item);
+        }
+        section.append(list);
+      }
+      fragment.append(section);
+    }
+    if (task && !groups.length) fragment.append(node('p', '未记录关联仓库', 'repo-mini muted'));
+    repos.replaceChildren(fragment);
+  }
+
   function render() {
     const task = tasks.find(value => value.id === taskId);
+    renderTaskList();
+    $('trace-task-context').hidden = !task;
     if (projection?.events !== events) {
-      const mapped = events.map(normalizeEvent);
-      projection = { events, mapped, grouped: groupMessages(mapped), activities: collectActivities(events), usage: tokenSummary(events) };
+      const raw = events.map(normalizeEvent);
+      const mapped = projectWorkspaceRequests(raw);
+      const activities = collectMappedActivities(mapped);
+      const callsByKey = new Map(activities.calls.filter(event => event.callId).map(event => [toolCallKey(event), event]));
+      const repositoryChanges = observedRepositoryChanges(mapped, activities.files);
+      projection = { events, raw, mapped, grouped: groupMessages(mapped), activities, callsByKey, repositoryChanges, usage: tokenSummary(events) };
     }
     const { mapped, activities, usage } = projection;
     const title = task?.title || (taskMissing ? '找不到任务' : '执行轨迹');
-    document.title = `${title} · Trace · LazyHz SuperAgent`;
+    if (!embedded) document.title = `${title} · Trace · LazyHz SuperAgent`;
     $('page-title').textContent = title;
+    $('sidebar-task-title').textContent = title;
     $('task-id').textContent = taskId;
+    const taskRef = task?.issue ? `${String(task.source || 'SA').toUpperCase()} / ${task.issue}` : taskId;
+    $('task-ref').textContent = $('sidebar-task-ref').textContent = taskRef;
     const status = taskLabels[task?.status] || task?.status || '—';
     $('task-status').textContent = status;
     $('task-status').dataset.state = task?.status || '';
+    $('stat-result').textContent = status;
+    $('stat-result').dataset.state = task?.status || '';
+    $('stat-result-caption').textContent = task?.source ? String(task.source).toUpperCase() + ' 任务' : '';
+    $('sidebar-event-count').textContent = events.length ? String(events.length) : '';
     $('stat-result-note').hidden = !task?.error;
     $('stat-result-note').textContent = task?.error || '';
-    $('sidebar-sessions').textContent = String(activities.sessions.length);
+    $('sidebar-sessions').textContent = `${activities.sessions.length} 个会话`;
     const turns = new Set(mapped.filter(event => event.sessionId && event.turnId).map(event => JSON.stringify([event.sessionId, event.turnId])));
     $('turn-count').textContent = `${turns.size} 个 Turn`;
-    const stamps = mapped.map(event => event.timestamp).filter(Number.isFinite);
-    $('stat-duration').textContent = stamps.length ? elapsed(Math.max(...stamps) - Math.min(...stamps)) : '—';
-    $('stat-tools').textContent = activities.calls.length ? String(activities.calls.length) : '—';
-    const errors = mapped.filter(event => event.failed).length;
+    renderTaskCard(task, status);
+    $('stat-tools').textContent = mapped.length ? String(activities.calls.length) : '—';
+    const errors = activities.calls.filter(event => event.failed).length;
     $('stat-errors').hidden = errors === 0;
-    $('stat-errors').textContent = `${errors} 条错误观察`;
+    $('stat-errors').textContent = `${errors} 次失败`;
+    $('show-tool-events').hidden = activities.calls.length === 0;
     $('stat-tokens').textContent = number(usage.total);
+    $('stat-cache').textContent = usage.cached === null ? '缓存用量未上报' : '缓存 ' + number(usage.cached);
+    const usageSnapshots = mapped.map(event => finite(record(record(event.params.tokenUsage).total).totalTokens))
+      .filter(value => value !== null).slice(-6);
+    chart('token-chart', usageSnapshots, true);
     $('stat-token-note').textContent = usage.sessions ? `${usage.sessions} 个会话；输入 ${number(usage.input)} / 输出 ${number(usage.output)} / 缓存 ${number(usage.cached)}` : '未上报，不估算';
     $('stat-token-note').title = '每个会话只取最新累计值；可能包含 Trace 启用前的历史。不代表本任务精确费用或 system/tools/skills 占比。';
     updateOptions('source-filter', mapped.map(event => event.source), '全部来源');
     updateOptions('session-filter', mapped.map(event => event.sessionId), '全部会话');
     renderHealth();
     renderLanes(mapped, task);
-    rows = rawView ? mapped : projection.grouped;
+    rows = rawView ? projection.raw : projection.grouped;
     const owner = rows.find(row => row.members?.includes(selectedId));
     if (owner) selectedId = owner.id;
     renderTimeline(rows);
@@ -563,57 +1016,192 @@ function startTracePage() {
 
   function renderLanes(mapped, task) {
     const now = Date.now();
-    const phases = collectPhases(mapped, traceAvailable(health) ? task : { messages: task?.messages }, now);
-    const signature = JSON.stringify([taskId, phases]);
+    const processing = $('timing-mode').value === 'processing';
+    const observed = collectPhases(mapped, traceAvailable(health) ? task : { messages: task?.messages }, now);
+    // One editing event can contain several independently selectable intervals.
+    const phases = processing ? processingPhases(observed) : observed.flatMap(phase =>
+      phase.spans.length <= 1 ? phase : phase.spans.map(([start, end], index) => ({
+        ...phase, intervalId: phase.id + '-' + index, start, end, duration: end - start, spans: [[start, end]],
+      })));
+    const axis = $('scale-ticks');
+    const width = axis.clientWidth;
+    const target = coarsePointer?.matches ? 44 : 24;
+    const signature = JSON.stringify([taskId, processing, phases, phaseRange, width, target, showAllTracks]);
     if (signature === lanesSignature) return;
     lanesSignature = signature;
-    const bounds = phases.flatMap(p => [p.start, p.running ? now : p.end]).filter(Number.isFinite);
-    const min = Math.min(...bounds), max = Math.max(...bounds), span = Math.max(1, max - min);
-    const clock = at => at === null ? '未知' : time(at) + '.' + String(Math.trunc(at) % 1000).padStart(3, '0');
-    const date = at => new Date(at).toLocaleDateString('zh-CN') + ' ' + clock(at);
-    $('scale-start').textContent = bounds.length ? date(min) : '暂无时间边界';
-    $('scale-end').textContent = bounds.length ? date(max) : '';
-    $('editing-status').textContent = phases.some(p => p.kind === 'edit' && p.spans.length) ? '' : '未采集到编辑活动，耗时未知。';
+    const bounds = processing ? phases.flatMap(p => p.spans.flat())
+      : phases.flatMap(p => [p.start, p.running ? now : p.end]).filter(Number.isFinite);
+    const first = Math.min(...bounds), last = Math.max(...bounds);
+    phaseExtent = [first, last];
+    const [min, max] = phaseRange || [first, last];
+    const span = Math.max(1, max - min);
+    const steps = width < 240 ? 2 : 4;
+    const precision = phaseRange && span < 12000 ? (span < 2000 ? 3 : 1) : 0;
+    const axisTime = offset => relativeTime(offset) + (precision
+      ? '.' + String(Math.floor(offset % 1000)).padStart(3, '0').slice(0, precision) : '');
+    const date = at => new Date(at).toLocaleDateString('zh-CN') + ' ' + phaseClock(at);
+    axis.replaceChildren(...(bounds.length
+      ? Array.from({ length:steps + 1 }, (_, i) => {
+        const tick = node('span', axisTime(min - first + (max - min) * i / steps));
+        tick.style.left = (i / steps * 100) + '%';
+        return tick;
+      }) : [node('span', '暂无时间边界')]));
+    $('scale-range').textContent = !bounds.length ? '' : processing
+      ? `累计处理时间 ${axisTime(min)} 至 ${axisTime(max)}` : date(min) + ' 至 ' + date(max);
+    $('stat-duration').textContent = bounds.length > 1 && (processing || last > first) ? elapsed(last - first) : '—';
+    $('stat-duration-note').textContent = processing ? '已观测处理耗时' : '已观测阶段跨度 · 含用户等待';
+    $('phase-reset').hidden = !phaseRange;
+    $('editing-status').textContent = observed.some(p => p.kind === 'edit' && p.spans.length) ? '' : '未采集到编辑活动，耗时未知。';
+    chart('duration-chart', phases.map(p => p.duration).filter(Number.isFinite).slice(-8));
     const fragment = document.createDocumentFragment();
     if (!phases.length) fragment.append(node('p', '尚未观察到阶段起止事件。', 'empty'));
-    for (const p of phases) {
-      const lane = node('button', '', 'lane');
-      const track = node('span', '', 'lane-track');
-      const label = node('span', p.label, 'phase-link');
-      lane.type = 'button';
-      lane.dataset.phase = String(p.id);
-      lane.addEventListener('click', () => {
-        selectEvent(p.id);
-        $('detail-heading').scrollIntoView?.({ block: 'nearest' });
-      });
-      const duration = p.duration === null ? '' : p.duration < 1000 ? p.duration + ' ms'
-        : p.duration < 60000 ? +(p.duration / 1000).toFixed(3) + ' s' : elapsed(p.duration);
-      const status = p.invalid ? '时间倒置' : p.running ? '进行中' : p.start === null ? '缺少开始'
-        : p.end === null ? '未见结束' : p.failed ? '失败' : p.interrupted ? '已中止' : '';
-      const note = [p.approximate ? '旧记录估算' : '', status, duration, p.kind === 'edit' ? p.spans.length + ' 段' : ''].filter(Boolean).join(' · ');
-      const range = clock(p.start) + ' – ' + (p.running ? '现在' : clock(p.end));
-      lane.setAttribute('aria-label', [p.label, note, range, '查看事件'].join('，'));
-      lane.title = [p.label, p.start === null ? '未知' : date(p.start), p.running ? '现在' : p.end === null ? '未知' : date(p.end), note].join(' · ');
-      for (const [start, end] of p.spans) {
-        const bar = node('span', '', 'lane-segment ' + p.kind + (p.running ? ' running' : '') + (p.failed ? ' failed' : ''));
-        bar.style.left = `min(calc(100% - 2px), ${(start - min) / span * 100}%)`;
-        bar.style.width = ((end - start) / span * 100) + '%';
-        bar.title = clock(start) + ' – ' + clock(end);
-        track.append(bar);
+    const mainKinds = ['router', 'worker', 'permission', 'wait'];
+    const canOverview = phases.some(phase => mainKinds.includes(phase.kind));
+    const canSwitchTracks = canOverview && phases.some(phase => phase.kind === 'wait' || !mainKinds.includes(phase.kind));
+    const overviewTracks = canOverview && !showAllTracks;
+    const tracksButton = $('phase-tracks');
+    tracksButton.hidden = !canSwitchTracks;
+    tracksButton.setAttribute('aria-pressed', String(showAllTracks));
+    tracksButton.textContent = showAllTracks ? '收起完整轨道' : '完整轨道';
+    const lanes = $('timeline-lanes');
+    lanes.dataset.mode = overviewTracks ? 'overview' : 'all';
+    const tracks = overviewTracks
+      ? [['SA 分派', ['router']], ['Worker', ['worker']], ['权限流程', ['permission', 'wait']]]
+      : Object.entries({ ...phaseNames, router: 'SA 分派' }).map(([kind, name]) => [name, [kind]]);
+    for (const [name, kinds] of tracks) {
+      const group = phases.filter(phase => kinds.includes(phase.kind));
+      if (!group.length) continue;
+      const lane = node('div', '', 'lane');
+      const track = node('div', '', 'lane-track');
+      const unavailable = node('div', '', 'unplaced-phases');
+      for (const phase of group.filter(p => !p.spans.length)) {
+        const at = phase.start ?? phase.end;
+        if (!phaseRange || (!processing && (at === null || (at >= min && at <= max)))) {
+          unavailable.append(phaseButton(phase, 'unplaced-phase', phaseSummary(phase)));
+        }
       }
-      if (!p.spans.length) track.append(node('span', '无可计算区间', 'no-span'));
-      lane.append(label, track, node('span', note, 'phase-duration'), node('span', range, 'phase-time'));
+      for (const mark of layoutPhaseMarks(group, min, max, width, target)) {
+        const members = mark.parts.map(part => part.phase);
+        const ids = members.map(p => p.intervalId ?? p.id);
+        const [phase] = members;
+        const grouped = members.length > 1;
+        const item = grouped ? node('button', '', 'lane-mark lane-cluster') : phaseButton(phase, 'lane-mark');
+        item.className += ' ' + phase.kind;
+        item.style.left = (mark.left / width * 100) + '%';
+        item.style.width = ((mark.right - mark.left) / width * 100) + '%';
+        for (const part of mark.parts) {
+          const tick = part.size < TICK_THRESHOLD;
+          const face = node('span', '', 'lane-face ' + part.phase.kind + (tick ? ' lane-tick' : '') +
+            (part.phase.running ? ' running' : '') + (part.phase.failed ? ' failed' : ''));
+          face.setAttribute('aria-hidden', 'true');
+          face.style.left = ((tick ? Math.max(0, Math.min(width - 3, part.x + part.size / 2 - 1.5)) : part.x) - mark.left) + 'px';
+          if (!tick) face.style.width = part.size + 'px';
+          item.append(face);
+        }
+        if (!grouped) {
+          item.title = phaseSummary(phase) + ' · ' + phaseClock(phase.actualStart ?? phase.start) + ' – ' + phaseClock(phase.actualEnd ?? phase.spans[0][1]);
+        } else {
+          const badge = node('span', String(members.length), 'lane-count');
+          badge.setAttribute('aria-hidden', 'true');
+          item.append(badge);
+          const caption = clusterCaption(members);
+          item.type = 'button';
+          item.dataset.cluster = String(ids[0]);
+          item.dataset.clusterMembers = ids.join(',');
+          const start = Math.min(...members.map(p => p.actualStart ?? p.start));
+          const end = Math.max(...members.map(p => p.actualEnd ?? p.spans[0][1]));
+          item.setAttribute('aria-controls', 'phase-group');
+          item.setAttribute('aria-label', caption + '，查看明细');
+          item.title = `${caption} · ${phaseClock(start)} – ${phaseClock(end)}`;
+          item.addEventListener('click', () => {
+            const expanded = item.getAttribute('aria-expanded') === 'true';
+            phaseGroupIds = expanded ? [] : ids;
+            updatePhaseGroup(phases);
+            if (!expanded) $('phase-group-heading').focus();
+          });
+        }
+        track.append(item);
+      }
+      lane.append(node('span', name, 'lane-label'), track);
+      if (unavailable.children.length) lane.append(unavailable);
       fragment.append(lane);
     }
-    const lanes = $('timeline-lanes');
-    const focused = document.activeElement?.dataset.phase;
+    const focused = root.activeElement?.dataset;
     const scroll = lanes.scrollTop;
     lanes.replaceChildren(fragment);
     lanes.scrollTop = scroll;
-    if (focused) Array.from(lanes.querySelectorAll('[data-phase]')).find(el => el.dataset.phase === focused)?.focus({ preventScroll: true });
+    if (focused?.phase || focused?.cluster) {
+      const key = focused.phase ? 'phase' : 'cluster';
+      Array.from(lanes.querySelectorAll(`[data-${key}]`)).find(el => el.dataset[key] === focused[key])?.focus({ preventScroll: true });
+    }
+    updatePhaseGroup(phases);
+  }
+
+  function phaseClock(at) {
+    return time(at) + '.' + String(Math.trunc(at) % 1000).padStart(3, '0');
+  }
+
+  function phaseSummary(phase) {
+    const ms = phase.duration;
+    const duration = ms === null ? '' : ms < 1000 ? ms + ' ms'
+      : ms < 60000 ? ms / 1000 + ' s' : Math.floor(ms / 60000) + ' 分 ' + (ms % 60000) / 1000 + ' 秒';
+    const status = phase.invalid ? '时间倒置' : phase.running ? '进行中' : phase.start === null ? '缺少开始'
+      : phase.end === null ? '未见结束' : phase.failed ? '失败' : phase.interrupted ? '已中止' : '';
+    return [phase.label, phase.approximate ? '旧记录估算' : '', duration, status].filter(Boolean).join(' · ');
+  }
+
+  function phaseButton(phase, className, caption = '') {
+    const item = node('button', caption, className);
+    item.type = 'button';
+    item.dataset.phase = String(phase.id);
+    item.setAttribute('aria-label', phaseSummary(phase) + '，查看事件');
+    item.addEventListener('click', () => {
+      selectEvent(phase.id);
+      $('detail-heading').focus({ preventScroll: true });
+      $('detail-heading').scrollIntoView?.({ block: 'nearest' });
+    });
+    return item;
+  }
+
+  function groupBounds() {
+    return [phaseGroup[0].start, Math.max(...phaseGroup.map(p => p.spans[0][1]))];
+  }
+
+  function groupRange() {
+    const [start, end] = groupBounds();
+    const padding = Math.max(1, (end - start) * 0.15);
+    return [Math.max(phaseExtent[0], Math.floor(start - padding)), Math.min(phaseExtent[1], Math.ceil(end + padding))];
+  }
+
+  function updatePhaseGroup(phases) {
+    const wanted = new Set(phaseGroupIds);
+    phaseGroup = wanted.size ? phases.filter(p => wanted.has(p.intervalId ?? p.id) && p.spans.length).sort((a, b) => a.start - b.start) : [];
+    const members = phaseGroupIds.join(',');
+    for (const marker of $('timeline-lanes').querySelectorAll('[data-cluster]')) {
+      marker.setAttribute('aria-expanded', String(marker.dataset.clusterMembers === members));
+    }
+    const signature = JSON.stringify([phaseGroup, phaseRange]);
+    if (signature === phaseGroupSignature) return;
+    phaseGroupSignature = signature;
+    $('phase-group').hidden = !phaseGroup.length;
+    if (!phaseGroup.length) {
+      $('phase-group-items').replaceChildren();
+      return;
+    }
+    const start = phaseGroup[0].actualStart ?? phaseGroup[0].start;
+    const end = Math.max(...phaseGroup.map(p => p.actualEnd ?? p.spans[0][1]));
+    $('phase-group-heading').textContent = clusterCaption(phaseGroup);
+    $('phase-group-range').textContent = phaseClock(start) + ' – ' + phaseClock(end);
+    const next = groupRange();
+    const current = phaseRange || phaseExtent;
+    $('phase-zoom').disabled = current[0] === next[0] && current[1] === next[1];
+    $('phase-group-items').replaceChildren(...phaseGroup.map(p =>
+      phaseButton(p, 'phase-group-item', phaseClock(p.actualStart ?? p.start) + ' · ' + phaseSummary(p))));
   }
 
   function renderTimeline(mapped) {
+    $('tool-result-controls').hidden = category !== 'tool';
+    $('fold-diagnostics').disabled = rawView;
     const visible = filteredEvents(mapped);
     const lastId = row => row.members?.at(-1) ?? row.id;
     const latest = visible.reduce((last, row) => !last || lastId(row) > lastId(last) ? row : last, null);
@@ -623,54 +1211,144 @@ function startTracePage() {
     if (follow && newestId !== lastTimelineEventId) selectedId = newestId;
     if (!mapped.some(event => event.id === selectedId) || (follow && !visible.some(event => event.id === selectedId))) selectedId = visible[0]?.id ?? null;
     lastTimelineEventId = newestId;
-    const signature = JSON.stringify([taskId, mapped.length, mapped[0]?.id, mapped.at(-1)?.id, events.at(-1)?.id, rawView, selectedId, category,
-      $('event-search').value, $('source-filter').value, $('session-filter').value, follow, taskMissing]);
+    const signature = JSON.stringify([taskId, mapped.length, mapped[0]?.id, mapped.at(-1)?.id, events.at(-1)?.id, rawView, selectedId, expandedId, category,
+      $('event-search').value, $('source-filter').value, $('session-filter').value, $('tool-result-filter').value, follow, taskMissing, foldDiagnostics]);
     if (signature === timelineSignature) return;
     timelineSignature = signature;
     const filtered = visible.length !== mapped.length;
     $('event-count').textContent = `${events.length} 条原始事件`;
     $('visible-count').textContent = `${visible.length} / ${mapped.length} 条${rawView ? '原始事件' : '合并后记录'}`;
-    $('filter-summary').hidden = !filtered;
+    const matching = $('event-match-meter');
+    matching.max = Math.max(1, mapped.length);
+    matching.value = visible.length;
+    $('filter-summary').hidden = !filtered && !(category === 'tool' && $('tool-result-filter').value);
     $('filter-text').textContent = `匹配 ${visible.length} 条记录`;
     const timeline = $('timeline');
     const previousScroll = timeline.scrollTop;
-    const focusedId = document.activeElement?.dataset.event;
+    const focusedId = root.activeElement?.dataset.event;
+    const focusedToggle = root.activeElement?.dataset.eventToggle;
+    const focusedGroup = root.activeElement?.dataset.diagnosticSummary;
+    const openGroups = new Set(Array.from(timeline.querySelectorAll('[data-diagnostic-group]'))
+      .filter(group => group.open).map(group => group.dataset.diagnosticGroup));
     const fragment = document.createDocumentFragment();
+    const fold = foldDiagnostics && !rawView && category === 'all' &&
+      !['event-search', 'source-filter', 'session-filter'].some(id => $(id).value);
+    let diagnostics = [];
+    function flushDiagnostics() {
+      if (diagnostics.length === 1) fragment.append(diagnostics[0]);
+      if (diagnostics.length > 1) {
+        const key = `${taskId}:${diagnostics[0].dataset.diagnosticEvent}`;
+        const group = node('details', '', 'diagnostic-group');
+        group.dataset.diagnosticGroup = key;
+        group.open = openGroups.has(key) || diagnostics.some(step => step.dataset.diagnosticEvent === focusedId);
+        const summary = node('summary', `${diagnostics.length} 条连续请求与诊断`);
+        summary.dataset.diagnosticSummary = key;
+        group.append(summary, ...diagnostics);
+        fragment.append(group);
+      }
+      diagnostics = [];
+    }
     let previousTurn;
     // Keep the DOM bounded while search still covers every loaded event.
     const index = visible.findIndex(row => row.id === selectedId);
     const offset = index < 0 ? Math.max(0, visible.length - 600) : Math.max(0, Math.min(index - 300, visible.length - 600));
     const windowed = visible.slice(offset, offset + 600);
+    const firstObserved = projection.mapped.reduce((first, row) => Number.isFinite(row.timestamp) ? Math.min(first, row.timestamp) : first, Infinity);
     if (visible.length > windowed.length) fragment.append(node('p', `列表显示第 ${offset + 1}–${offset + windowed.length} 条匹配记录。可用搜索或会话筛选定位较早记录。`, 'filter-summary'));
     for (const event of windowed) {
       const turn = event.turnId ? `${event.sessionId}:${event.turnId}` : '';
-      if (turn && previousTurn !== turn) {
-        const label = node('div', '', 'turn-label');
-        label.append(node('b', 'TURN'), node('span', short(event.turnId, 24)), node('span', event.role));
-        fragment.append(label);
+      if (previousTurn !== turn) {
+        flushDiagnostics();
+        if (turn) {
+          const label = node('div', '', 'turn-label');
+          label.append(node('b', 'TURN'), node('span', short(event.turnId, 24)), node('span', event.role));
+          fragment.append(label);
+        }
         previousTurn = turn;
       }
-      const button = node('button', '', 'event');
+      const step = node('div', '', 'trace-step');
+      step.dataset.selected = String(event.id === selectedId);
+      const state = event.failed ? 'error' : event.kind === 'task.waiting' || event.status === 'pending' ? 'wait'
+        : event.kind === 'worker.completed' ? 'done' : '';
+      const diagnostic = ['model.request', 'model.response', 'diagnostic.status'].includes(event.kind);
+      const llm = modelInteractionKinds.has(event.kind) || event.method === 'item/agentMessage/delta' ||
+        event.method.startsWith('item/reasoning/') || (['item/started', 'item/completed'].includes(event.method) &&
+          ['agentMessage', 'reasoning'].includes(event.item.type));
+      if (llm) step.dataset.llm = 'true';
+      step.dataset.state = state;
+      const statusLabel = { error: '失败', wait: '等待', done: '完成' }[state];
+      const linkedCall = !rawView && event.callId ? projection.callsByKey.get(toolCallKey(event)) : null;
+      const preview = tracePreview(event, linkedCall);
+      const expandable = preview.fields.length > 0;
+      const expanded = expandable && event.id === expandedId;
+      const previewId = 'trace-output-' + event.id;
+      const header = node('div', '', 'trace-line-header');
+      const button = node('button', '', 'event trace-line');
       button.type = 'button';
       button.dataset.event = String(event.id);
       button.setAttribute('aria-pressed', String(event.id === selectedId));
-      const symbol = node('span', '', `event-symbol ${event.category}`);
-      const body = node('span');
       const heading = node('span', '', 'event-name');
       heading.append(node('strong', event.title));
       if (!event.title.includes(event.role)) heading.append(node('span', event.role, 'event-role'));
-      body.append(heading, node('span', event.sub, 'event-sub'));
-      const metric = event.retention?.truncated || event.data.truncated ? '已截断' : event.members ? `${event.members.length} 条` : event.source === 'codex_rollout' ? '诊断' : '';
-      button.append(node('time', time(event.at)), symbol, body, node('span', metric, 'event-metric'));
+      if (llm) heading.append(node('span', 'LLM', 'event-llm'));
+      const metric = [typeof event.exitCode === 'number' ? 'exit ' + event.exitCode : '',
+        preview.truncated ? '已截断' : event.members ? `${event.members.length} 条` : event.source === 'codex_rollout' ? '诊断' : ''].filter(Boolean).join(' · ');
+      const absoluteTime = time(event.at);
+      const observed = node('time', Number.isFinite(event.timestamp) && Number.isFinite(firstObserved)
+        ? relativeTime(event.timestamp - firstObserved) : '—');
+      observed.title = absoluteTime;
+      if (!expandable) button.title = event.sub;
+      const status = statusLabel && !event.title.includes(statusLabel) ? statusLabel : '';
+      button.setAttribute('aria-label', [absoluteTime, event.title, llm ? 'LLM' : '', status, metric].filter(Boolean).join(' '));
+      const trailing = node('span', '', 'trace-line-trailing');
+      if (status) trailing.append(node('span', status, 'trace-line-status'));
+      const eventNumber = `#${event.id}`;
+      trailing.append(node('span', diagnostic ? [eventNumber, preview.truncated ? '已截断' : ''].filter(Boolean).join(' · ') : metric || eventNumber, 'event-metric'));
+      button.append(observed, marker(event), heading, trailing);
       button.addEventListener('click', () => {
-        selectEvent(event.id);
-        if (globalThis.matchMedia?.('(max-width: 920px)').matches) {
+        selectEvent(event.id, expanded ? event.id : null);
+        if (!expandable && (globalThis.matchMedia?.('(max-width: 920px)').matches || (embedded && root.host.clientWidth < 831))) {
           $('detail-heading').focus({ preventScroll: true });
           $('detail-heading').scrollIntoView({ block: 'start' });
         }
       });
-      fragment.append(button);
+      header.append(button);
+      step.append(header);
+      if (expandable) {
+        const toggle = node('button', '', 'trace-line-toggle');
+        toggle.type = 'button';
+        toggle.dataset.eventToggle = String(event.id);
+        toggle.setAttribute('aria-label', `${expanded ? '收起' : '展开'}事件 ${eventNumber} 的行内内容`);
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.setAttribute('aria-controls', previewId);
+        const chevron = node('span', '›', 'trace-chevron');
+        chevron.setAttribute('aria-hidden', 'true');
+        toggle.append(chevron);
+        toggle.addEventListener('click', () => selectEvent(event.id, expanded ? null : event.id));
+        header.append(toggle);
+        const body = node('div', '', 'trace-line-body');
+        body.id = previewId;
+        body.hidden = !expanded;
+        if (expanded) {
+          if (preview.relatedId !== null) body.append(node('p', `输出来自同一次工具调用的事件 #${preview.relatedId}`, 'trace-line-note'));
+          for (const [label, value] of preview.fields) {
+            const content = node('pre', stringify(value), 'codebox');
+            content.tabIndex = 0;
+            content.setAttribute('aria-label', label);
+            body.append(node('p', label, 'trace-line-note'), content);
+          }
+        }
+        step.append(body);
+      }
+      if (fold && diagnostic && !event.failed && event.id !== selectedId) {
+        step.dataset.diagnosticEvent = String(event.id);
+        diagnostics.push(step);
+      } else {
+        flushDiagnostics();
+        fragment.append(step);
+      }
     }
+    flushDiagnostics();
     if (!windowed.length) fragment.append(node('p', taskMissing ? '此任务不存在。' : !taskId ? '请选择任务。' : mapped.length ? '没有匹配的事件，可调整筛选条件。' : '尚无 Trace 记录。只展示采集启用后观察到的事件。', 'empty'));
     timeline.replaceChildren(fragment);
     if (follow) {
@@ -683,10 +1361,13 @@ function startTracePage() {
     }
     else timeline.scrollTop = previousScroll;
     if (focusedId) Array.from(timeline.querySelectorAll('[data-event]')).find(element => element.dataset.event === focusedId)?.focus({ preventScroll: true });
+    if (focusedToggle) Array.from(timeline.querySelectorAll('[data-event-toggle]')).find(element => element.dataset.eventToggle === focusedToggle)?.focus({ preventScroll: true });
+    if (focusedGroup) Array.from(timeline.querySelectorAll('[data-diagnostic-summary]')).find(element => element.dataset.diagnosticSummary === focusedGroup)?.focus({ preventScroll: true });
   }
 
-  function selectEvent(id) {
+  function selectEvent(id, openId = null) {
     selectedId = rows.find(row => row.members?.includes(id))?.id ?? id;
+    expandedId = openId;
     follow = false;
     updateFollow();
     renderTimeline(rows);
@@ -695,26 +1376,43 @@ function startTracePage() {
 
   function renderDetail(mapped) {
     const event = mapped.find(value => value.id === selectedId);
-    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), detailView, rawView]);
+    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), event?.status, event?.success, detailView, rawView]);
     if (signature === detailSignature) return;
     detailSignature = signature;
+    detailJson = null;
+    const copyFocused = root.activeElement === copyJsonButton;
     $('detail-id').textContent = event ? `#${event.id}` : '';
     $('detail-heading').textContent = event?.title || '选择事件';
+    $('detail-icon').replaceChildren(...(event ? [marker(event)] : []));
     $('detail-time').textContent = event ? time(event.at) : '';
-    $('detail-sub').replaceChildren(...(event ? [event.sourceLabel, event.role, event.repository].filter(Boolean).map(value => node('span', value, 'tag')) : []));
+    $('detail-sub').replaceChildren(...(event ? [
+      node('span', event.sourceLabel, 'tag source'),
+      ...[event.role, event.repository].filter(Boolean).map(value => node('span', value, 'tag')),
+    ] : []));
     const fragment = document.createDocumentFragment();
     if (!event) fragment.append(node('p', '选择一个事件，查看实际参数与结果。', 'empty'));
     else {
+      const pendingRequest = !rawView && event.tool === 'workspace_request' && event.status === 'pending' && event.success === true;
       if (event.retention?.truncated || event.data.truncated) fragment.append(node('p', '此记录已按采集预算截断，不能当作完整请求或完整输出。', 'callout'));
       if (event.retention?.redacted) fragment.append(node('p', '此记录包含已过滤的敏感字段。', 'callout'));
-      if (event.source === 'codex_rollout') fragment.append(node('p', 'Codex 客户端请求诊断。可能包含逻辑请求或续传引用，不代表服务端完整内部 Prompt；不提供精确的 system/tools/skills Token 分账。', 'callout'));
+      const diagnosticNote = event.source === 'codex_rollout'
+        ? 'Codex 客户端请求诊断。可能包含逻辑请求或续传引用，不代表服务端完整内部 Prompt；不提供精确的 system/tools/skills Token 分账。' : '';
+      if (diagnosticNote && detailView !== 'json') fragment.append(node('p', diagnosticNote, 'callout'));
       if (detailView === 'json') {
         const ids = new Set(event.members);
-        fragment.append(node('pre', stringify(event.members ? events.filter(value => ids.has(value.id)) : events.find(value => value.id === event.id)), 'codebox'));
+        const payload = event.members ? events.filter(value => ids.has(value.id)) : events.find(value => value.id === event.id);
+        detailJson = node('pre', stringify(payload), 'detail-json-value');
+        const codebox = node('div', '', 'codebox detail-json-box');
+        codebox.append(detailJson, jsonActions);
+        const heading = node('div', '', 'content-label detail-json-label');
+        heading.append(node('span', '事件记录'), node('span', 'application/json', 'mono'));
+        fragment.append(heading, codebox);
+        if (diagnosticNote) fragment.append(node('p', diagnosticNote, 'detail-json-note'));
       }
       else if (detailView === 'io') {
         const input = event.members ? null : event.data.request ?? (event.kind === 'protocol.send' ? event.params : Object.keys(event.args).length ? event.args : null);
-        const output = event.members ? event.body : event.data.response ?? event.result ?? (event.kind === 'protocol.receive' ? event.params : event.data.output ?? null);
+        const output = pendingRequest ? { status: event.status, success: event.success }
+          : event.members ? event.body : event.data.response ?? event.result ?? (event.kind === 'protocol.receive' ? event.params : event.data.output ?? null);
         for (const [label, value] of [['输入', input], ['输出', output]]) {
           fragment.append(node('h3', label, 'content-label'), node('pre', value === null ? '此事件未记录此项；请查看 JSON。' : stringify(value), 'codebox'));
         }
@@ -722,17 +1420,31 @@ function startTracePage() {
         if (event.members) fragment.append(node('p', `合并了 ${event.members.length} 条事件。JSON 可查看逐条记录。`, 'message-note'));
         if (event.body) fragment.append(node('p', event.body, 'detail-summary'));
         const metadata = node('dl', '', 'meta-grid');
-        for (const [label, value] of [['Task', event.taskId], ['Run', event.runId], ['Session', event.sessionId], ['Turn', event.turnId], ['Item / Call', event.callId || event.itemId], ['来源', event.sourceLabel]]) {
+        for (const [label, value] of [['任务 ID', event.taskId], ['Session', event.sessionId], ['Turn / 事件', [event.turnId, '#'+event.id].filter(Boolean).join(' / ')], ['来源 / 时间', [event.sourceLabel, time(event.at)].join(' · ')]]) {
           const cell = node('div');
           cell.append(node('dt', label), node('dd', value || '—'));
           metadata.append(cell);
         }
+        if (event.tool === 'workspace_request' && typeof event.success === 'boolean') {
+          for (const [label, value] of [['status', event.status || (event.failed ? 'failed' : '—')], ['success', String(event.success)]]) {
+            const cell = node('div');
+            cell.append(node('dt', label), node('dd', value));
+            metadata.append(cell);
+          }
+        }
+        fragment.append(metadata);
         const identifiers = node('details', '', 'identifiers');
         identifiers.open = identifiersOpen;
         identifiers.addEventListener('toggle', () => { identifiersOpen = identifiers.open; });
-        identifiers.append(node('summary', '关联标识'), metadata);
+        const extra = node('dl', '', 'meta-grid');
+        for (const [label, value] of [['Run', event.runId], ['Item / Call', event.callId || event.itemId]]) {
+          const cell = node('div');
+          cell.append(node('dt', label), node('dd', value || '—'));
+          extra.append(cell);
+        }
+        identifiers.append(node('summary', '关联标识'), extra);
         const content = event.command || event.body || event.data.request || event.data.response || event.result || event.data;
-        if (!event.members && (!event.body || event.command)) fragment.append(node('h3', event.command ? '实际命令' : event.source === 'codex_rollout' ? '诊断内容' : '事件内容', 'content-label'), node('pre', stringify(content), 'codebox'));
+        if (!pendingRequest && !event.members && (!event.body || event.command)) fragment.append(node('h3', event.command ? '实际命令' : event.source === 'codex_rollout' ? '诊断内容' : '事件内容', 'content-label'), node('pre', stringify(content), 'codebox'));
         if (event.args.old_text !== undefined || event.args.new_text !== undefined) {
           fragment.append(node('h3', '工具提交的替换内容', 'content-label'), node('pre', stringify({ path: event.path, old_text: event.args.old_text, new_text: event.args.new_text }), 'codebox'));
         }
@@ -740,6 +1452,9 @@ function startTracePage() {
       }
     }
     const content = $('detail-content');
+    jsonActions.hidden = !detailJson;
+    copyJsonButton.disabled = false;
+    copyJsonStatus.textContent = '';
     const identity = JSON.stringify([taskId, event?.id, detailView, rawView]);
     const continuing = identity === detailIdentity;
     detailIdentity = identity;
@@ -747,6 +1462,24 @@ function startTracePage() {
     const atEnd = content.scrollHeight - content.clientHeight - scroll < 32;
     content.replaceChildren(fragment);
     content.scrollTop = continuing && follow && event?.members && !event.complete && atEnd ? content.scrollHeight : scroll;
+    if (copyFocused && detailJson) copyJsonButton.focus({ preventScroll: true });
+  }
+
+  async function copyDetailJson() {
+    const json = detailJson;
+    if (!json || copyJsonButton.disabled) return;
+    copyJsonButton.disabled = true;
+    let message;
+    try {
+      await navigator.clipboard.writeText(json.textContent);
+      message = '已复制';
+    } catch {
+      message = '复制失败，可选中 JSON 手动复制';
+    }
+    if (json === detailJson) {
+      copyJsonButton.disabled = false;
+      copyJsonStatus.textContent = message;
+    }
   }
 
   function renderActivities(activities) {
@@ -798,8 +1531,17 @@ function startTracePage() {
     $('follow-state').textContent = follow ? '自动跟随已开启' : '已暂停跟随 · 仍在接收事件';
   }
 
+  function updateSidebar() {
+    const collapsed = sidebarCollapsed ?? compactSidebar?.matches ?? false;
+    $('trace-app').dataset.sidebar = collapsed ? 'collapsed' : 'expanded';
+    const button = $('trace-sidebar-toggle');
+    button.setAttribute('aria-expanded', String(!collapsed));
+    button.setAttribute('aria-label', collapsed ? '展开左侧面板' : '收起左侧面板');
+    button.title = button.getAttribute('aria-label');
+  }
+
   function bindTabs(selector, callback) {
-    const buttons = Array.from(document.querySelectorAll(selector));
+    const buttons = Array.from(root.querySelectorAll(selector));
     for (const button of buttons) {
       button.addEventListener('click', () => {
         for (const other of buttons) {
@@ -818,48 +1560,121 @@ function startTracePage() {
     }
   }
 
+  $('trace-sidebar-toggle').addEventListener('click', () => {
+    sidebarCollapsed = $('trace-sidebar-toggle').getAttribute('aria-expanded') === 'true';
+    updateSidebar();
+  });
+  compactSidebar?.addEventListener('change', updateSidebar, { signal });
+  coarsePointer?.addEventListener('change', render, { signal });
+  const timelineObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(render) : null;
+  timelineObserver?.observe($('scale-ticks'));
+  signal?.addEventListener('abort', () => timelineObserver?.disconnect(), { once: true });
+  updateSidebar();
+  $('timing-mode').addEventListener('change', () => {
+    phaseRange = null;
+    phaseGroupIds = [];
+    render();
+  });
+  $('phase-tracks').addEventListener('click', () => {
+    showAllTracks = !showAllTracks;
+    phaseGroupIds = [];
+    render();
+  });
+  $('phase-zoom').addEventListener('click', () => {
+    if (!phaseGroup.length || $('phase-zoom').disabled) return;
+    phaseRange = groupRange();
+    render();
+    $('phase-reset').focus();
+  });
+  $('phase-reset').addEventListener('click', () => {
+    phaseRange = null;
+    render();
+    if (phaseGroup.length) $('phase-group-heading').focus();
+  });
   $('raw-toggle').addEventListener('click', () => {
     rawView = !rawView;
+    expandedId = null;
     $('raw-toggle').setAttribute('aria-pressed', String(rawView));
     $('raw-toggle').textContent = rawView ? '返回合并视图' : '查看原始事件';
     follow = false;
     updateFollow();
     render();
   });
-  $('stat-errors').addEventListener('click', () => document.querySelector('[data-kind="error"]').click());
-  $('task-select').addEventListener('change', event => chooseTask(event.target.value));
-  $('refresh').addEventListener('click', () => { lastStateRead = 0; void poll(); });
-  $('follow').addEventListener('click', () => { follow = !follow; if (follow) lastTimelineEventId = null; updateFollow(); render(); });
+  $('fold-diagnostics').addEventListener('click', () => {
+    foldDiagnostics = !foldDiagnostics;
+    const button = $('fold-diagnostics');
+    button.setAttribute('aria-pressed', String(foldDiagnostics));
+    button.textContent = foldDiagnostics ? '取消折叠' : '折叠诊断';
+    renderTimeline(rows);
+    renderDetail(rows);
+  });
+  $('show-tool-events').addEventListener('click', () => {
+    for (const id of ['event-search', 'source-filter', 'session-filter', 'tool-result-filter']) $(id).value = '';
+    const button = root.querySelector('[data-kind="tool"]');
+    button.click();
+    $('timeline').scrollTop = 0;
+    button.scrollIntoView({ block: 'nearest' });
+    button.focus({ preventScroll: true });
+  });
+  for (const button of taskFilters) button.addEventListener('click', () => {
+    taskFilter = button.dataset.taskFilter;
+    renderTaskList(true);
+  });
+  $('trace-task-search').addEventListener('input', () => renderTaskList(true));
+  if (onReturnToChat) {
+    const button = $('return-to-chat');
+    button.hidden = false;
+    button.addEventListener('click', () => onReturnToChat(taskId), { signal });
+  }
+  $('refresh').addEventListener('click', () => { manualRefreshPending = true; void poll(); });
+  $('follow').addEventListener('click', () => {
+    follow = !follow;
+    if (follow) {
+      lastTimelineEventId = null;
+      expandedId = null;
+    }
+    updateFollow();
+    render();
+  });
   $('filter-toggle').addEventListener('click', () => {
     const expanded = $('filter-toggle').getAttribute('aria-expanded') === 'true';
     $('filter-toggle').setAttribute('aria-expanded', String(!expanded)); $('extra-filters').hidden = expanded;
   });
-  for (const button of document.querySelectorAll('[data-kind]')) button.addEventListener('click', () => {
+  for (const button of root.querySelectorAll('[data-kind]')) button.addEventListener('click', () => {
     category = button.dataset.kind;
-    for (const other of document.querySelectorAll('[data-kind]')) other.setAttribute('aria-pressed', String(other === button));
+    for (const other of root.querySelectorAll('[data-kind]')) other.setAttribute('aria-pressed', String(other === button));
     render();
   });
-  for (const id of ['event-search', 'activity-search', 'source-filter', 'session-filter']) $(id).addEventListener(id.endsWith('filter') ? 'change' : 'input', render);
+  for (const id of ['event-search', 'activity-search', 'source-filter', 'session-filter', 'tool-result-filter']) $(id).addEventListener(id.endsWith('filter') ? 'change' : 'input', render);
   $('clear-filters').addEventListener('click', () => {
     category = 'all';
-    for (const id of ['event-search', 'source-filter', 'session-filter']) $(id).value = '';
-    for (const button of document.querySelectorAll('[data-kind]')) button.setAttribute('aria-pressed', String(button.dataset.kind === 'all'));
+    for (const id of ['event-search', 'source-filter', 'session-filter', 'tool-result-filter']) $(id).value = '';
+    for (const button of root.querySelectorAll('[data-kind]')) button.setAttribute('aria-pressed', String(button.dataset.kind === 'all'));
     render();
   });
+  copyJsonButton.addEventListener('click', copyDetailJson);
   bindTabs('[data-detail]', button => { detailView = button.dataset.detail; $('detail-content').setAttribute('aria-labelledby', button.id); renderDetail(rows); });
   bindTabs('[data-activity]', button => { activityView = button.dataset.activity; $('activity-content').setAttribute('aria-labelledby', button.id); renderActivities(collectActivities(events)); });
-  for (const id of ['health', 'timing']) {
-    for (const anchor of document.querySelectorAll('a[href="#' + id + '"]')) anchor.addEventListener('click', () => { $(id).open = true; });
+  for (const id of ['health']) {
+    for (const anchor of root.querySelectorAll('a[href="#' + id + '"]')) anchor.addEventListener('click', () => { $(id).open = true; });
   }
-  for (const anchor of document.querySelectorAll('[data-nav-tab]')) anchor.addEventListener('click', () => $('tab-' + anchor.dataset.navTab).click());
+  if (embedded) {
+    for (const anchor of root.querySelectorAll('a[href^="#"]')) anchor.addEventListener('click', event => {
+      event.preventDefault();
+      $(anchor.getAttribute('href').slice(1))?.scrollIntoView({ block: 'start' });
+    });
+  }
   render();
   void poll();
   // This timer queries local observations only. It never resumes the Worker.
-  setInterval(() => { if (!document.hidden) void poll(); }, 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) void poll(); });
+  const refresh = () => { if (!document.hidden) void poll(); };
+  const timer = setInterval(refresh, 1000);
+  document.addEventListener('visibilitychange', refresh, { signal });
+  signal?.addEventListener('abort', () => clearInterval(timer), { once: true });
+  return { refresh };
 }
 
-// Trace is independently installable. Both pages share only this local appearance preference.
+// The standalone page keeps its own appearance control.
 function bindAppearance() {
   const root = document.documentElement;
   if (!root) return;
@@ -879,7 +1694,7 @@ function bindAppearance() {
   window.addEventListener('storage', event => { if (event.key === key) apply(event.newValue); });
 }
 
-if (typeof document !== 'undefined') {
+if (typeof document !== 'undefined' && document.getElementById('trace-app')) {
   bindAppearance();
   startTracePage();
 }

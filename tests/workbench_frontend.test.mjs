@@ -46,6 +46,21 @@ test('appearance persists and follows changes made in another tab', () => {
   assert.equal(get('appearance')['aria-pressed'], 'false');
 });
 
+test('returning from Trace opens the selected task conversation', async () => {
+  const { get, run, storage } = workbench();
+  get('workbench').classList = { remove() {} };
+  get('chat-title').focus = () => {};
+  get('task-chat-tab').focus = () => {};
+  run(`selected = displayedTask = 'task-a'; taskModule = 'trace';
+    tasks = [{ id: 'task-a' }];
+    refresh = async () => { tasks.push({ id: 'task-b', mergedTaskIds: ['draft-b'] }); };
+    render = () => { displayedTask = selected; };`);
+  await run("returnToTaskChat('draft-b')");
+  assert.equal(run('displayedTask'), 'task-b');
+  assert.equal(run('taskModule'), 'chat');
+  assert.equal(storage.get('sa-selected-task'), 'task-b');
+});
+
 test('CODING defects are listed without starting work until the approval form is submitted', async () => {
   const { run, get } = workbench();
   run(`let calls = []; let opened;

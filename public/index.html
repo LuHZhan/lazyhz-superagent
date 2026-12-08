@@ -42,6 +42,7 @@
       <p class="rail-nav-label">WORKSPACE</p>
       <nav class="app-dock" aria-label="工作台导航">
         <button id="go-home" type="button" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>工作台</span></button>
+        <a id="rail-trace" href="/trace" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-trace"></use></svg><span>Trace</span></a>
         <a href="/architecture"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>架构图</span></a>
         <button id="waiting-tasks" title="等待回复的任务"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg><span>等待回复</span><small id="waiting-count"></small></button>
       </nav>
@@ -119,9 +120,13 @@
         <button id="thread-home" type="button" class="icon-btn" aria-label="返回首页" title="返回首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg></button>
         <div class="chat-heading" id="task-heading" hidden><small id="issue"></small><span id="status" class="badge" hidden></span><span id="current-title"></span></div>
         <button type="button" id="show-materials" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg><span id="material-label">任务材料</span></button>
-        <a id="task-trace" href="/trace" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-trace"></use></svg>执行记录</a>
         <details id="thread-info" hidden><summary>会话信息</summary><code id="thread-id"></code><small id="task-delivery-mode" hidden></small></details>
       </header>
+      <div id="task-tabs" class="task-tabs" role="tablist" aria-label="任务模块" hidden>
+        <button type="button" id="task-chat-tab" role="tab" aria-selected="true" aria-controls="task-chat-panel">Chat</button>
+        <button type="button" id="task-trace-tab" role="tab" aria-selected="false" aria-controls="task-trace-panel" tabindex="-1">Trace</button>
+      </div>
+      <div id="task-chat-panel" role="tabpanel" aria-labelledby="task-chat-tab">
       <div class="transcript" id="transcript" tabindex="0" aria-label="消息历史">
         <div class="reading-column">
           <h2 id="chat-title" tabindex="-1">任务对话</h2>
@@ -171,6 +176,16 @@
           </div>
         </div>
       </footer>
+      </div>
+      <section id="task-trace-panel" class="task-trace-panel" role="tabpanel" aria-labelledby="task-trace-tab" tabindex="-1" hidden>
+        <div id="task-trace-content"></div>
+        <p id="task-trace-status" role="status" hidden></p>
+        <div id="task-trace-fallback" hidden>
+          <button id="task-trace-retry" type="button">重试</button>
+          <a id="task-trace" href="/trace">独立打开 Trace</a>
+          <button id="task-trace-back" type="button">返回 Chat</button>
+        </div>
+      </section>
     </section>
   </main>
   <dialog id="create" aria-labelledby="create-title">

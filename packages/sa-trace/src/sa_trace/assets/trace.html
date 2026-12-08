@@ -10,60 +10,157 @@
   <script type="module" src="/trace.js"></script>
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar" aria-label="Trace 导航">
-    <a class="brand" href="/" aria-label="SuperAgent 工作台"><svg viewBox="0 0 56 56" aria-hidden="true"><path d="M32 8H21c-11 0-15 13-5 17l9 4c10 4 6 17-4 17H8M26 46 42 11l9 35M33 33h15"/></svg>SuperAgent</a>
-    <nav class="nav" aria-label="页面导航">
-      <a aria-label="任务工作台" title="任务工作台" href="/"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg><span>任务工作台</span></a>
-      <a aria-label="阶段耗时" title="阶段耗时" href="#timing"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3v18h17M8 6h7m-4 5h9M8 16h5"/></svg><span>阶段耗时</span></a>
-      <a aria-label="执行记录" title="执行记录" href="#trace"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span>执行记录</span></a>
-      <a aria-label="文件活动" title="文件活动" href="#activities" data-nav-tab="files"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h7l2 2h9v13H3z"/></svg><span>文件活动</span></a>
-      <a aria-label="会话关系" title="会话关系" href="#activities" data-nav-tab="sessions"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 8v8m2-9 8 4m-8 6 8-4M8 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0M8 19a2 2 0 1 1-4 0 2 2 0 0 1 4 0M20 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></svg><span>会话关系</span></a>
-    </nav>
-    <div class="sidebar-bottom"><strong>本地只读</strong><span id="runtime-mode">正在连接</span><a href="#health">采集状态</a></div>
+<svg class="symbol-library" aria-hidden="true"><defs>
+  <symbol id="i-logo" viewBox="0 0 24 24"><path d="m5 7 7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.4"/><rect x="14" y="4" width="6" height="6" rx="1.4"/><rect x="4" y="14" width="6" height="6" rx="1.4"/><rect x="14" y="14" width="6" height="6" rx="1.4"/></symbol>
+  <symbol id="i-trace" viewBox="0 0 24 24"><path d="M5 4v16M5 7h7M5 17h7M12 7l4 5-4 5M16 12h4"/><circle cx="5" cy="7" r="2"/><circle cx="5" cy="17" r="2"/></symbol>
+  <symbol id="i-architecture" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8M8 16h6"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5h7l2 3h9v12H3V7z"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-tool" viewBox="0 0 24 24"><path d="m4 17 8-8a5 5 0 0 1 6-6l-3 3 3 3 3-3a5 5 0 0 1-6 6l-8 8-3-3z"/></symbol>
+  <symbol id="i-token" viewBox="0 0 24 24"><path d="m12 3 8 4v10l-8 4-8-4V7zM4 7l8 4 8-4M12 11v10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5h16l-6 7v6l-4 2v-8z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 11l3 3 5-5"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 24 24"><rect x="5" y="7" width="14" height="13" rx="4"/><path d="M12 3v4M9 12v2M15 12v2M10 17h4M2 12v4M22 12v4"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></symbol>
+  <symbol id="i-error" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="m10 13 4-4M7 15l-1 1a4 4 0 0 0 6 6l4-4a4 4 0 0 0 0-6M17 9l1-1a4 4 0 0 0-6-6L8 6a4 4 0 0 0 0 6" transform="translate(0 -1)"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/></symbol>
+  <symbol id="i-replay" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1 7M3 4v6h6"/></symbol>
+</defs></svg>
+<div class="app" id="trace-app">
+  <div class="trace-sidebar">
+  <aside class="sidebar" id="trace-sidebar-content" aria-label="Trace 导航">
+    <a class="brand" href="/" aria-label="SuperAgent 工作台"><span class="brandmark"><svg class="trace-icon" aria-hidden="true"><use href="#i-logo"/></svg></span><span>LazyHz<small>SUPERAGENT</small></span></a>
+    <div><p class="nav-label">WORKSPACE</p><nav class="nav" aria-label="页面导航">
+      <a href="/?home=1" aria-label="工作台" title="工作台"><svg class="trace-icon" aria-hidden="true"><use href="#i-grid"/></svg><span>工作台</span></a>
+      <a class="active" aria-current="page" aria-label="Trace" title="Trace"><svg class="trace-icon" aria-hidden="true"><use href="#i-trace"/></svg><span>Trace</span><span id="sidebar-event-count"></span></a>
+      <a href="/architecture" aria-label="架构图" title="架构图"><svg class="trace-icon" aria-hidden="true"><use href="#i-architecture"/></svg><span>架构图</span></a>
+    </nav></div>
+    <section class="trace-task-browser" aria-labelledby="trace-task-list-heading">
+      <div class="trace-task-list-head"><h2 id="trace-task-list-heading">任务列表</h2><span id="trace-task-count" class="muted" aria-live="polite"></span></div>
+      <div class="trace-task-filters" role="group" aria-label="按任务状态筛选">
+        <button type="button" data-task-filter="all" aria-pressed="true">全部<span id="trace-task-count-all"></span></button>
+        <button type="button" data-task-filter="running" aria-pressed="false">进行中<span id="trace-task-count-running"></span></button>
+        <button type="button" data-task-filter="failed" aria-pressed="false">失败<span id="trace-task-count-failed"></span></button>
+        <button type="button" data-task-filter="completed" aria-pressed="false">成功<span id="trace-task-count-completed"></span></button>
+      </div>
+      <label class="search-box trace-task-search"><svg class="control-icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">搜索任务标题或编号</span><input id="trace-task-search" type="search" placeholder="搜索标题或编号…" autocomplete="off"></label>
+      <ul id="trace-task-list" class="trace-task-list" aria-label="可选任务"><li class="trace-task-list-note">正在读取任务…</li></ul>
+    </section>
+    <details class="task-card" id="trace-task-context" hidden>
+      <summary class="muted small">任务上下文</summary>
+      <h3 id="sidebar-task-title">等待连接</h3>
+      <span class="mono small muted" id="sidebar-task-ref"></span>
+      <dl class="task-meta">
+        <div><dt>执行模式</dt><dd id="runtime-mode">正在连接</dd></div>
+        <div><dt>Router</dt><dd id="sidebar-router">—</dd></div>
+        <div><dt>任务状态</dt><dd id="sidebar-task-status">—</dd></div>
+      </dl>
+      <div id="sidebar-repos"></div>
+    </details>
+    <div class="sidebar-bottom"><strong>本地只读</strong><a href="#health">采集状态</a></div>
   </aside>
+  <button class="trace-sidebar-toggle" id="trace-sidebar-toggle" type="button" aria-controls="trace-sidebar-content" aria-expanded="true" aria-label="收起左侧面板" title="收起左侧面板"><svg class="trace-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+  </div>
   <main class="main">
     <header class="topbar">
-      <strong>Trace</strong>
-      <label class="sr-only" for="task-select">切换任务</label>
-      <select id="task-select"><option value="">选择任务</option></select>
-      <span id="sync-status">等待数据</span>
-      <button id="appearance" type="button" aria-label="深色外观" aria-pressed="false" title="切换深色外观"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor"/></svg></button>
-      <button id="refresh" class="btn"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.5 6M20 4v6h-6"/></svg>刷新</button>
-      <button id="follow" class="btn primary" aria-pressed="true"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4v16l12-8Z"/></svg><span id="follow-label">暂停跟随</span></button>
+      <div class="crumb"><svg class="trace-icon" aria-hidden="true"><use href="#i-grid"/></svg><span>LazyHz SuperAgent</span><svg class="trace-icon" aria-hidden="true"><use href="#i-chevron"/></svg><strong>Trace</strong></div>
+      <div class="top-meta">
+        <span id="sync-status">等待数据</span>
+        <button id="return-to-chat" type="button" hidden>返回 Chat</button>
+        <a id="standalone-trace" href="/trace" target="_blank" rel="noopener" hidden>独立打开 ↗</a>
+      </div>
     </header>
-    <section class="page-heading" aria-labelledby="page-title">
-      <h1 id="page-title">执行轨迹</h1><span id="task-status" class="status-pill">等待连接</span>
+    <p id="trace-task-empty" class="panel empty" role="status" hidden>没有匹配的任务。试试更换状态或清空搜索。</p>
+    <section id="overview" class="page-heading" aria-labelledby="page-title">
+      <div><div class="eyebrow">EXECUTION TRACE</div><h1 id="page-title">执行轨迹</h1>
+        <div class="heading-sub"><span id="task-status" class="status-pill">等待连接</span><span class="mono" id="task-ref"></span><span id="sidebar-sessions">—</span><span id="turn-count">—</span></div>
+      </div>
+      <div class="toolbar">
+        <button id="appearance" type="button" aria-label="深色外观" aria-pressed="false" title="切换深色外观"><svg class="trace-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17Z" fill="currentColor"/></svg></button>
+        <button id="refresh" class="btn primary"><svg class="trace-icon" aria-hidden="true"><use href="#i-replay"/></svg>刷新</button>
+        <button id="follow" class="btn" aria-pressed="true"><svg class="trace-icon" aria-hidden="true"><use href="#i-trace"/></svg><span id="follow-label">暂停跟随</span></button>
+        <button id="fold-diagnostics" class="btn" type="button" aria-pressed="false" aria-controls="timeline">折叠诊断</button>
+        <button id="filter-toggle" class="btn" aria-expanded="false" aria-controls="extra-filters"><svg class="trace-icon" aria-hidden="true"><use href="#i-filter"/></svg>筛选</button>
+      </div>
     </section>
     <p id="stat-result-note" class="banner error" hidden></p>
     <div id="connection-error" class="banner error" role="status" hidden></div>
     <div id="collection-status" class="banner" role="status">正在读取采集状态…</div>
     <section class="stats" aria-label="当前已加载记录的统计">
-      <span title="最早至最晚事件，包含等待">观察跨度 <b id="stat-duration">—</b></span>
-      <span>会话 <b id="sidebar-sessions">—</b></span>
-      <span title="按 Session 和 Turn 去重，原始事件另计"><b id="turn-count">—</b></span>
-      <span>工具调用 <b id="stat-tools">—</b></span>
-      <span title="各会话最近一次上报的累计值，可能包含历史用量">会话 Token <b id="stat-tokens">—</b></span>
-      <a id="stat-errors" href="#trace"></a>
+      <article class="stat"><div class="stat-label"><svg class="trace-icon" aria-hidden="true"><use href="#i-check"/></svg>任务结果</div><div class="stat-value" id="stat-result">—</div><div class="stat-note" id="stat-result-caption"></div></article>
+      <article class="stat"><div class="stat-label"><svg class="trace-icon" aria-hidden="true"><use href="#i-clock"/></svg>执行时长</div><div class="stat-value" id="stat-duration">—</div><div class="stat-note" id="stat-duration-note">已观测阶段跨度 · 含用户等待</div><span class="stat-chart" id="duration-chart"></span></article>
+      <article class="stat"><div class="stat-label"><svg class="trace-icon" aria-hidden="true"><use href="#i-tool"/></svg>工具调用</div><div class="stat-value"><span id="stat-tools">—</span><em>次</em></div><div class="stat-note tool-stat-note"><span>每次调用计一次，含失败</span><span id="stat-errors" class="tool-stat-errors" hidden></span><button class="tool-stat-link" type="button" id="show-tool-events" aria-controls="timeline" hidden>查看工具事件</button></div></article>
+      <article class="stat"><div class="stat-label"><svg class="trace-icon" aria-hidden="true"><use href="#i-token"/></svg>Token</div><span class="stat-tag">会话累计</span><div class="stat-value" id="stat-tokens">—</div><div class="stat-note" id="stat-cache"></div><span class="stat-chart" id="token-chart"></span></article>
     </section>
-    <details id="timing" class="timeline-scale" open>
-      <summary><span class="phase-heading">阶段耗时</span><span class="scale-top"><span id="scale-start"></span><span id="scale-end"></span></span></summary>
-      <div id="timeline-lanes"></div>
-      <details class="measurement"><summary>计时说明</summary>
-        <p>各行共用时间轴，重叠区间不能相加。缺少边界时不计算时长。</p>
-        <p>等待回复包含阅读、思考和编辑。浏览器按输入事件估算编辑活动，间隔超过 5 秒或失焦即分段，每次答复最多保留最近 128 段。<span id="editing-status"></span></p>
-      </details>
-    </details>
     <div class="workspace">
-      <section class="panel" id="trace" aria-labelledby="timeline-heading"><div class="panel-head"><div class="panel-title"><h2 id="timeline-heading">执行记录</h2><span class="count" id="event-count">0 条原始事件</span></div><button id="raw-toggle" class="chip" aria-pressed="false">查看原始事件</button></div>
-        <div class="filter-bar"><div class="filter-chips" role="group" aria-label="事件类别筛选"><button class="chip" data-kind="all" aria-pressed="true">全部</button><button class="chip" data-kind="router" aria-pressed="false">Router</button><button class="chip" data-kind="worker" aria-pressed="false">Worker</button><button class="chip" data-kind="tool" aria-pressed="false">工具</button><button class="chip" data-kind="permission" aria-pressed="false">权限</button><button class="chip" data-kind="model" aria-pressed="false">请求诊断</button><button class="chip" data-kind="error" aria-pressed="false">错误</button></div><label class="search-box"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg><span class="sr-only">搜索事件、命令或内容</span><input id="event-search" type="search" placeholder="搜索事件…" autocomplete="off"></label><button id="filter-toggle" class="btn" aria-expanded="false" aria-controls="extra-filters"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M10 18h4"/></svg>筛选</button></div>
+      <section class="panel" id="trace" aria-labelledby="timeline-heading">
+        <div class="panel-head">
+          <div class="panel-title"><svg class="trace-icon" aria-hidden="true"><use href="#i-trace"/></svg><h2 id="timeline-heading">执行时间线</h2><span class="count" id="event-count">0 条原始事件</span></div>
+          <div class="panel-title">
+            <select id="timing-mode" aria-label="时间轴计时模式">
+              <option value="elapsed">含用户等待</option>
+              <option value="processing">仅处理耗时</option>
+            </select>
+            <button id="raw-toggle" class="chip" aria-pressed="false">查看原始事件</button>
+          </div>
+        </div>
+        <section id="timing" class="timeline-scale" aria-label="阶段耗时">
+          <div id="scale-ticks" class="scale-top"></div>
+          <div id="timeline-lanes"></div>
+          <div class="scale-foot">
+            <div class="legend"><span><i></i>程序</span><span><i class="teal"></i>工具</span><span><i class="purple"></i>权限</span><span><i class="amber"></i>等待</span></div>
+            <div class="timing-actions">
+              <button id="phase-tracks" type="button" aria-pressed="false" aria-controls="timeline-lanes" hidden>完整轨道</button>
+              <button class="chip" id="phase-reset" type="button" hidden>返回全局</button>
+              <details id="timing-note" class="measurement"><summary>计时说明</summary>
+                <p id="scale-range"></p><p>主轨道展示 SA 分派、Worker 和权限流程。权限流程同时显示权限解释及等待回复。完整轨道按活动类型分别显示。短线表示短事件，数字表示邻近区间数，点击可看明细或放大。</p>
+                <p>各行共用时间轴。重叠区间不相加，缺少边界时不估时。仅处理耗时压缩排队、等待回复和无处理记录的空档。</p>
+                <p>等待回复包含阅读、思考和编辑。编辑时间来自浏览器输入活动估算。<span id="editing-status"></span></p>
+              </details>
+            </div>
+          </div>
+          <section id="phase-group" class="phase-group" aria-labelledby="phase-group-heading" hidden>
+            <div class="phase-group-head">
+              <div aria-live="polite"><h3 id="phase-group-heading" tabindex="-1"></h3><p id="phase-group-range" class="muted"></p></div>
+              <button class="chip" id="phase-zoom" type="button">放大这段</button>
+            </div>
+            <div id="phase-group-items" class="phase-group-items"></div>
+          </section>
+        </section>
+        <div class="filter-bar"><div class="filter-chips" role="group" aria-label="事件类别筛选"><button class="chip" data-kind="all" aria-pressed="true">全部</button><button class="chip" data-kind="router" aria-pressed="false">Router</button><button class="chip" data-kind="worker" aria-pressed="false">Worker</button><button class="chip" data-kind="tool" aria-pressed="false">工具</button><button class="chip" data-kind="permission" aria-pressed="false">权限</button><button class="chip" data-kind="model" aria-pressed="false">请求诊断</button><button class="chip" data-kind="error" aria-pressed="false">错误</button></div><label class="search-box"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg><span class="sr-only">搜索事件、命令或内容</span><input id="event-search" type="search" placeholder="搜索事件…" autocomplete="off"></label></div>
+        <div id="tool-result-controls" class="filter-extra" hidden>
+          <label for="tool-result-filter">工具结果</label>
+          <select id="tool-result-filter">
+            <option value="">全部结果</option>
+            <option value="success">成功</option>
+            <option value="failure">失败</option>
+          </select>
+        </div>
         <div id="extra-filters" class="filter-extra" hidden><label for="source-filter">来源</label><select id="source-filter"><option value="">全部来源</option></select><label for="session-filter">Session</label><select id="session-filter"><option value="">全部会话</option></select></div>
         <div id="filter-summary" class="filter-summary" hidden><span id="filter-text"></span><button id="clear-filters">清空筛选</button></div>
-        <div class="timeline" id="timeline" aria-label="可点击的事件列表" tabindex="0"><p class="empty">请选择任务。此页面不会创建或恢复任务。</p></div><div class="timeline-footer"><span id="visible-count">0 条事件</span><span id="follow-state">自动跟随已开启</span></div>
+        <div class="timeline" id="timeline" aria-label="可点击的事件列表" tabindex="0"><p class="empty">请选择任务。此页面不会创建或恢复任务。</p></div><div class="timeline-footer"><span id="visible-count">0 条事件</span><progress id="event-match-meter" aria-label="当前筛选匹配比例" value="0" max="1"></progress><span id="follow-state">自动跟随已开启</span></div>
       </section>
-      <section class="panel detail-panel" aria-labelledby="detail-heading"><div class="detail-header"><div class="detail-kicker"><span>事件详情</span><span id="detail-id" class="mono"></span></div><div class="detail-title"><h2 id="detail-heading" tabindex="-1">选择事件</h2></div><div class="detail-sub" id="detail-sub"></div></div><div class="detail-tabs" role="tablist" aria-label="事件详情格式"><button id="detail-tab-summary" class="tab" role="tab" aria-selected="true" aria-controls="detail-content" data-detail="summary">摘要</button><button id="detail-tab-io" class="tab" role="tab" aria-selected="false" aria-controls="detail-content" data-detail="io" tabindex="-1">输入 / 输出</button><button id="detail-tab-json" class="tab" role="tab" aria-selected="false" aria-controls="detail-content" data-detail="json" tabindex="-1">原始 JSON</button></div><div id="detail-content" class="detail-content" role="tabpanel" tabindex="0" aria-labelledby="detail-tab-summary"><p class="empty">查看参数、结果和实际来源。</p></div><div class="detail-footer"><span>已过滤敏感字段</span><span id="detail-time" class="mono"></span></div></section>
+      <section class="panel detail-panel" aria-labelledby="detail-heading"><div class="detail-header"><div class="detail-kicker"><span>事件详情</span><span id="detail-id" class="mono"></span></div><div class="detail-title"><span id="detail-icon" aria-hidden="true"></span><h2 id="detail-heading" tabindex="-1">选择事件</h2></div><div class="detail-sub" id="detail-sub"></div></div><div class="detail-tabs" role="tablist" aria-label="事件详情格式"><button id="detail-tab-summary" class="tab" role="tab" aria-selected="true" aria-controls="detail-content" data-detail="summary">摘要</button><button id="detail-tab-io" class="tab" role="tab" aria-selected="false" aria-controls="detail-content" data-detail="io" tabindex="-1">输入 / 输出</button><button id="detail-tab-json" class="tab" role="tab" aria-selected="false" aria-controls="detail-content" data-detail="json" tabindex="-1">原始 JSON</button></div>
+        <div id="detail-json-actions" class="detail-json-actions" hidden>
+          <span id="detail-copy-status" role="status"></span>
+          <button id="detail-copy-json" type="button" aria-label="复制原始 JSON" title="复制原始 JSON">
+            <svg class="trace-icon" aria-hidden="true"><use href="#i-copy"/></svg>
+          </button>
+        </div>
+        <div id="detail-content" class="detail-content" role="tabpanel" tabindex="0" aria-labelledby="detail-tab-summary"><p class="empty">查看参数、结果和实际来源。</p></div><div class="detail-footer"><span>已过滤敏感字段</span><span id="detail-time" class="mono"></span></div>
+      </section>
     </div>
-    <section class="panel bottom-panel" id="activities" aria-label="相关活动"><div class="bottom-head"><div class="bottom-tabs" role="tablist" aria-label="活动分类"><button class="tab" id="tab-files" role="tab" aria-selected="true" aria-controls="activity-content" data-activity="files">文件活动 <span class="count" id="count-files">0</span></button><button class="tab" id="tab-commands" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="commands" tabindex="-1">命令执行 <span class="count" id="count-commands">0</span></button><button class="tab" id="tab-permissions" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="permissions" tabindex="-1">权限记录 <span class="count" id="count-permissions">0</span></button><button class="tab" id="tab-sessions" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="sessions" tabindex="-1">会话关系 <span class="count" id="count-sessions">0</span></button></div><label class="search-box"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg><span class="sr-only">搜索活动记录</span><input id="activity-search" type="search" placeholder="搜索记录…" autocomplete="off"></label></div><div id="activity-content" class="bottom-content" role="tabpanel" tabindex="0" aria-labelledby="tab-files"><p class="empty">尚未观察到文件活动。</p></div></section>
+    <section class="panel bottom-panel" id="activities" aria-label="相关活动"><div class="bottom-head"><div class="bottom-tabs" role="tablist" aria-label="活动分类"><button class="tab" id="tab-files" role="tab" aria-selected="true" aria-controls="activity-content" data-activity="files"><svg class="trace-icon" aria-hidden="true"><use href="#i-file"/></svg>文件活动 <span class="count" id="count-files">0</span></button><button class="tab" id="tab-commands" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="commands" tabindex="-1"><svg class="trace-icon" aria-hidden="true"><use href="#i-terminal"/></svg>命令执行 <span class="count" id="count-commands">0</span></button><button class="tab" id="tab-permissions" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="permissions" tabindex="-1"><svg class="trace-icon" aria-hidden="true"><use href="#i-shield"/></svg>权限记录 <span class="count" id="count-permissions">0</span></button><button class="tab" id="tab-sessions" role="tab" aria-selected="false" aria-controls="activity-content" data-activity="sessions" tabindex="-1"><svg class="trace-icon" aria-hidden="true"><use href="#i-link"/></svg>会话关系 <span class="count" id="count-sessions">0</span></button></div><label class="search-box"><svg class="control-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"/></svg><span class="sr-only">搜索活动记录</span><input id="activity-search" type="search" placeholder="搜索记录…" autocomplete="off"></label></div><div id="activity-content" class="bottom-content" role="tabpanel" tabindex="0" aria-labelledby="tab-files"><p class="empty">尚未观察到文件活动。</p></div></section>
     <details class="health-panel" id="health"><summary>采集状态与统计口径</summary>
       <p>任务 ID <code id="task-id"></code></p><p id="health-detail">尚未取得状态。</p>
       <p id="stat-token-note"></p>

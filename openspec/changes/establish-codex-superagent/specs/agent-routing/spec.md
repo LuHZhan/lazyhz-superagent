@@ -30,6 +30,11 @@ SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口
 - WHEN 用户直接打开工作台或 `/trace?task=<Task ID>`，没有本地访问密钥或 Authorization 请求头
 - THEN 页面可以读取对应业务和轨迹数据；同一端口的后台重启后仍可使用原 URL，不要求重新领取密钥。Trace 的查询保持只读。
 
+#### Scenario: 在选中的任务内打开 Trace
+- GIVEN 工作台已选中任务，Trace 扩展已安装并启用，页面处于真实数据模式
+- WHEN 用户切换到顶部 Trace 标签
+- THEN 展示当前 Task 实际采集的统计、阶段时间线、事件详情和相关活动。切回 Chat 保留原对话和草稿，切换 Task 不串用轨迹。扩展不可用时任务对话可独立工作。
+
 #### Scenario: 保留本地来源限制
 - WHEN 请求 Host 不匹配服务地址和端口，或 API 请求携带的 Origin 与服务 origin 不一致
 - THEN SA SHALL 拒绝该请求；移除访问密钥不得改变本机监听地址或允许跨来源请求。

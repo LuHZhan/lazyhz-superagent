@@ -401,6 +401,52 @@ dialog input, dialog textarea { margin-top: 4px; }
 @media(max-width:600px) { .reply-help > span { display: none; } }
 @media(max-width:600px) { .chat-header { flex-wrap: wrap; gap: 6px; } }
 
+#detail { grid-template-rows: auto auto minmax(0, 1fr); }
+#task-chat-panel { grid-row: 3; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.task-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-height: 38px;
+  padding-inline: 16px;
+  border-bottom: 1px solid var(--line);
+  position: relative;
+}
+.task-tabs button {
+  min-width: 64px;
+  padding: 4px 10px;
+  color: var(--secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font-size: 14px;
+}
+.task-tabs button:hover { background: var(--mist); }
+.task-tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; }
+.task-tabs::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 16px;
+  width: 64px;
+  height: 2px;
+  background: var(--accent);
+}
+.task-trace-panel { position: relative; min-height: 0; min-width: 0; overflow: auto; background: light-dark(#f6f8fc,#111214); }
+#workbench:has(#detail[data-module=trace]:not([hidden])) { grid-template-columns: minmax(0,1fr); padding: 0; }
+#workbench:has(#detail[data-module=trace]:not([hidden])) > .rail { display: none; }
+#detail[data-module=trace] { grid-template-rows: minmax(0,1fr); border: 0; border-radius: 0; box-shadow: none; }
+#detail[data-module=trace] > :is(.chat-header, .task-tabs) { display: none; }
+#task-trace-status, #task-trace-fallback { margin: 16px; }
+#task-trace-fallback > :not(:first-child) { margin-left: 12px; }
+#task-chat-panel:not([hidden]) { animation: task-chat-enter 180ms ease-out; }
+.task-trace-panel:not([hidden]) { animation: task-trace-enter 180ms ease-out; }
+@keyframes task-chat-enter { from { translate: -10px; opacity: .6; } to { translate: 0; opacity: 1; } }
+@keyframes task-trace-enter { from { translate: 10px; opacity: .6; } to { translate: 0; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  #task-chat-panel:not([hidden]), .task-trace-panel:not([hidden]) { animation: none; }
+}
+
 /* The workbench and task rail use the palette and component sizing of the Trace template. */
 .chat-page :is(.rail,.start-page,#coding-review) {
   --canvas: light-dark(#f6f8fc,#11151e);

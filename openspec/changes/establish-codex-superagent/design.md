@@ -144,6 +144,7 @@ Worker 用 `workspace_read` 或获准的容器命令核实实现，再在确有�
 - **待答契约**：task.waiting 带 questionId/questionAt/questionKind；questionAt 来自已保存 messages.at。task.reply 显式提供 questionId/receivedAt；若问题跨重启，允许从持久问题恢复等待起点，不补造旧模型结束时间。worker.reconciled 的 originalEndAt=null。
 - **编辑契约**：回复 POST 可选 `editing:{intervals:[{startAt,endAt}]}`，epoch 毫秒，最多 128 个有限、非负、有序、不重叠区间，范围限定问题发布到答复接收（容许 5 秒客户端钟差并截断）。合法数据发 task.editing，带 durationMs、measurement=browser_reported、estimated=true。前端按输入活动、失焦、隐藏和空闲分段，不采集按键内容；非法/缺失数据忽略，重复答复不重复记录，editing 不参与业务幂等比较。
 - **展示边界**：等待包含阅读思考，编辑是浏览器观测估算，两者不计为 Worker 推理；阶段重叠保持重叠，不相加冒充总耗时。旧 capture 的未闭合执行不持续增长；无开始/结束标成缺失或未知。历史消息可聚合，历史不存在的编辑区间保持缺失。
+- **工作台入口**：Trace 可用时，工作台在任务对话中提供入口。首次打开 Trace 才加载扩展资源，并在 Shadow DOM 中复用独立页的样式、渲染和分页读取。任务列表读取 `/api/state` 的真实任务及状态。换任务时重置事件游标和筛选，丢弃已过期的轮询响应。从工作台内返回 Chat 时，由工作台打开当前 Trace 所选任务的对话并暂停 Trace 轮询。独立访问、服务端来源检查和采集边界沿用原契约。
 
 ## WORKER-01：顶层 Worker 与独占 Runtime（2026-12-03）
 
