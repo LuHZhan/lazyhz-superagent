@@ -121,7 +121,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             merge = data.get("mergeMode", "review")
             if workspace not in ("clone", "worktree") or merge not in ("review", "auto"):
                 raise ValueError("工作区模式或 MR 交付方式无效")
-            if workspace == "worktree" and not (getattr(app.workspace_tools, "worktree_enabled", False)):
+            if workspace == "worktree" and not (app.workspace_tools and app.workspace_tools.worktree_enabled):
                 raise ValueError("当前后台未启用 Docker worktree 工作区")
             if merge == "auto":
                 raise ValueError("当前 CODING 接入尚未核验自动合并条件，请选择人工 Review")

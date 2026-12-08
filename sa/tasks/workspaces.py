@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import deque
 from dataclasses import asdict
 from pathlib import Path
+from threading import Condition, Event
+from typing import TYPE_CHECKING
 
-from ..repositories import Repository, RepositoryCatalog, prepare_worktree
+from ..repositories import Repository, RepositoryCatalog, Worktree, prepare_worktree
+from ..repositories.git import WorktreeLockBusy
 from ..sources.trigger import Trigger
 from .permissions import TaskPermissions
 from .store import Store, identifier
 
+if TYPE_CHECKING:
+    from .service import Run
+
 PREPARE = "sa:prepare"
 FEEDBACK = "sa:workspace"
+
+
+class _PreparationDeferred(Exception):
+    """The preparation was paused, requeued on shutdown, or needs authorization."""
 
 
 def _config_identity(repo: Repository) -> str:
@@ -29,6 +40,14 @@ class TaskWorkspaces:
         self.clone_root: Path | None = None
         self.prepare_environment = None
         self.permissions = TaskPermissions(store, self._repositories)
+        self._preparation_changed = Condition()
+        self._preparations: dict[Path, deque[str]] = {}
+        self._stopping = Event()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        with self._preparation_changed:
+            self._preparation_changed.notify_all()
 
     def _repositories(self, task: sqlite3.Row) -> dict[str, Repository]:
         project = self.source_projects.get(task["source_instance"])
@@ -127,7 +146,7 @@ class TaskWorkspaces:
         else:
             db.execute("""INSERT INTO repository_requests(task_id,repo_id,reason,status,config,access,workspace_kind,request_cursor)
                           VALUES (?,?,?,'preparing',?,?,?,?)""", (task_id, repo_id, reason, _config_identity(repo),
-                          access, "clone" if self.clone_root else "worktree", cursor))
+                          access, task["workspace_kind"] or ("clone" if self.clone_root else "worktree"), cursor))
         current = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?", (task_id, repo_id)).fetchone()
         if self._permitted(db, task, repo, current):
             self._enqueue(db, task, PREPARE, repo_id)
@@ -161,15 +180,74 @@ class TaskWorkspaces:
         self.permissions.decide(db, task, repo, request["access"], approved)
         self._enqueue(db, task, PREPARE if approved else FEEDBACK, repo_id if approved else message)
 
-    def prepare(self, run) -> None:
+    def _active_preparation(self, db: sqlite3.Connection, run: Run) -> sqlite3.Row | None:
+        task = db.execute("SELECT * FROM tasks WHERE id=?", (run.task["id"],)).fetchone()
+        if task is None or task["run_id"] != run.id:
+            return None
+        if task["status"] == "running" and not self._stopping.is_set():
+            return task
+        db.execute("UPDATE events SET state='ready' WHERE run_id=?", (run.id,))
+        db.execute("""UPDATE tasks SET run_id=NULL,
+                      status=CASE WHEN status='running' THEN 'queued' ELSE status END WHERE id=?""", (task["id"],))
+        return None
+
+    def _queued_worktree(self, run: Run, repo: Repository, issue: str) -> Worktree:
+        task_id, repo_id = run.task["id"], repo.id
+        clone = repo.clone_path.resolve()
+        changed = self._preparation_changed
+
+        def start_git() -> None:
+            # The task or its authorization may have changed while waiting for the file lock.
+            with self.store.transaction() as db:
+                task = self._active_preparation(db, run)
+                if task is not None:
+                    request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
+                                         (task_id, repo_id)).fetchone()
+                    if self._permitted(db, task, repo, request):
+                        db.execute("""UPDATE repository_requests SET status='preparing',error=NULL
+                                      WHERE task_id=? AND repo_id=?""", (task_id, repo_id))
+                        return
+                    db.execute("UPDATE events SET state='done' WHERE run_id=?", (run.id,))
+                    self._ask(db, task, repo_id, request["reason"])
+            raise _PreparationDeferred
+
+        with changed:
+            queue = self._preparations.setdefault(clone, deque())
+            queue.append(run.id)
+        try:
+            waiting = False
+            while True:
+                with changed:
+                    first = queue[0] == run.id
+                if first and not self._stopping.is_set():
+                    try:
+                        return prepare_worktree(repo, task_id, issue, on_locked=start_git)
+                    except WorktreeLockBusy:
+                        # Another SA process can hold the OS lock. Retry without holding a DB transaction.
+                        pass
+                with self.store.transaction() as db:
+                    if self._active_preparation(db, run) is None:
+                        break
+                    if not waiting:
+                        db.execute("""UPDATE repository_requests SET status='waiting_workspace',error=NULL
+                                      WHERE task_id=? AND repo_id=?""", (task_id, repo_id))
+                        waiting = True
+                with changed:
+                    if not self._stopping.is_set() and (first or queue[0] != run.id):
+                        changed.wait(timeout=1)
+            raise _PreparationDeferred
+        finally:
+            with changed:
+                queue.remove(run.id)
+                if not queue:
+                    del self._preparations[clone]
+                changed.notify_all()
+
+    def prepare(self, run: Run) -> None:
         task_id, repo_id = run.task["id"], run.text
         with self.store.transaction() as db:
-            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if task["run_id"] != run.id:
-                return
-            if task["status"] != "running":
-                db.execute("UPDATE events SET state='ready' WHERE run_id=?", (run.id,))
-                db.execute("UPDATE tasks SET run_id=NULL WHERE id=?", (task_id,))
+            task = self._active_preparation(db, run)
+            if task is None:
                 return
             request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
                                  (task_id, repo_id)).fetchone()
@@ -191,9 +269,11 @@ class TaskWorkspaces:
                     raise ValueError("原任务使用独立 clone，需要启用工作区执行配置后恢复")
                 workspace = prepare_clone(repo, task_id, task["issue"], self.clone_root)
             else:
-                workspace = prepare_worktree(repo, task_id, task["issue"])
-            if self.prepare_environment and request["workspace_kind"] == "clone":
+                workspace = self._queued_worktree(run, repo, task["issue"])
+            if self.prepare_environment and (request["workspace_kind"] == "clone" or task["workspace_kind"] == "worktree"):
                 self.prepare_environment(task_id, run.id, repo, workspace, request["access"])
+        except _PreparationDeferred:
+            return
         except (ValueError, OSError, RuntimeError) as exc:
             with self.store.transaction() as db:
                 db.execute("UPDATE repository_requests SET status='failed',error=? WHERE task_id=? AND repo_id=?",

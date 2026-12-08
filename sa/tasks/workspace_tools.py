@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from pathlib import Path
 from time import monotonic
 
 from ..execution.docker import WorkspaceMount
 from ..observability import safe_emit
+from ..repositories.git import inspect_changes
 from ..workers.runtime import WorkerOutput, WorkerToolDeferred
 from .store import now
 from .workspaces import _config_identity
@@ -23,6 +25,10 @@ def _tool(name, description, properties, required):
 
 STRING = {"type": "string"}
 REPO = {"repository_id": STRING}
+EXEC_TIMEOUT_MIN = 1
+EXEC_TIMEOUT_MAX = 300
+EXEC_TIMEOUT_DEFAULT = 60
+EXEC_TIMEOUT_DESCRIPTION = f"单位为秒，允许 {EXEC_TIMEOUT_MIN}–{EXEC_TIMEOUT_MAX}，默认 {EXEC_TIMEOUT_DEFAULT}"
 TOOLS = [
     _tool("workspace_list", "列出本 Task 的已登记仓库及实际读取/写入权限；不接受宿主路径。", {}, []),
     _tool("workspace_request", "申请仓库读取或修改权限；范围内自动准备，超出范围只问用户一次。",
@@ -34,19 +40,23 @@ TOOLS = [
     _tool("workspace_apply_patch", "在可写仓库中唯一匹配替换 old_text；old_text 为空仅允许新建文件。",
           REPO | {"path": STRING, "old_text": STRING, "new_text": STRING},
           ["repository_id", "path", "old_text", "new_text"]),
-    _tool("workspace_exec", "在 Docker 中执行 argv 数组并返回真实退出码和有界输出；cwd 为仓库内相对目录。",
+    _tool("workspace_exec", f"在 Docker 中执行 argv 数组并返回真实退出码和有界输出。cwd 为仓库内相对目录。timeout {EXEC_TIMEOUT_DESCRIPTION}。",
           REPO | {"argv": {"type": "array", "items": STRING}, "cwd": STRING,
-                  "timeout": {"type": "integer", "minimum": 1, "maximum": 300}}, ["repository_id", "argv"]),
+                  "timeout": {"type": "integer", "minimum": EXEC_TIMEOUT_MIN, "maximum": EXEC_TIMEOUT_MAX,
+                              "description": EXEC_TIMEOUT_DESCRIPTION}}, ["repository_id", "argv"]),
+    _tool("workspace_git", "只读查询本 Task 仓库的 Git 状态或当前改动统计，worktree 模式也支持。",
+          REPO | {"action": {"type": "string", "enum": ["status", "diff"]}}, ["repository_id", "action"]),
     _tool("workspace_process", "查询本 Task 操作的持久化结果，或停止本 Task 的容器命令。",
           {"action": {"type": "string", "enum": ["query", "stop"]}, "operation_id": STRING}, ["action"]),
 ]
 
 
 class WorkspaceTools:
-    def __init__(self, workspaces, executor, *, trace=None):
+    def __init__(self, workspaces, executor, *, trace=None, worktree_enabled: bool = False):
         self.trace = trace
         self.workspaces, self.executor = workspaces, executor
         self.store = workspaces.store
+        self.worktree_enabled = worktree_enabled
         self._finished_runs: set[tuple[str, str]] = set()
         self._lifecycle_lock = threading.Lock()
         self.workspaces.prepare_environment = self.prepare_environment
@@ -59,7 +69,7 @@ class WorkspaceTools:
             if not request or not self.workspaces._permitted(db, row, repo, request):
                 raise ValueError("准备期间任务权限已改变，请重新核对")
             mounts = [m for m in self._mounts(db, row, repo.environment) if m.repository_id != repo.id]
-            mounts.append(WorkspaceMount(repo.id, workspace.path, access))
+            mounts.append(self._mount(repo, workspace.path, access, request["workspace_kind"], workspace.branch))
         self.executor.ready(task_id, repo.environment, mounts)
         try:
             with self.store.transaction() as db:
@@ -72,6 +82,33 @@ class WorkspaceTools:
 
     def definitions(self, task: dict) -> list[dict]:
         return TOOLS
+
+    def _mount(self, repo, path: Path, access: str, kind: str, branch: str) -> WorkspaceMount:
+        absolute = path.resolve()
+        if kind == "worktree":
+            if not self.worktree_enabled:
+                raise ValueError("当前环境未启用 worktree 挂载")
+            if not isinstance(branch, str) or not re.fullmatch(r"sa/bug-[A-Za-z0-9-]+-[a-f0-9]{12}", branch):
+                raise ValueError("worktree 任务分支无效")
+            parent = repo.clone_path.resolve() / ".sa-worktrees"
+            name = branch.removeprefix("sa/")
+            marker = absolute / ".git"
+            if (absolute != parent / name
+                    or parent.resolve() != parent or not marker.is_file() or marker.resolve() != marker
+                    or marker.stat().st_size > 4096):
+                raise ValueError("worktree 的路径或 Git 管理入口与已登记任务不符")
+            pointer = marker.read_text(encoding="utf-8").strip()
+            admin = Path(pointer.removeprefix("gitdir: ")).resolve()
+            common = repo.clone_path.resolve() / ".git"
+            if (not pointer.startswith("gitdir: ") or admin.parent != common / "worktrees"
+                    or not (admin / "commondir").is_file()
+                    or (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve() != common):
+                raise ValueError("worktree 的 Git 管理目录与基础仓库不符")
+            return WorkspaceMount(repo.id, absolute, access, hide_git=True)
+        root = self.workspaces.clone_root
+        if kind != "clone" or not root or not absolute.is_relative_to(root.resolve()) or absolute == root.resolve():
+            raise ValueError("工作区路径不在 SA 管理的独立 clone 目录内")
+        return WorkspaceMount(repo.id, absolute, access)
 
     def _active(self, db, task):
         with self._lifecycle_lock:
@@ -94,8 +131,8 @@ class WorkspaceTools:
                 continue
             if request["config"] != _config_identity(repo):
                 raise ValueError(f"仓库 {repo.id} 的配置已变更，需重新核对授权")
-            if request["workspace_kind"] != "clone":
-                # Existing worktrees keep their data, but may not enter a container with shared Git metadata.
+            if request["workspace_kind"] == "worktree" and row["workspace_kind"] != "worktree":
+                # Legacy worktrees did not opt in to Docker's protected mount.
                 continue
             grant = dict(request) | {"access": request["granted_access"],
                                      "decision": request["granted_decision"],
@@ -106,11 +143,8 @@ class WorkspaceTools:
                 grant["access"] = "read"
                 if not self.workspaces._permitted(db, row, repo, grant):
                     continue
-            path = Path(request["worktree_path"]).resolve()
-            root = self.workspaces.clone_root
-            if not root or not path.is_relative_to(root.resolve()) or path == root.resolve():
-                raise ValueError("工作区路径不在 SA 管理的独立 clone 目录内")
-            mounts.append(WorkspaceMount(repo.id, path, grant["access"]))
+            mounts.append(self._mount(repo, Path(request["worktree_path"]), grant["access"],
+                                      request["workspace_kind"], request["branch"]))
         return mounts
 
     def _context(self, task, repository_id):
@@ -168,8 +202,10 @@ class WorkspaceTools:
                      or (spec["type"] == "array" and isinstance(value, list) and all(isinstance(v, str) for v in value)))
             if not valid or ("enum" in spec and value not in spec["enum"]):
                 raise ValueError(f"工具参数 {key} 的类型或取值无效")
-            if spec["type"] == "integer" and (value < spec.get("minimum", value) or value > spec.get("maximum", value)):
-                raise ValueError(f"工具参数 {key} 超出允许范围")
+            minimum, maximum = spec.get("minimum", value), spec.get("maximum", value)
+            if spec["type"] == "integer" and not minimum <= value <= maximum:
+                unit = " 秒" if name == "workspace_exec" and key == "timeout" else ""
+                raise ValueError(f"工具参数 {key} 超出允许范围：实际值 {value}{unit}，允许范围 {minimum}–{maximum}{unit}")
         with self.store.transaction() as db:
             row = self._active(db, task)
             if name == "workspace_list":
@@ -203,7 +239,8 @@ class WorkspaceTools:
             if mount and (mount.access == "write" or access == "read"):
                 return {"status": "ready", "repositoryId": repo_id, "access": mount.access,
                         "path": f"/workspace/{repo_id}", "environment": repo.environment}
-            if request and request["workspace_kind"] == "worktree" and request["worktree_path"]:
+            if (request and request["workspace_kind"] == "worktree" and request["worktree_path"]
+                    and task.get("workspaceKind") != "worktree"):
                 return {"status": "blocked", "reason": "原任务保留旧 worktree，不自动移动数据；请建立新任务使用独立 clone"}
             if request and request["status"] == "denied" and request["access"] == access and not request["newInstruction"]:
                 return {"status": "denied", "reason": "用户已拒绝该权限；保持已批准范围"}
@@ -246,7 +283,7 @@ class WorkspaceTools:
                     _, current, current_mounts, _ = self._context(task, repo_id)
                     if current is None or current_mounts != mounts:
                         raise ValueError("权限已改变")
-                except (ValueError, RuntimeError):
+                except (ValueError, RuntimeError, OSError):
                     self.executor.stop_task(task["id"])
                     return
         watcher = threading.Thread(target=monitor, name="workspace-permissions", daemon=True)
@@ -259,12 +296,18 @@ class WorkspaceTools:
             elif name == "workspace_apply_patch":
                 result = self.executor.apply_patch(*params, repo_id, arguments["path"],
                                                   arguments["old_text"], arguments["new_text"])
+            elif name == "workspace_git":
+                result = inspect_changes(mount.path, request["branch"], arguments["action"])
+                # Discard the host query output if access changed during it.
+                _, current, _, _ = self._context(task, repo_id)
+                if current != mount:
+                    raise ValueError("Git 查询期间仓库权限已改变")
             else:
                 cwd = arguments.get("cwd", ".")
                 if cwd.startswith(("/", "\\")) or ".." in cwd.replace("\\", "/").split("/") or ":" in cwd:
                     raise ValueError("cwd 必须是仓库内相对目录")
                 result = self.executor.execute(*params, arguments["argv"],
-                    cwd=f"/workspace/{repo_id}/" + cwd, timeout=arguments.get("timeout", 60))
+                    cwd=f"/workspace/{repo_id}/" + cwd, timeout=arguments.get("timeout", EXEC_TIMEOUT_DEFAULT))
             state = result.get("status", "completed")
             if state not in ("completed", "failed", "cancelled", "timed_out"):
                 state = "completed"

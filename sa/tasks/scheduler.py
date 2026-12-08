@@ -71,6 +71,7 @@ class Scheduler:
 
     def stop(self) -> None:
         self._stopping.set()
+        self.service.workspaces.stop()
         self.service.route_ready.set()
         self.wake()
 

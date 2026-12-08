@@ -53,6 +53,12 @@ Worker 核对 Task、Assignment 和会话归属；TaskService 仍持有任务状
 
 已完成只读排查后，可在原任务的 Chat 输入框发送下一步指令，例如要求继续修复。SA 沿用原 Worker 会话和已准备的工作区，按新指令重新核对读写权限。仓库授权通过独立的申请与批准流程处理。
 
+**WORKSPACE-MODE-01。** CODING 审批时可选独立 clone，或在启用的 Docker 后台选基础仓库 worktree。每张任务在每个需要的仓库里，从远端的开发分支创建自己的修复分支。App 的目标是 `dev/1.12_branches`，Web 的目标是 `master`。选择保存到 Task，重启或升级权限时复用。Worktree 适合多个小任务并行修改各自的目录，Docker 内通过受控查询获取 Git 状态和改动摘要。
+
+在同一个基础 clone 上创建 worktree 时，SA 按本地路径排队。锁被占用期间，仓库卡片显示「等待工作区」，释放后继续准备。不同 clone 可以同时准备，各自的 worktree 就绪后也可以并行工作。
+
+**DELIVERY-MODE-01。** 审批弹窗独立记录 MR 交付方式，默认人工 Review。后续交付只推送任务分支，向相应的开发分支创建 MR。条件满足后自动合并的选项当前禁用。接入自动合并前需要核验真实仓库的保护规则、必需评审及提交版本校验方式；选择启动任务和审批仓库写权限都不等同于批准远端交付。
+
 ## 2026-11-26 当前架构与职责
 
 Source/Channel、Assignment、Session/Turn、Outbox/Delivery Receipt 已确认，定义见根目录 GLOSSARY.md。Router 只负责分发和必要的重新分派；Worker 负责具体任务的提问、结果和交付请求；SA 校验后执行。此决定替换早期“Router 统筹交付与回复”的职责分配。
@@ -237,7 +243,9 @@ Trace 已单独定稿，定义见[术语表](../../../GLOSSARY.md)。上表五�
 
 ### Worker 工作区方案（AUTH-02 / REPO-01，2026-12-01 已实现并分层验收）
 
-**工作区归 Task，Worker 使用它，WorkerRuntime 落实隔离。** 已实现仓库登记、逐仓 `read/write` 申请、独立 clone、Docker 文件读写及命令执行。`.sa/environments.toml` 存在或设置进程环境变量 `SA_WORKSPACE_EXECUTION=docker` 时启用，显式设为 `disabled` 时关闭；该开关不读取 `.env.local`。任务代码放在当前数据目录的 `workspaces` 下；旧 worktree 不自动迁移或挂入容器。配置样例与 PowerShell 命令见 [README](../../../README.md#在-docker-中执行工作区操作)。
+Web 与 App 的下一步方案是共享 Node.js 22 基础镜像，分别安装项目依赖，在每个 Task 的独立目录离线验证。两张架构与流程图、配置草案及验收顺序见 [Docker 开发环境方案（待实施）](docker-development-plan.md)。
+
+**工作区归 Task，Worker 使用它，WorkerRuntime 落实隔离。** 已实现仓库登记、逐仓 `read/write` 申请、独立 clone、Docker 文件读写及命令执行。`.sa/environments.toml` 存在或设置 `SA_WORKSPACE_EXECUTION=docker` 时启用，显式设为 `disabled` 时关闭；日常从项目根目录运行 `python -m sa`，在 `.env.local` 统一配置模式、端口、Router、Worker、Docker 和 Trace。迁移入口时沿用原数据目录和 Codex 会话目录。旧会话的工具集合保持不变。任务代码放在当前数据目录的 `workspaces` 下；旧 worktree 不自动迁移或挂入容器。配置样例与 PowerShell 命令见 [README](../../../README.md#在-docker-中执行工作区操作)。
 
 页面视图见 [Worker 工作区与任务输出](http://127.0.0.1:4310/architecture#worker-workspace)。入口是 Worker，出口是 SA 保存的工具实际结果和任务说明；Docker 表示受控项目执行环境，完整宿主 Worker 隔离另行验收。
 

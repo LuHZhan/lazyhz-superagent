@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
+from itertools import product
 from pathlib import Path, PurePosixPath
 
 from ..errors import BackendError
@@ -18,11 +19,16 @@ from .container_files import FILE_PROGRAM
 from .environments import Environment, EnvironmentCatalog
 
 
+def _git_names() -> list[str]:
+    return ["." + "".join(chars) for chars in product("gG", "iI", "tT")] if os.name == "nt" else [".git"]
+
+
 @dataclass(frozen=True)
 class WorkspaceMount:
     repository_id: str
     path: Path
     access: str
+    hide_git: bool = False
 
 
 @dataclass(frozen=True)
@@ -156,7 +162,19 @@ class DockerExecutor:
                     raise ValueError("仓库挂载路径不能相同或嵌套")
             checked.append({"repositoryId": mount.repository_id, "source": str(source),
                             "target": "/workspace/" + mount.repository_id, "access": mount.access})
-        return sorted(checked, key=lambda m: m["repositoryId"])
+        checked.sort(key=lambda m: m["repositoryId"])
+        masked = {mount.repository_id for mount in mounts if mount.hide_git}
+        if masked:
+            mask = self.state_dir / "empty-git"
+            try:
+                mask.touch(exist_ok=False)
+            except FileExistsError:
+                pass
+            if mask.resolve() != mask or not mask.is_file() or mask.stat().st_size:
+                raise ValueError("worktree 的 Git 隔离文件无效")
+            checked.extend({**mount, "source": str(mask), "target": mount["target"] + "/" + alias, "access": "read"}
+                           for mount in list(checked) if mount["repositoryId"] in masked for alias in _git_names())
+        return checked
 
     def _inspect(self, reference: str) -> dict | None:
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,150}", reference):
@@ -292,11 +310,39 @@ class DockerExecutor:
             info = self._inspect(info["Id"])
             if not info or not self._matches(info, spec) or not info.get("State", {}).get("Running"):
                 raise BackendError("无法确认任务容器已按要求运行")
+            self._verify_git_masks(info["Id"], environment, task_id, mounts)
         spec.update(containerId=info["Id"], name=name)
         temporary = manifest_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         temporary.replace(manifest_path)
         return info["Id"], environment
+
+    def _verify_git_masks(self, container: str, environment: Environment, task_id: str,
+                          mounts: list[WorkspaceMount]) -> None:
+        roots = ["/workspace/" + mount.repository_id for mount in mounts if mount.hide_git]
+        if not roots:
+            return
+        names = _git_names()
+        if os.name == "nt":
+            names += [name + suffix for name in _git_names() for suffix in (".", " ", "::$DATA")]
+        check = """import json, pathlib, sys
+roots, names = json.loads(sys.argv[1])
+for root in roots:
+    for name in names:
+        path = pathlib.Path(root) / name
+        try:
+            with path.open('rb') as stream:
+                if stream.read(1):
+                    raise SystemExit(1)
+        except FileNotFoundError:
+            if name == '.git':
+                raise SystemExit(1)
+"""
+        result = self._run(["container", "exec", container, environment.python, "-I", "-c",
+                            check, json.dumps([roots, names])], timeout=15)
+        if result.code or result.timed_out:
+            self._remove(container, task_id, environment.id)
+            raise BackendError("Docker 未能隔离 worktree 的 Git 管理入口，任务容器已停止")
 
     def ready(self, task_id: str, environment_id: str, mounts: list[WorkspaceMount]) -> dict:
         with self._lock(task_id):

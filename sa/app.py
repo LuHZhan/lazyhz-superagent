@@ -128,7 +128,10 @@ class Application:
                 self.workspace_executor = DockerExecutor(directory / "containers", environments,
                                                           docker_bin=env.get("SA_DOCKER_BIN") or "docker")
                 self.service.workspaces.clone_root = directory / "workspaces"
-                self.workspace_tools = WorkspaceTools(self.service.workspaces, self.workspace_executor, trace=self.trace)
+                self.workspace_tools = WorkspaceTools(
+                    self.service.workspaces, self.workspace_executor, trace=self.trace,
+                    worktree_enabled=env.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes"),
+                )
                 self.workers.tools = self.workspace_tools
             self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
@@ -205,6 +208,7 @@ class Application:
         defects = (self.source.inbox.snapshot(self.source.config.source_instance)
                    if self.source and self.source.inbox else None)
         return {"runtime": "python", "mode": self.mode, "codingDefects": defects,
+                "worktreeAvailable": bool(self.workspace_tools and self.workspace_tools.worktree_enabled),
                 "source": "CODING" if self.source else "localhost" if self.mode == "worker" else "未配置",
                 "canCreateLocalTask": self.mode == "worker" and bool(self.local_projects),
                 "localProjects": self.local_projects,

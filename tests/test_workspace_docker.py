@@ -4,20 +4,101 @@ import os
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 from sa.execution.docker import DockerExecutor, WorkspaceMount
 from sa.execution.environments import Environment, EnvironmentCatalog
+from sa.repositories import prepare_worktree
 from sa.web import Workbench
 from sa.workers.runtime import WorkerOutput
 from tests import test_permission_workflow as permission_fixtures
 from tests import test_workspace_tools as fixtures
+from tests.test_repository_workflow import git
+from tests.test_service import command
 from tests.test_workbench import request
 
 
 @unittest.skipUnless(os.environ.get("SA_DOCKER_TESTS") == "1", "设置 SA_DOCKER_TESTS=1 才启动真实 Docker 验收")
 class DockerAcceptance(unittest.TestCase):
+    def test_linked_worktree_isolated_git_marker_and_task_files(self):
+        fixture = fixtures.WorkspaceToolsTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        executor = DockerExecutor(fixture.root / "containers", EnvironmentCatalog({
+            "default": Environment("default", "python:3.13-slim"),
+        }))
+        self.addCleanup(executor.close)
+        fixture.tools.executor = executor
+        fixture.tools.worktree_enabled = True
+        seed = fixture.root / "web"
+        baseline = git(seed, "rev-parse", "origin/dev")
+        git(seed, "commit", "--allow-empty", "-m", "unpublished")
+        original = git(seed, "rev-parse", "HEAD")
+        task_id = fixture.service.accept(replace(command(text="修这张 BUG"), workspace_kind="worktree"))
+        fixture.service.route_next()
+        fixture.request("web", "read")
+        fixture.prepare()
+        task, = fixture.store.tasks()
+        workspace, = task["repositories"]
+        self.assertEqual((workspace["workspaceKind"], workspace["baseSha"]), ("worktree", baseline))
+        path = Path(workspace["worktreePath"])
+        marker = (path / ".git").read_bytes()
+        with fixture.store.transaction() as db:
+            row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            repo = fixture.service.workspaces._repositories(row)["web"]
+            mounts = fixture.tools._mounts(db, row, "default")
+        cwd = "/workspace/web"
+        readonly = executor.execute(task_id, "default", mounts, [
+            "python3", "-c", "from pathlib import Path; Path('app.txt').write_text('bad')",
+        ], cwd=cwd)
+        self.assertNotEqual(readonly["exitCode"], 0)
+        fixture.request("web", "write")
+        fixture.prepare()
+        run = fixture.claim_tools()
+        with fixture.store.transaction() as db:
+            row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            mounts = fixture.tools._mounts(db, row, "default")
+        self.assertEqual(mounts[0].access, "write")
+        second = prepare_worktree(repo, "test-worktree-b", "other")
+        verify_a = """from pathlib import Path
+dotgit = Path('.git')
+assert dotgit.read_bytes() == b''
+for name in ('.GIT', '.Git', '.git::$DATA'):
+    alias = Path(name)
+    if alias.exists():
+        assert alias.read_bytes() == b'', name
+        try: alias.write_text('bad')
+        except OSError: pass
+        else: raise AssertionError('Git marker alias was writable: ' + name)
+for action in (lambda: dotgit.write_text('bad'), dotgit.unlink, lambda: dotgit.rename('moved')):
+    try: action()
+    except OSError: continue
+    raise AssertionError('Git marker was changed')
+Path('app.txt').write_text('task A')
+"""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a = pool.submit(executor.execute, task_id, "default", mounts,
+                            ["python3", "-c", verify_a], cwd=cwd)
+            b = pool.submit(executor.execute, "test-worktree-b", "default", [
+                fixture.tools._mount(repo, second.path, "write", "worktree", second.branch),
+            ], ["python3", "-c", "from pathlib import Path; assert Path('app.txt').read_text() == 'before'"], cwd=cwd)
+            for result in (a.result(), b.result()):
+                self.assertEqual(result["exitCode"], 0, result)
+        self.assertEqual((path / ".git").read_bytes(), marker)
+        self.assertEqual((path / "app.txt").read_text(), "task A")
+        self.assertEqual((second.path / "app.txt").read_text(), "before")
+        self.assertEqual((seed / "app.txt").read_text(), "before")
+        self.assertEqual(git(seed, "rev-parse", "HEAD"), original)
+        self.assertEqual(git(seed, "branch", "--show-current"), "dev")
+        status = fixture.tools.call(run.task, "workspace_git", {"repository_id": "web", "action": "status"}, "git-status")
+        self.assertEqual(status["status"], "completed", status)
+        self.assertIn(" M app.txt", status["result"]["stdout"])
+        restored = prepare_worktree(repo, task_id, str(task["issue"]))
+        self.assertEqual((restored.path, restored.base_sha), (path, baseline))
+
     def test_independent_read_write_denial_and_approval_resume(self):
         # Model interpretation is explicit fixture data; all repository files,
         # permission checks, Docker mounts and commands below are real.

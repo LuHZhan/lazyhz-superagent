@@ -1,6 +1,14 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
-### CODING 缺陷审批（CODING-REVIEW-01）
+## 双工作区模式与 MR 交付偏好
+
+WORKSPACE-MODE-01：CODING 审批提交 `workspaceKind` 和 `mergeMode`，受理事务写入 Task，按 Task 和仓库惰性准备工作目录。旧任务保留原请求记录。启用 `SA_WORKTREE_ENABLED` 的 Docker 后台允许新任务使用受保护的 worktree。准备复用基础仓库的 Git 管理目录，在已有准备锁内提取远端基线、保留任务分支与 SHA。Docker 只绑定该任务目录，校验 `.git` 只读覆盖及 Windows 大小写别名；容器启动后复核实际可见内容。权限调整仍沿用当前 Task/Turn 与挂载校验，允许的 Git 查询经 `workspace_git` 在宿主固定执行。
+
+Worktree 准备按基础 clone 的解析路径在进程内排队，队首非阻塞尝试获取 `.git/sa-worktrees.lock`。跨进程锁竞争时，仓库请求保存为 `waiting_workspace`，由队首定期重试。取锁后重新核对任务和授权，再执行 Git 准备。等待与 Git 操作期间均不持有数据库事务，Docker 准备在释放 Git 锁后执行。关闭后台时等待项还原为可领取的原准备事件，重启后继续核对和准备。
+
+DELIVERY-MODE-01：默认保存人工 Review 偏好，前端展示任务分支及配置快照中的目标分支。自动合并暂不受理，直到确认真实 CODING 的分支保护、必需 CI/Review 及能绑定已验证提交的合并能力。当前无远端推送、创建 MR 或合并执行器。
+
+## CODING 缺陷审批（CODING-REVIEW-01）
 
 当前 Python live 入口以工作台审批为准。本节替代本文早期描述中由 CODING 评论直接创建 Task 的入口。
 
@@ -509,6 +517,8 @@ Worker 是业务实体，执行接口隔离它所用的运行时。首轮公共�
 
 #### 工作目录、环境与配置
 
+Web 与 App 的镜像分层、依赖指纹和验证目录扩展见 [Docker 开发环境方案（待实施）](docker-development-plan.md)。
+
 工作目录属于 Task，在容器重建后继续使用。Docker 模式设置 `TaskWorkspaces.clone_root = <当前任务数据目录>/workspaces`，按 Task、仓库建立拥有独立 `.git` 的 clone，初始代码取各仓远端个人开发分支的已记录 SHA，跨仓修复分支尽量同名。已有 worktree 的记录和改动保留；工具遇到旧工作区返回明确阻塞，不自动迁移或挂入容器。未启用 Docker 时保留原 worktree 准备行为。
 
 `.sa/repositories.toml` 的仓库条目用 `environment` 引用 `.sa/environments.toml` 的环境 ID。环境文件存在或配置 `SA_WORKSPACE_EXECUTION=docker` 时启用，`disabled` 显式关闭；可用 `SA_DOCKER_BIN` 指定 Docker CLI。两者均在启动时读取。
@@ -581,7 +591,7 @@ Task 对每仓分别保存读取、写入意图；有效访问级别归纳为未
 | `workspace_request` | `repository_id`、`access=read/write`、`reason` | 记录申请与准备状态；就绪后返回权限和容器路径，等待批准时结束本轮并按原 Task 续办 |
 | `workspace_read` | 仓库 ID、相对路径、读取范围 | 在获准环境分段读普通 UTF-8 文本；目录列举和搜索可通过同范围命令完成 |
 | `workspace_apply_patch` | 仓库 ID、相对路径、`old_text/new_text` | 非空旧文本必须唯一匹配；空旧文本只允许新建，写入先暂存再原子发布。拒绝 `.git` 和符号链接穿越 |
-| `workspace_exec` | 仓库 ID、`argv` 数组、相对 `cwd`、超时 | 同步执行有时限命令，返回真实退出码、有界 stdout/stderr、截断标记和持久化 operation ID |
+| `workspace_exec` | 仓库 ID、`argv` 数组、相对 `cwd`、`timeout`（1–300 秒，默认 60 秒） | 返回真实退出码、有界 stdout/stderr、截断标记和持久化 operation ID。超时参数越界时向 Worker 返回实际值与允许范围 |
 | `workspace_process` | `action=query/stop`、operation ID | 查询本 Task 已保存的操作结果；stop 回收该 Task 容器并保留源码。未实现可任意后台运行的进程服务 |
 
 调用中的 Task、Worker、容器 ID 和宿主根目录由服务端绑定，不能相信模型自报。文件路径解析拒绝越界、符号链接逃逸与替换竞争；容器本身同时限制可见挂载。`workspace_exec` 的仓库 ID 用于选择工作目录，不缩小该进程对同容器其他挂载的现有权限；需要更窄范围时使用不同实例。模型不能指定额外挂载、Docker 参数、特权模式或任意宿主命令。

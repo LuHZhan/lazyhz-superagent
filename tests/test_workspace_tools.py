@@ -18,6 +18,25 @@ from tests.test_repository_workflow import git
 from tests.test_service import command
 
 
+class WorkspaceToolValidationTest(unittest.TestCase):
+    def test_exec_timeout_description_and_bounds(self):
+        executor = Mock()
+        tools = WorkspaceTools(Mock(), executor)
+        task = {"id": "task", "runId": "run"}
+        definition = next(tool for tool in tools.definitions(task) if tool["name"] == "workspace_exec")
+        self.assertIn("单位为秒，允许 1–300，默认 60", definition["description"])
+        for timeout in (0, 10000):
+            with self.subTest(timeout=timeout), self.assertRaisesRegex(
+                ValueError, f"timeout.*实际值 {timeout} 秒.*允许范围 1–300 秒",
+            ):
+                tools.call(
+                    task, "workspace_exec",
+                    {"repository_id": "web", "argv": ["rg", "-n", "Chapter Details", "."], "timeout": timeout},
+                    "invalid-timeout",
+                )
+        executor.execute.assert_not_called()
+
+
 class WorkspaceToolsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -96,6 +115,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         run = self.claim_tools()
         response = self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-V"]}, "exec-1")
         self.assertEqual(response["result"]["exitCode"], 0)
+        self.assertEqual(self.executor.execute.call_args.kwargs["timeout"], 60)
         mounts = self.executor.execute.call_args.args[2]
         self.assertEqual({m.repository_id for m in mounts}, {"web", "api"})
         self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-V"]}, "exec-1")

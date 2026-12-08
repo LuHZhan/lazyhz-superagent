@@ -7,11 +7,15 @@ these tests verify orchestration and enforcement, not natural-language accuracy.
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from time import monotonic, sleep
 from unittest.mock import Mock
 
 from sa.errors import BackendError
 from sa.repositories import Repository, RepositoryCatalog
+from sa.repositories.git import _clone_lock
 from sa.routing.router import RoutingDecision
 from sa.tasks.service import TaskService
 from sa.tasks.store import Store
@@ -288,6 +292,72 @@ class RepositorySelectionTest(unittest.TestCase):
         self.assertEqual(self.task()["status"], "completed")
         self.assertEqual(Path(ready_record["worktreePath"], "banner.txt").read_text(encoding="utf-8"), "carousel")
         self.executor.apply_patch.assert_called_once()
+
+    def claim_worktree_preparation(self, issue, repo_id):
+        self.service.accept(replace(command(event=issue, issue=issue), workspace_kind="worktree"))
+        self.assertTrue(self.service.route_next())
+        self.worker.run_turn.return_value = WorkerOutput("repository_request", READ_REASON, repo_id, "read")
+        self.service.execute(self.service.claim(True))
+        run = self.service.claim(True)
+        self.assertIsNotNone(run)
+        self.assertEqual(run.event.source_instance, "sa:prepare")
+        return run
+
+    def await_repository_status(self, run, expected):
+        deadline = monotonic() + 4
+        while True:
+            task = next(t for t in self.store.tasks() if t["id"] == run.task["id"])
+            if task["repositories"][0]["status"] == expected:
+                return task
+            if monotonic() >= deadline:
+                self.fail(f"Expected {expected} for {run.task['issue']}, got {task['repositories']}")
+            sleep(0.02)
+
+    def test_busy_worktree_waits_while_another_clone_prepares(self):
+        self.tools.worktree_enabled = True
+        runs = [self.claim_worktree_preparation(issue, repo_id)
+                for issue, repo_id in [("123", APP), ("124", APP), ("125", WEB)]]
+        app_git = self.repos[APP].clone_path / ".git"
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            with _clone_lock(app_git):
+                pending = []
+                for run in runs[:2]:
+                    pending.append(pool.submit(self.service.execute, run))
+                    task = self.await_repository_status(run, "waiting_workspace")
+                    self.assertFalse(task["retryable"])
+                web = pool.submit(self.service.execute, runs[2])
+                web.result(timeout=10)
+                self.await_repository_status(runs[2], "ready")
+                self.assertTrue(all(not job.done() for job in pending))
+            for job in pending:
+                job.result(timeout=12)
+
+        app_a, app_b = (self.await_repository_status(run, "ready")["repositories"][0] for run in runs[:2])
+        self.assertNotEqual(app_a["worktreePath"], app_b["worktreePath"])
+        self.assertNotEqual(app_a["branch"], app_b["branch"])
+        self.assertEqual(app_a["baseSha"], app_b["baseSha"])
+
+    def test_stopping_while_waiting_for_worktree_preserves_preparation_for_restart(self):
+        run = self.claim_worktree_preparation("123", APP)
+        app_git = self.repos[APP].clone_path / ".git"
+        with ThreadPoolExecutor() as pool:
+            with _clone_lock(app_git):
+                pending = pool.submit(self.service.execute, run)
+                self.await_repository_status(run, "waiting_workspace")
+                self.service.workspaces.stop()
+                pending.result(timeout=3)
+                self.assertEqual(self.store.tasks()[0]["status"], "queued")
+
+        self.store.close()
+        self.store = Store(self.root / "state")
+        self.addCleanup(self.store.close)
+        restarted = TaskService(self.store, self.router, self.service.workers, self.service.workspaces.catalog)
+        restarted.workspaces.source_projects["coding:team/project"] = "project"
+        resumed = restarted.claim(True)
+        self.assertEqual(resumed.event.event_id, run.event.event_id)
+        restarted.execute(resumed)
+        task = self.await_repository_status(resumed, "ready")
+        self.assertEqual(task["id"], run.task["id"])
 
     def test_two_active_tasks_write_same_repository_in_separate_clones(self):
         self.accept()

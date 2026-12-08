@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +22,10 @@ class Worktree:
     path: Path
     branch: str
     base_sha: str
+
+
+class WorktreeLockBusy(RuntimeError):
+    """Another preparation currently owns the base clone's file lock."""
 
 
 def _git(directory: Path, *args: str, input_text: str | None = None,
@@ -76,19 +82,25 @@ def _remote_identity(location: str, directory: Path) -> str:
 
 
 @contextmanager
-def _clone_lock(git_dir: Path):
+def _clone_lock(git_dir: Path, *, blocking: bool = True):
     # An OS lock is released if SA exits between reserving the branch and checking it out.
     with (git_dir / "sa-worktrees.lock").open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
-            if not handle.tell():
-                handle.write(b"\0")
-                handle.flush()
+            # Byte-range locks can extend past EOF, so no lock-file write is needed.
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                if not blocking and exc.errno == errno.EACCES:
+                    raise WorktreeLockBusy from exc
+                raise
         else:
             import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise WorktreeLockBusy from exc
         yield
 
 
@@ -101,6 +113,21 @@ def _checkout_options(clone: Path) -> list[str]:
     return [arg for name in sorted(filters)
             for setting in ("process=", "smudge=", "clean=", "required=true")
             for arg in ("-c", f"{name}.{setting}")]
+
+
+def inspect_changes(path: Path, branch: str, action: str) -> dict:
+    """Inspect only the bound checkout using a fixed, read-only Git command."""
+    prefix = ["--no-pager", "--no-optional-locks", *_checkout_options(path)]
+    if _git(path, *prefix, "symbolic-ref", "--quiet", "HEAD", missing_ok=True) != f"refs/heads/{branch}":
+        raise ValueError("工作区当前分支与任务登记不符")
+    if action == "status":
+        args = ["status", "--porcelain=v1", "--ignore-submodules=all", "--untracked-files=normal"]
+    elif action == "diff":
+        args = ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--stat", "HEAD", "--"]
+    else:
+        raise ValueError("Git 查询只支持 status 或 diff")
+    text = _git(path, *prefix, *args)
+    return {"exitCode": 0, "stdout": text[:12000], "truncated": len(text) > 12000}
 
 
 def _worktree_parent(clone: Path, git_dir: Path) -> Path:
@@ -139,18 +166,15 @@ def _reserve_branch(repo: Repository, branch: str, base_ref: str, path: Path) ->
     return base_sha
 
 
-def prepare_worktree(repo: Repository, task_id: str, issue: str) -> Worktree:
+def prepare_worktree(repo: Repository, task_id: str, issue: str, *,
+                     on_locked: Callable[[], None] | None = None) -> Worktree:
     """Create or verify this task's worktree. The caller must have checked task authorization."""
     clone = repo.clone_path.resolve()
     git_dir = clone / ".git"
-    if not clone.is_dir() or not git_dir.is_dir():
+    if not clone.is_dir() or not git_dir.is_dir() or git_dir.resolve() != git_dir:
         raise ValueError(f"{repo.id} 的 clone_path 需要指向独立的本地非 bare clone")
-    if (Path(_git(clone, "rev-parse", "--show-toplevel")).resolve() != clone
-            or Path(_git(clone, "rev-parse", "--absolute-git-dir")).resolve() != git_dir):
-        raise ValueError(f"{repo.id} 的 clone_path 未指向预期的专用 clone 根目录")
     if not task_id or not issue:
         raise ValueError("创建 worktree 需要明确的任务 ID 和事项 ID")
-    _git(clone, "check-ref-format", f"refs/heads/{repo.base_branch}")
 
     # One task gets identical branch names in each repo and a separate name from other
     # tasks in the same BUG. External issue text never becomes a path or Git argument.
@@ -158,7 +182,13 @@ def prepare_worktree(repo: Repository, task_id: str, issue: str) -> Worktree:
     label = re.sub(r"[^a-zA-Z0-9]+", "-", str(issue)).strip("-")[:32] or "issue"
     name = f"bug-{label}-{token[:12]}"
     branch = f"sa/{name}"
-    with _clone_lock(git_dir):
+    with _clone_lock(git_dir, blocking=False):
+        if on_locked is not None:
+            on_locked()
+        if (Path(_git(clone, "rev-parse", "--show-toplevel")).resolve() != clone
+                or Path(_git(clone, "rev-parse", "--absolute-git-dir")).resolve() != git_dir):
+            raise ValueError(f"{repo.id} 的 clone_path 未指向预期的专用 clone 根目录")
+        _git(clone, "check-ref-format", f"refs/heads/{repo.base_branch}")
         origin = _git(clone, "remote", "get-url", "origin")
         if _remote_identity(origin, clone) != _remote_identity(repo.remote_url, clone):
             raise ValueError(f"{repo.id} 的 origin 与项目配置的远端身份不符")

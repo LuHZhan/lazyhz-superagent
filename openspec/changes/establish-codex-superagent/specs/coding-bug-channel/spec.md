@@ -67,6 +67,24 @@ SA SHALL 保存项目首次监听时间，并按来源实例及评论 ID 保留�
 - WHEN SA 重启并再次轮询同一批评论
 - THEN 仅用离线期间的有效评论预填指令。编辑已记录的同一评论不会重写待审批的建议或已批准的任务。
 
+### Requirement: WORKSPACE-MODE-01 按任务选择工作区
+
+- WHEN 用户批准缺陷并选择独立 clone 或已启用的基础仓库 worktree
+- THEN SA 保存选择，待仓库访问获准后从配置的远端开发分支创建任务分支。重试或权限升级复用原工作区。
+- AND worktree 保留每项任务独立的源码目录。若 Docker 校验 Git 入口隔离失败，停止准备并提示原因。
+
+#### Scenario: 同一个基础 clone 同时准备多个 worktree
+
+- GIVEN 多个已获授权的任务需要在同一个本地基础 clone 上准备 worktree
+- WHEN 另一个准备步骤已占用该 clone，或其他 SA 进程持有相同的文件锁
+- THEN 后续任务显示「等待工作区」，队首由 SA 重试取锁，就绪后继续原任务
+- AND 不同 clone 的准备可以并行。Git 准备完成后释放锁，Worker 在各自的 worktree 中并行执行
+- AND 任务暂停或后台关闭时释放等待项的活动回合。后台恢复时复用原请求并重新核对授权
+
+### Requirement: DELIVERY-MODE-01 通过 MR 交付
+
+目标行为：已获远端交付授权的修复只推送任务分支并创建指向原基线分支的 MR。人工 Review 等待用户决定；自动合并须为用户明确选择，并通过平台必需检查、评审和提交身份核验。当前仅保存人工 Review 偏好与目标分支，实际平台交付及自动合并待核验。
+
 ### Requirement: 在原任务续办
 
 SA SHALL 在 localhost 保存 Worker 提出的问题和用户答复，根据问题 ID 将答复投递至原 Task 的 Assignment 和 Session。

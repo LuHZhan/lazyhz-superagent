@@ -556,7 +556,10 @@ function renderRepositories(task, switched) {
   if (!switched && signature === repositorySnapshot) return;
   repositorySnapshot = signature;
   $('repository-count').textContent = `任务仓库（${repositories.length}）`;
-  const statusNames = { ready: '工作区已就绪', pending: '等待授权', denied: '保留原范围', failed: '准备失败', preparing: '正在准备' };
+  const statusNames = {
+    ready: '工作区已就绪', pending: '等待授权', waiting_workspace: '等待工作区',
+    denied: '保留原范围', failed: '准备失败', preparing: '正在准备',
+  };
   const fragment = document.createDocumentFragment();
   for (const repo of repositories) {
     const item = node('li', '');
@@ -572,6 +575,7 @@ function renderRepositories(task, switched) {
       const branch = repo.baseSha ? `${repo.branch} · 基线 ${repo.baseSha.slice(0, 12)}` : repo.branch;
       item.append(node('code', branch));
     }
+    if (repo.branch && repo.baseBranch) item.append(node('p', `MR 目标分支：${repo.baseBranch}`, 'muted'));
     if (repo.worktreePath) item.append(node('code', repo.worktreePath));
     if (repo.error) item.append(node('p', repo.error, 'error'));
     fragment.append(item);
@@ -616,7 +620,9 @@ function render() {
   $('current-title').textContent = task?.title ?? '';
   $('status').hidden = !task;
   $('status').className = `badge ${task?.status ?? ''}`;
-  $('status').textContent = labels[task?.status] ?? task?.status ?? '';
+  const waitingWorkspace = task?.status === 'running' &&
+    task.repositories?.some(repo => repo.status === 'waiting_workspace');
+  $('status').textContent = waitingWorkspace ? '等待工作区' : labels[task?.status] ?? task?.status ?? '';
   $('empty').hidden = Boolean(task?.messages.length);
   $('empty-title').textContent = task ? '等待第一条消息' : '还没有任务对话';
   $('empty-description').textContent = task ? '' : !canCreate ? '接入的任务会显示在任务列表中。' : runtimeMode === 'worker' ? '选择仓库项目，创建真实 Codex 任务。' : '创建一项演示任务，开始与 SA 对话。';
@@ -664,6 +670,10 @@ function render() {
   $('thread-info').hidden = !task?.threadId;
   $('thread-id').textContent = task?.threadId ?? '';
   $('task-trace').hidden = !task || preview || !traceAvailable;
+  $('task-delivery-mode').hidden = !task?.workspaceKind;
+  $('task-delivery-mode').textContent = task?.workspaceKind
+    ? `${task.workspaceKind === 'worktree' ? '基础仓库 worktree' : '独立 clone'} · ${task.mergeMode === 'auto' ? '条件满足后自动合并' : '人工 Review'}`
+    : '';
   $('task-trace').href = task ? `/trace?task=${encodeURIComponent(task.id)}` : '/trace';
   if (switched) $('thread-info').open = false;
   renderMaterials(task, switched);
