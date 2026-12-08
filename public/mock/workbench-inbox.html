@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SuperAgent · 多信道工作台 Mock</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 13px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif;
+      font-synthesis: none;
+      --blue: #4d6bfe;
+      --ink: #202a43;
+      --muted: #728099;
+      --label: #7f8ba1;
+      --hint: #8b97ac;
+      --line: #e4e9f2;
+      --tint: #eef2ff;
+      --bg: #f6f8fc;
+      --surface: #fff;
+      --green: #2a9278;
+      --red: #a94940;
+      --amber: #a77724;
+      --mono: Consolas, "SFMono-Regular", monospace;
+      background: var(--bg);
+      color: var(--ink);
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, h3, p, ul, dl, dd { margin: 0; }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    a { color: inherit; text-decoration: none; }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    .sr-only, .symbols { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+    .workbench { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100dvh; }
+    .sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; gap: 18px; padding: 24px 12px 18px; border-right: 1px solid var(--line); background: var(--surface); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #d7dfed transparent; }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 0 7px; font-size: 17px; font-weight: 750; letter-spacing: -.5px; }
+    .brandmark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; color: white; background: var(--blue); box-shadow: 0 4px 9px #4d6bfe20; }
+    .brandmark .icon { width: 23px; height: 23px; }
+    .brand small { display: block; margin-top: -3px; color: var(--muted); font-size: 10px; font-weight: 500; letter-spacing: 1.5px; }
+    .nav-label { margin: 0 0 8px; padding-inline: 12px; color: #98a2b5; font-size: 10px; letter-spacing: 1.4px; }
+    .nav { display: grid; gap: 5px; }
+    .nav :is(button,a) { display: flex; align-items: center; gap: 12px; min-height: 38px; padding: 9px 13px; border: 0; border-radius: 9px; background: transparent; color: var(--label); text-align: left; font-size: 12px; }
+    .nav :is(button,a):hover { background: var(--bg); }
+    .nav button[aria-pressed="true"] { background: var(--tint); color: var(--blue); font-weight: 650; }
+    .nav-count { margin-left: auto; font: 10px var(--mono); opacity: .8; }
+
+    .task-browser { margin-top: 2px; }
+    .side-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; margin: 0 7px 8px; }
+    .side-heading h2 { font-size: 13px; font-weight: 650; }
+    #side-count { color: var(--label); font-size: 10px; }
+    .task-filters { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 2px; padding: 3px; background: #f4f6fb; border: 1px solid var(--line); border-radius: 8px; }
+    .task-filters button { padding: 5px 0; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--label); white-space: nowrap; font-size: 10px; }
+    .task-filters button:not([aria-pressed="true"]):hover { background: #ebeff7; }
+    .task-filters button[aria-pressed="true"] { background: var(--surface); color: #3659d8; border-color: #e0e6f3; font-weight: 650; box-shadow: 0 1px 2px #243b660c; }
+    .tally { margin-left: 2px; font: 10px var(--mono); opacity: .8; }
+    .side-search { margin: 8px 0 6px; }
+    .side-search input { width: 100%; }
+    .task-list, .rows { list-style: none; padding: 0; }
+    .task-list { display: grid; gap: 4px; }
+    .side-task { width: 100%; display: grid; grid-template-columns: minmax(0,1fr) 12px; gap: 4px 7px; padding: 8px; border: 1px solid transparent; border-radius: 8px; background: var(--surface); text-align: left; }
+    .side-task:hover { background: #f5f7fb; }
+    .side-task[aria-current="true"] { background: var(--tint); border-color: #dde5ff; }
+    .side-task strong { grid-column: 1; font-size: 12px; line-height: 1.42; font-weight: 650; overflow-wrap: anywhere; }
+    .side-task > .icon { grid-column: 2; grid-row: 1 / 3; align-self: center; width: 12px; height: 12px; color: var(--muted); }
+    .side-task[aria-current="true"] > .icon { color: var(--blue); }
+    .side-meta { grid-column: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; }
+    .side-meta :is(.source-ref,.state) { font-size: 10px; }
+    .side-meta .state { padding: 0; background: transparent; }
+    .side-foot { margin-top: auto; padding: 12px 7px 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+    .local-note { display: flex; gap: 6px; align-items: center; color: var(--green); }
+    .local-note::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+
+    .page { min-width: 0; width: 100%; max-width: 1800px; margin-inline: auto; padding: 0 28px 24px; }
+    .page-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 65px; padding-block: 9px; border-bottom: 1px solid var(--line); }
+    .crumb { display: flex; align-items: center; gap: 10px; color: var(--hint); font-size: 11px; }
+    .crumb strong { color: #526079; font-weight: 500; }
+    .crumb .icon { width: 12px; height: 12px; }
+    .preview-label { padding: 2px 7px; border: 1px solid #f3e4b9; border-radius: 5px; background: #fff4d9; color: var(--amber); font-size: 10px; font-weight: 750; letter-spacing: .4px; white-space: nowrap; }
+    .page-heading { margin: 22px 0 17px; }
+    .eyebrow { margin-bottom: 4px; color: var(--hint); font-size: 10px; letter-spacing: 1.8px; }
+    .page-heading h1 { font-size: 25px; font-weight: 650; letter-spacing: -.6px; line-height: 1.4; }
+    .panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); box-shadow: 0 3px 12px #243b6603; }
+    .section-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 14px 18px 10px; }
+    .section-head h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; }
+    .section-head h2 .icon { width: 15px; height: 15px; color: var(--blue); }
+    .section-controls, .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+    .section-controls { gap: 8px; }
+    .inbox-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 10px 16px; border-block: 1px solid #edf0f6; }
+    .task-tabs { padding: 0 16px 10px; border-bottom: 1px solid #edf0f6; }
+    .tab { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--label); white-space: nowrap; font-size: 11px; }
+    .tab:hover { background: var(--bg); }
+    .tab[aria-pressed="true"] { background: var(--tint); color: #3954d3; font-weight: 650; }
+    .count, .result-count { padding: 1px 6px; border-radius: 5px; background: #f2f5fa; color: var(--muted); font: 10px/1.6 var(--mono); white-space: nowrap; }
+    .search { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 5px 7px; border: 1px solid #e8ecf4; border-radius: 6px; background: #f8f9fc; color: var(--label); }
+    .search .icon { width: 13px; height: 13px; }
+    .search input { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ink); font-size: 11px; }
+    .search input::placeholder { color: var(--hint); }
+    .search input:focus-visible { outline-offset: 1px; }
+    select { min-height: 30px; padding: 3px 8px; border: 1px solid #dce3ef; border-radius: 7px; background: var(--surface); font-size: 11px; }
+    .rows { padding: 4px 16px; }
+    .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 57px; padding: 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; }
+    .rows li + li { border-top: 1px solid #edf0f6; }
+    .row:hover { background: #f4f6fb; }
+    .row[aria-current="true"] { background: var(--tint); }
+    .row-copy { display: grid; min-width: 0; gap: 4px; }
+    .row-title { font-size: 13px; font-weight: 650; }
+    .row-meta { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .excerpt, .row time { color: var(--muted); font-size: 11px; }
+    .source-ref { color: var(--muted); white-space: nowrap; font: 10px/1.5 var(--mono); }
+    .source { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--source-bg); color: var(--source-color); font-size: 10px; font-weight: 600; white-space: nowrap; }
+    .state { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 20px; font-size: 10px; font-weight: 600; white-space: nowrap; color: var(--state-color); background: var(--state-bg); --state-color: #64718a; --state-bg: #f0f3f8; }
+    .state::before { content: ""; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+    .state:is([data-state="completed"],[data-state="approved"]) { --state-color: #21846a; --state-bg: #e9f6ef; }
+    .state:is([data-state="running"],[data-state="queued"]) { --state-color: #315ac3; --state-bg: #edf2ff; }
+    .state[data-state="waiting"] { --state-color: #885c17; --state-bg: #fbf4e7; }
+    .state[data-state="failed"] { --state-color: var(--red); --state-bg: #fff0ef; }
+    .my-tasks { margin-top: 16px; }
+    #inbox[hidden] + #my-tasks { margin-top: 0; }
+    .task-status { display: flex; align-items: center; gap: 14px; }
+    .ghost, .action { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 9px; border: 1px solid #dce3ef; border-radius: 7px; background: var(--surface); font-size: 11px; }
+    .ghost:hover, .action:hover { border-color: #bcc9e4; background: #f2f5fb; }
+    .ghost .icon { width: 13px; height: 13px; }
+    .empty { padding: 22px 8px; color: var(--muted); font-size: 11px; }
+
+    dialog { width: min(540px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); color: var(--ink); box-shadow: 0 14px 60px #202a4329; }
+    dialog::backdrop { background: #202a4350; }
+    .dialog-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 16px 18px; border-bottom: 1px solid #edf0f6; }
+    .dialog-top h2 { align-self: center; font-size: 16px; font-weight: 650; }
+    .icon-button { display: inline-grid; place-items: center; width: 28px; height: 28px; background: transparent; border: 0; border-radius: 6px; color: var(--muted); }
+    .icon-button:hover { background: var(--tint); color: var(--blue); }
+    .dialog-description { margin: 14px 18px; color: #53617a; overflow-wrap: anywhere; }
+    .dialog-meta { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 7px 16px; margin: 0 18px 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; }
+    .dialog-meta dt { color: var(--label); }
+    .dialog-meta dd { overflow-wrap: anywhere; }
+    .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 14px 18px; border-top: 1px solid #edf0f6; }
+    .primary { border-color: var(--blue); background: var(--blue); color: white; box-shadow: 0 3px 6px #4d6bfe16; }
+    .primary:hover { border-color: #405de9; background: #405de9; }
+    .notice { position: fixed; inset: auto 16px 16px auto; max-width: calc(100% - 32px); padding: 9px 13px; border: 1px solid #d5e9e3; border-radius: 8px; background: #f0f8f5; color: #21846a; font-size: 12px; }
+
+    @media (min-width: 1600px) { .page { padding-inline: 40px; } }
+    @media (max-width: 900px) {
+      .workbench { grid-template-columns: 224px minmax(0,1fr); }
+      .page { padding-inline: 18px; }
+    }
+    @media (max-width: 700px) {
+      .workbench { display: block; }
+      .sidebar { position: static; height: auto; gap: 13px; padding: 13px 16px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .nav-label, .side-foot { display: none; }
+      .nav { display: flex; flex-wrap: wrap; gap: 2px; }
+      .nav :is(button,a) { padding-inline: 8px; }
+      .task-list { max-height: 160px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #d7dfed transparent; }
+      .task-filters button { padding-block: 7px; font-size: 11px; }
+      .page { padding: 0 14px 20px; }
+      .page-bar { min-height: 48px; }
+      .page-heading { margin-block: 16px 12px; }
+      .page-heading h1 { font-size: 21px; }
+      .inbox-tools .search { width: 100%; }
+      .search input { width: 100%; }
+      .section-head { padding-inline: 12px; }
+      .inbox-tools, .task-tabs, .rows { padding-inline: 10px; }
+      .row { gap: 7px; }
+      .row-meta { gap: 5px; }
+      .task-status time { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true"><defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="m5 7 7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.4"/><rect x="14" y="4" width="6" height="6" rx="1.4"/><rect x="4" y="14" width="6" height="6" rx="1.4"/><rect x="14" y="14" width="6" height="6" rx="1.4"/></symbol>
+    <symbol id="i-trace" viewBox="0 0 24 24"><path d="M5 4v16M5 7h7M5 17h7M12 7l4 5-4 5M16 12h4"/><circle cx="5" cy="7" r="2"/><circle cx="5" cy="17" r="2"/></symbol>
+    <symbol id="i-architecture" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M15.5 15.5l5 5 M18 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h4"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13 7 5h10l3 8v6H4zM4 13h5l1.5 2h3l1.5-2h5"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </defs></svg>
+  <div class="workbench">
+    <aside class="sidebar" aria-label="工作台侧栏">
+      <div class="brand">
+        <div class="brandmark"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg></div>
+        <div>LazyHz<small>SUPERAGENT</small></div>
+      </div>
+      <div>
+        <p class="nav-label">WORKSPACE</p>
+        <nav class="nav" aria-label="工作台导航">
+          <button type="button" data-page="home" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>工作台</button>
+          <a href="trace-4729-comparison.html"><svg class="icon" aria-hidden="true"><use href="#i-trace"/></svg>Trace</a>
+          <a href="../architecture.html"><svg class="icon" aria-hidden="true"><use href="#i-architecture"/></svg>架构图</a>
+          <button type="button" data-page="waiting" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg>等待回复 <span id="waiting-count" class="nav-count"></span></button>
+        </nav>
+      </div>
+      <section class="task-browser" aria-labelledby="side-title">
+        <div class="side-heading"><h2 id="side-title">任务列表</h2><span id="side-count" aria-live="polite"></span></div>
+        <div class="task-filters" id="side-filters" role="group" aria-label="按任务状态筛选">
+          <button type="button" data-side-filter="all" aria-pressed="true">全部<span class="tally"></span></button>
+          <button type="button" data-side-filter="running" aria-pressed="false">进行中<span class="tally"></span></button>
+          <button type="button" data-side-filter="failed" aria-pressed="false">失败<span class="tally"></span></button>
+          <button type="button" data-side-filter="completed" aria-pressed="false">成功<span class="tally"></span></button>
+        </div>
+        <label class="search side-search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">搜索我的任务</span><input type="search" id="task-query" placeholder="搜索标题或编号…" autocomplete="off"></label>
+        <ul class="task-list" id="side-tasks" aria-label="我的任务"></ul>
+      </section>
+      <footer class="side-foot"><span class="local-note">离线演示</span></footer>
+    </aside>
+
+    <main class="page" aria-labelledby="page-title">
+      <header class="page-bar">
+        <div class="crumb"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>LazyHz SuperAgent</span><svg class="icon" aria-hidden="true"><use href="#i-next"/></svg><strong id="page-crumb">工作台</strong></div>
+        <span class="preview-label">MOCK / 演示数据</span>
+      </header>
+      <div class="page-heading"><p class="eyebrow">WORKBENCH</p><h1 id="page-title">工作台</h1></div>
+      <div>
+          <section class="panel" id="inbox" aria-labelledby="inbox-heading">
+            <header class="section-head">
+              <h2 id="inbox-heading"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg>信道收件箱</h2>
+              <div class="section-controls">
+                <span id="inbox-count" class="result-count" role="status"></span>
+                <select id="inbox-status" aria-label="审批状态">
+                  <option value="pending">待审批</option><option value="approved">已受理</option><option value="closed">已关闭</option><option value="all">全部状态</option>
+                </select>
+              </div>
+            </header>
+            <div class="inbox-tools">
+              <div class="tabs" id="channels" role="group" aria-label="按信道筛选"></div>
+              <label class="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span class="sr-only">搜索收件箱</span><input type="search" id="inbox-query" placeholder="搜索标题、编号或来源" autocomplete="off"></label>
+            </div>
+            <ul class="rows" id="inbox-rows"></ul>
+          </section>
+
+          <section class="panel my-tasks" id="my-tasks" aria-labelledby="tasks-heading">
+            <header class="section-head">
+              <h2 id="tasks-heading"><svg class="icon" aria-hidden="true"><use href="#i-tasks"/></svg><span id="tasks-label">我的任务</span></h2>
+              <button class="ghost" id="all-tasks" type="button" data-task-view="all">全部任务<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></button>
+            </header>
+            <div class="tabs task-tabs" role="group" id="task-tabs" aria-label="任务状态">
+              <button class="tab" type="button" data-task-view="recent" aria-pressed="true">最近</button>
+              <button class="tab" type="button" data-task-view="waiting" aria-pressed="false">等待回复</button>
+              <button class="tab" type="button" data-task-view="running" aria-pressed="false">执行中</button>
+              <button class="tab" type="button" data-task-view="all" aria-pressed="false" hidden>全部</button>
+            </div>
+            <ul class="rows" id="main-tasks"></ul>
+          </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="detail-dialog" aria-labelledby="detail-title">
+    <div class="dialog-top">
+      <h2 id="detail-title"></h2>
+      <form method="dialog"><button class="icon-button" aria-label="关闭详情" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></form>
+    </div>
+    <p class="dialog-description" id="detail-description"></p>
+    <dl class="dialog-meta" id="detail-meta"></dl>
+    <div class="dialog-actions" id="detail-actions">
+      <button class="action" type="button" id="close-request">关闭事项</button>
+      <button class="action primary" type="button" id="approve-request">模拟受理</button>
+    </div>
+  </dialog>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <script>
+    "use strict";
+
+    const sources = {
+      coding: {label:"CODING", color:"#3c4f98", background:"#ecf0fb"},
+      github: {label:"GitHub", color:"#444651", background:"#ebedf1"},
+      slack: {label:"Slack", color:"#7e4179", background:"#f4eaf4"},
+      mail: {label:"邮件", color:"#296665", background:"#e6f2ef"}
+    };
+    const requests = [
+      {id:"coding-4743", source:"coding", ref:"#4743", place:"界面走查 · 缺陷", title:"分割线应该一样粗细", description:"章节列表的两条分割线看起来不同粗。请核对颜色和实际像素宽度，并整理受影响的页面。", status:"pending"},
+      {id:"github-184", source:"github", ref:"#184", place:"移动端 · Pull Request", title:"检查会话列表滚动恢复的改动", description:"PR 已更新列表恢复逻辑，请确认返回列表后可以恢复之前的滚动位置。", status:"pending"},
+      {id:"slack-17", source:"slack", ref:"SL-017", place:"#移动端反馈 · 消息串", title:"排查首页首次加载时出现白屏", description:"测试群有人反馈冷启动后首屏偶尔为空。请整理受影响版本和复现条件。", status:"pending"},
+      {id:"mail-83", source:"mail", ref:"MAIL-083", place:"支持邮件 · 反馈", title:"整理本周收到的登录异常反馈", description:"把支持邮件里的登录异常按平台和症状归类，整理仍需确认的信息。", status:"pending"},
+      {id:"coding-4742", source:"coding", ref:"#4742", place:"界面走查 · 缺陷", title:"章节简介的文字颜色与设计不一致", description:"对比章节简介的正文和次级说明文字颜色。反馈带有一张对照截图。", status:"pending"},
+      {id:"github-186", source:"github", ref:"#186", place:"移动端 · Issue", title:"接口重试时偶尔发出两次请求", description:"在断网后恢复连接的情况下，重试队列里出现了两条相同的上传记录。", status:"pending"},
+      {id:"slack-12", source:"slack", ref:"SL-012", place:"#发布协调 · 消息串", title:"整理发布前待确认的回归项", description:"已受理，等待补充需要回归的系统版本。", status:"approved"},
+      {id:"mail-72", source:"mail", ref:"MAIL-072", place:"支持邮件 · 反馈", title:"确认旧版客户端的更新提醒", description:"经核对，反馈人已完成升级，此事项已关闭。", status:"closed"}
+    ];
+    const tasks = [
+      {id:"task-4729", source:"coding", ref:"#4729", title:"修复章节详情弹层的关闭交互", description:"已汇总本轮改动和验证结果。", status:"completed", when:"16:14"},
+      {id:"task-12", source:"slack", ref:"SL-012", title:"整理发布前待确认的回归项", description:"等待补充需要回归的系统版本。", status:"waiting", when:"15:46"},
+      {id:"task-169", source:"github", ref:"#169", title:"检查播放器缓冲状态的处理", description:"正在核对状态切换与回归用例。", status:"running", when:"15:32"},
+      {id:"task-64", source:"mail", ref:"MAIL-064", title:"汇总用户反馈里的安装失败案例", description:"读取演示附件失败，等待重新补充材料。", status:"failed", when:"14:58"},
+      {id:"task-4721", source:"coding", ref:"#4721", title:"移除分支付费弹窗中的多余文字", description:"已修复分支正文误传给付费弹窗的问题。", status:"completed", when:"14:26"}
+    ];
+    const statusLabels = {pending:"待审批", approved:"已受理", closed:"已关闭", waiting:"等待回复", running:"执行中", completed:"本轮完成", failed:"失败", queued:"排队中"};
+    const state = {source:"all", page:"home", taskView:"recent", sideFilter:"all", selectedTask:null, detail:null};
+    const $ = id => document.getElementById(id);
+    const text = value => String(value).replace(/[&<>"']/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]);
+    const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-'+name+'"/></svg>';
+    const status = key => '<span class="state" data-state="'+key+'">'+statusLabels[key]+'</span>';
+    const sourceLabel = key => sources[key].label;
+    const includesQuery = (item, query) => [item.title,item.ref,item.place || "",sourceLabel(item.source)].some(value=>value.toLowerCase().includes(query));
+    const matches = (value, filter) => filter === "all" || value === filter;
+    const matchesTaskGroup = (status, filter) => filter === "running"
+      ? ["queued","running","waiting"].includes(status)
+      : matches(status,filter);
+    const emptyRow = message => '<li class="empty">'+text(message)+'</li>';
+
+    function sourceBadge(key) {
+      const {color,background,label} = sources[key];
+      return '<span class="source" style="--source-color:'+color+';--source-bg:'+background+'">'+text(label)+'</span>';
+    }
+
+    function renderInbox() {
+      const filter = $("inbox-status").value;
+      const query = $("inbox-query").value.trim().toLowerCase();
+      const candidates = requests.filter(item=>matches(item.status,filter) && includesQuery(item,query));
+      const visible = candidates.filter(item=>matches(item.source,state.source));
+      for (const button of $("channels").querySelectorAll("[data-source]")) {
+        const source = button.dataset.source;
+        button.setAttribute("aria-pressed",String(source === state.source));
+        button.querySelector(".count").textContent = candidates.filter(item=>matches(item.source,source)).length;
+      }
+      $("inbox-count").textContent = visible.length+" 条";
+      $("inbox-rows").innerHTML = visible.map(item=>
+        '<li><button type="button" class="row" data-request="'+item.id+'"><span class="row-copy"><strong class="row-title truncate">'+text(item.title)+'</strong><span class="row-meta">'+sourceBadge(item.source)+'<span class="source-ref">'+text(item.ref)+'</span><span class="excerpt truncate">'+text(item.place)+' · '+text(item.description)+'</span></span></span>'+status(item.status)+'</button></li>'
+      ).join("") || emptyRow("没有符合筛选条件的事项。");
+    }
+
+    function renderTasks() {
+      const query = $("task-query").value.trim().toLowerCase();
+      const candidates = tasks.filter(task=>includesQuery(task,query));
+      const side = candidates.filter(task=>matchesTaskGroup(task.status,state.sideFilter));
+      for (const button of $("side-filters").querySelectorAll("[data-side-filter]")) {
+        const filter = button.dataset.sideFilter;
+        button.setAttribute("aria-pressed",String(filter === state.sideFilter));
+        button.querySelector(".tally").textContent = candidates.filter(task=>matchesTaskGroup(task.status,filter)).length;
+      }
+      $("waiting-count").textContent = tasks.filter(task=>task.status === "waiting").length;
+      $("side-count").textContent = side.length+" 项";
+      $("side-tasks").innerHTML = side.map(task=>
+        '<li><button type="button" class="side-task" data-task="'+task.id+'"><strong>'+text(task.title)+'</strong><span class="side-meta"><span class="source-ref">'+text(sourceLabel(task.source))+' · '+text(task.ref)+'</span>'+status(task.status)+'</span>'+icon("next")+'</button></li>'
+      ).join("") || emptyRow("没有匹配的任务。");
+
+      const view = state.page === "waiting" ? "waiting" : state.taskView;
+      const visible = view === "recent" ? tasks.slice(0,4) : tasks.filter(task=>matches(task.status,view));
+      for (const tab of $("task-tabs").querySelectorAll("[data-task-view]")) {
+        tab.setAttribute("aria-pressed",String(tab.dataset.taskView === view));
+        if (tab.dataset.taskView === "all") tab.hidden = view !== "all";
+      }
+      $("main-tasks").innerHTML = visible.map(task=>
+        '<li><button type="button" class="row" data-task="'+task.id+'"><span class="row-copy"><strong class="row-title truncate">'+text(task.title)+'</strong><span class="row-meta">'+sourceBadge(task.source)+'<span class="source-ref">'+text(task.ref)+'</span><span class="excerpt truncate">'+text(task.description)+'</span></span></span><span class="task-status">'+status(task.status)+'<time>'+text(task.when)+'</time></span></button></li>'
+      ).join("") || emptyRow("当前没有此状态的任务。");
+      syncTaskSelection();
+    }
+
+    function syncTaskSelection() {
+      for (const button of document.querySelectorAll("[data-task]")) {
+        if (button.dataset.task === state.selectedTask) button.setAttribute("aria-current","true");
+        else button.removeAttribute("aria-current");
+      }
+    }
+
+    function setPage(page) {
+      state.page = page;
+      const waiting = page === "waiting";
+      $("page-title").textContent = waiting ? "等待回复" : "工作台";
+      $("page-crumb").textContent = $("page-title").textContent;
+      $("inbox").hidden = waiting;
+      $("task-tabs").hidden = waiting;
+      $("all-tasks").hidden = waiting;
+      $("tasks-label").textContent = waiting ? "等待回复的任务" : "我的任务";
+      for (const button of document.querySelectorAll("[data-page]")) button.setAttribute("aria-pressed",String(button.dataset.page === page));
+      renderTasks();
+    }
+
+    function openDetail(item, kind) {
+      state.detail = {item,kind};
+      if (kind === "task") {
+        state.selectedTask = item.id;
+        syncTaskSelection();
+      }
+      $("detail-title").textContent = item.title;
+      $("detail-description").textContent = item.description;
+      const fields = [["信道",sourceBadge(item.source)],["编号",text(item.ref)],["状态",status(item.status)]];
+      if (item.place) fields.splice(2,0,["来源",text(item.place)]);
+      if (item.when) fields.push(["更新时间",text(item.when)]);
+      $("detail-meta").innerHTML = fields.map(([label,value])=>'<dt>'+label+'</dt><dd>'+value+'</dd>').join("");
+      $("detail-actions").hidden = kind !== "request" || item.status !== "pending";
+      $("detail-dialog").showModal();
+    }
+
+    let noticeTimer;
+    function updateRequest(nextStatus) {
+      const selection = state.detail;
+      if (selection?.kind !== "request" || selection.item.status !== "pending") return;
+      const {item} = selection;
+      item.status = nextStatus;
+      if (nextStatus === "approved") {
+        const {source,ref,title,description} = item;
+        tasks.unshift({id:"task-"+item.id, source,ref,title,description,status:"queued",when:"刚刚"});
+      }
+      $("detail-dialog").close();
+      renderInbox();
+      renderTasks();
+      $("inbox-status").focus();
+      const notice = $("notice");
+      notice.textContent = nextStatus === "approved" ? "已模拟受理，任务已加入「我的任务」。" : "演示事项已关闭。";
+      notice.hidden = false;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(()=>{ notice.hidden = true; },4500);
+    }
+
+    $("channels").innerHTML = [["all","全部信道"],...Object.entries(sources).map(([key,value])=>[key,value.label])]
+      .map(([key,label])=>'<button type="button" class="tab" data-source="'+key+'" aria-pressed="false">'+text(label)+'<span class="count"></span></button>').join("");
+
+    document.addEventListener("click", event=>{
+      const button = event.target.closest("button");
+      if (!button) return;
+      const {source,page,taskView,sideFilter,request,task} = button.dataset;
+      if (source) {
+        state.source = source;
+        renderInbox();
+      } else if (page) {
+        setPage(page);
+      } else if (sideFilter) {
+        state.sideFilter = sideFilter;
+        renderTasks();
+      } else if (taskView) {
+        state.taskView = taskView;
+        renderTasks();
+        if (button.id === "all-tasks") $("my-tasks").scrollIntoView({block:"nearest"});
+      } else if (request) {
+        openDetail(requests.find(item=>item.id === request),"request");
+      } else if (task) {
+        openDetail(tasks.find(item=>item.id === task),"task");
+      }
+    });
+
+    $("inbox-status").addEventListener("change",renderInbox);
+    $("inbox-query").addEventListener("input",renderInbox);
+    $("task-query").addEventListener("input",renderTasks);
+    $("approve-request").addEventListener("click",()=>updateRequest("approved"));
+    $("close-request").addEventListener("click",()=>updateRequest("closed"));
+    $("detail-dialog").addEventListener("close",()=>{ state.detail = null; });
+    renderInbox();
+    renderTasks();
+  </script>
+</body>
+</html>

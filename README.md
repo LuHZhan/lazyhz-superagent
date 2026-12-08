@@ -8,6 +8,8 @@ LazyHz SuperAgent（简称 **SA**，仓库名 `lazyhz-superagent`）是面向个
 
 **目标后台与后续自研 Worker Harness 采用 Python。** 首版由 Python 通过 App Server 驱动 Codex Worker，Codex 负责每个 Turn 内的模型与工具循环。后续需要直接调整循环策略时，可另接自研 Python Harness。
 
+[多信道工作台 Mock](public/mock/workbench-inbox.html) 可在浏览器离线打开，预览统一收件箱、信道筛选和模拟受理。
+
 ## 运行 Python 首轮信道
 
 在仓库根目录使用 Python 3.11 或更高版本。演示模式只用标准库和模拟 Agent，可直接验证同一个任务的提问、重启和续办。
@@ -44,7 +46,7 @@ Trace 是单独安装和卸载的扩展包，SA 本体不声明它为依赖。�
 python -m pip install ./packages/sa-trace
 ```
 
-把 `SA_TRACE_ENABLED=1` 写入项目 `.env.local` 后重启 SA，或在 PowerShell 设置 `$env:SA_TRACE_ENABLED = '1'`。在工作台打开任务，用顶部的 Chat / Trace 标签切换对话和真实采集记录。Trace 可以独立打开，同一端口的 `/trace?task=<Task ID>` 无需本地访问密钥。原 `public/mock/trace.html` 用于界面演示。停掉 SA 后，可用 `python -m pip uninstall lazyhz-superagent-trace` 单独卸载扩展，再正常启动 SA；即使开关仍为 1，本体也继续工作，隐藏 Trace 标签，Trace 路由返回未安装。卸载不删除业务数据或已有诊断文件。
+把 `SA_TRACE_ENABLED=1` 写入项目 `.env.local` 后重启 SA，或在 PowerShell 设置 `$env:SA_TRACE_ENABLED = '1'`。在工作台打开任务，用顶部的 Chat / Trace 标签切换对话和真实采集记录。Trace 可以独立打开，同一端口的 `/trace?task=<Task ID>` 无需本地访问密钥。原 `public/mock/trace.html` 用于界面演示。 [Trace 预期模板与试验田](public/mock/trace-4729-comparison.html) 整合了 #4729 快照、任务状态筛选和布局配色对照，可直接在浏览器离线打开。停掉 SA 后，可用 `python -m pip uninstall lazyhz-superagent-trace` 单独卸载扩展，再正常启动 SA；即使开关仍为 1，本体也继续工作，隐藏 Trace 标签，Trace 路由返回未安装。卸载不删除业务数据或已有诊断文件。
 
 Trace 按 Task 展示分派、Worker 消息、工具参数与结果、权限解释、答复和 Session/Turn 关系。页面约每秒增量读取；筛选、刷新和暂停跟随不会请求模型或继续任务。未采集的旧历史不会自动补造。Token 只使用后端实际上报值，未知显示“—”，不把 Turn 数当成模型调用次数。
 
