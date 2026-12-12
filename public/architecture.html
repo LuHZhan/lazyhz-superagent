@@ -21,16 +21,18 @@
     <header class="architecture-head">
       <div>
         <h1>系统架构</h1>
-        <p class="muted">可插拔信源 · 独立 Router · Worker 执行与工作区 · 2026-12-03</p>
+        <p class="muted">可插拔信源 · Worker 工作区 · 串行测试与完成判定 · 2026-12-10</p>
       </div>
       <nav class="architecture-links" aria-label="本页视图">
         <a class="image-link" href="#architecture-diagram">模块职责图</a>
         <a class="image-link" href="#worker-workspace">Worker 工作区与输出</a>
+        <a class="image-link" href="#verification-flow">串行测试与完成判定</a>
         <a class="image-link" href="#module-flow">模块流转图</a>
         <a class="image-link" href="#implementation">实现语言与数据类型</a>
       </nav>
     </header>
     <p class="architecture-note">图中展示 LazyHz SuperAgent（SA）的 Python 架构。首轮实现覆盖 CODING 受理、Router 分派、Worker 执行与本地问答续办。真实模式使用 DeepSeek API 和独立 Codex CLI 的 App Server；默认 SIWC 由 SA 自己管理本人订阅授权，桌面 Codex 不参与认证。2026-12-02 已通过真实文本问答、双测试仓动态工具与 Docker 联调，以及批准后原任务跨进程续办。2026-12-03 已实现 Worker 权限意图 → SA 校验保存 → 独立读写规则，固定语义结果下的真实 Docker 双仓验收通过；真实模型解释因 SIWC 续期失败尚未发出，见下方工作区图。使用固定测试 Router，Web/Scheduler、DeepSeek 和 CODING 真实整链仍待验收。外部交付和通用订阅仍待实现；可选 Trace 已拆分为独立扩展，见页末边界图。</p>
+    <p class="architecture-note"><strong>2026-12-10 设计增量：</strong>新增串行测试阶段与完成判定，详见<a href="#verification-flow">测试架构图</a>。方案已确认但尚未实现；上方首轮联调说明为历史记录，当前运行状态以工作台和进度文档为准。Worker 本轮结束、验证完成及外部交付分别记录。</p>
     <figure class="architecture-figure" aria-labelledby="responsibility-title">
       <h2 id="responsibility-title">模块职责图</h2>
       <div class="architecture-legend" aria-label="架构图图例">
@@ -122,10 +124,10 @@
       <path d="M530 735 H550 V553 H660" fill="none" stroke="#a16bb4" stroke-width="2" stroke-dasharray="7 5" marker-start="url(#arrow)"/>
       <path d="M530 803 H550 V1030 H635" fill="none" stroke="#a16bb4" stroke-width="2" stroke-dasharray="7 5" marker-start="url(#arrow)"/>
       <rect class="architecture-program" x="260" y="945" width="270" height="150" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
-      <text x="395" y="975" text-anchor="middle" font-size="19" font-weight="700" fill="#183c56">任务输出 · SA 校验</text>
+      <text x="395" y="975" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">修复候选 → 串行测试（待实现）</text>
       <text x="395" y="1008" text-anchor="middle" font-size="17" fill="#183c56">ChannelAdapter · 信道适配器</text>
       <text x="395" y="1033" text-anchor="middle" font-size="15" fill="#183c56">经 Outbox 向选定 Channel 发消息</text>
-      <text x="395" y="1071" text-anchor="middle" font-size="17" fill="#183c56">Git / MR · 代码交付</text>
+      <text x="395" y="1071" text-anchor="middle" font-size="16" fill="#183c56">验证完成 → Git / MR 交付</text>
       <path d="M660 835 H575 V905 H395 V945" fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#arrow)"/>
       <rect class="architecture-endpoint" x="260" y="1190" width="270" height="75" rx="16" fill="#e8f3ff" stroke="#bed2e4"/>
       <text x="395" y="1221" text-anchor="middle" font-size="18" font-weight="700" fill="#183c56">原渠道 / 代码托管平台</text>
@@ -348,8 +350,97 @@
           </g>
         </svg>
       </div>
-      <figcaption>Worker 理解权限意图，SA 保存并核验规则，工作区工具和 Docker 落实读写边界。普通工具回合复用已保存的权限；出现新本人输入时先解释再继续。Router 不审批 Task 内权限，任务输出不自动触发推送或 MR。</figcaption>
+      <figcaption>Worker 理解权限意图，SA 保存并核验规则，工作区工具和 Docker 落实读写边界。普通工具回合复用已保存的权限；出现新本人输入时先解释再继续。Router 不审批 Task 内权限。修复候选后增加下方串行测试阶段（已确认、待实现）；当前任务输出不自动触发推送或 MR。</figcaption>
       <div class="workspace-caveat"><strong>本图的隔离范围</strong><p>当前实测覆盖权限程序、真实仓库与受控项目容器；本轮自然语言解释使用固定测试数据，真实模型语义尚未验收。宿主 Codex 内置工具能否绕过受控入口的完整验证暂缓。工具 Worker 启用 code-mode host，权限解释会话禁用它和工作区工具；host 故障曾被模型当作普通问题，诊断仍待改进。SIWC 的 invalid_response 尚无具体字段原因，也无账号被封证据。结构化解释不能证明模型语义永远正确，本图不表示整个 Worker 已沙箱化。</p></div>
+    </figure>
+    <figure id="verification-flow" class="architecture-figure workspace-flow" aria-labelledby="verification-title">
+      <div class="workspace-heading">
+        <h2 id="verification-title">串行测试与完成判定</h2>
+        <span class="workspace-status">设计已确认 · 尚未实现 · 2026-12-10</span>
+      </div>
+      <p class="workspace-intro">Worker 提交修复后，SA 按任务计划逐步验收。编码测试必做，其余步骤按计划启用。每一步通过后，SA 才启动下一步。</p>
+      <div class="workspace-scroll" role="region" aria-label="串行测试与完成判定架构图，可横向滚动" tabindex="0">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1050" width="1280" height="1050" role="img" aria-labelledby="verification-svg-title verification-svg-desc" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+          <title id="verification-svg-title">从编码 Worker 提交修改到验证完成</title>
+          <desc id="verification-svg-desc">Worker 提交修复后，SA 固定需求、验证计划和各仓库的受测版本。编码测试必做，场景验证、自定义检查和人工验收按计划启用。SA 核对每一步的结果和证据，失败时停止验证。验证记录和原始材料由 SA 保存。当前版本通过全部必需检查后，才可进入另行授权的交付流程。该设计已确认，尚未实现。</desc>
+          <defs><marker id="verification-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#62768a"/></marker></defs>
+          <rect x="350" y="115" width="530" height="790" rx="20" fill="#f7fafc" stroke="#c5d3df"/>
+          <g fill="none" stroke="#62768a" stroke-width="2" marker-end="url(#verification-arrow)">
+            <path d="M615 95 V140"/><path d="M615 220 V265"/><path d="M615 355 V400"/>
+            <path d="M615 490 V535"/><path d="M615 625 V670"/><path d="M615 760 V805"/>
+            <path d="M615 895 V945"/><path d="M320 195 H370"/><path d="M860 180 H910"/>
+          </g>
+          <g text-anchor="middle" fill="#183c56">
+            <rect x="370" y="20" width="490" height="75" rx="14" fill="#e9f7ed" stroke="#88b999"/>
+            <text x="615" y="50" font-size="22" font-weight="700">编码 Worker 提交修改</text>
+            <text x="615" y="77" font-size="17">把候选改动交给 SA 验证</text>
+            <rect x="370" y="140" width="490" height="80" rx="14" fill="#e8f3ff" stroke="#bed2e4"/>
+            <text x="615" y="172" font-size="21" font-weight="700">SA 确定本次验证范围</text>
+            <text x="615" y="201" font-size="17">固定需求、计划和各仓库版本，暂停本任务的编码写入</text>
+            <rect x="370" y="265" width="490" height="90" rx="14" fill="#e9f7ed" stroke="#88b999"/>
+            <text x="615" y="298" font-size="22" font-weight="700">编码测试 Agent（必做）</text>
+            <text x="615" y="328" font-size="17">补充测试、运行回归并提交报告</text>
+            <text x="718" y="382" font-size="16">SA 核对结果和证据</text>
+            <rect x="370" y="400" width="490" height="90" rx="14" fill="#e9f7ed" stroke="#88b999"/>
+            <text x="615" y="433" font-size="22" font-weight="700">场景验证 Agent（可选）</text>
+            <text x="615" y="463" font-size="17">按 Skill 实际操作应用或服务，记录观察</text>
+            <text x="718" y="517" font-size="16">SA 核对结果和证据</text>
+            <rect x="370" y="535" width="490" height="90" rx="14" fill="#e9f7ed" stroke="#88b999"/>
+            <text x="615" y="568" font-size="22" font-weight="700">自定义 Agent（可选）</text>
+            <text x="615" y="598" font-size="17">按 Skill 执行项目检查，提交结果和证据</text>
+            <text x="718" y="652" font-size="16">SA 核对结果和证据</text>
+            <rect x="370" y="670" width="490" height="90" rx="14" fill="#fff4df" stroke="#d5a34b"/>
+            <text x="615" y="703" font-size="22" font-weight="700">人工验收（可选）</text>
+            <text x="615" y="733" font-size="17">人工查看材料，提交验收结果和依据</text>
+            <text x="718" y="787" font-size="16">SA 核对结果和证据</text>
+            <rect x="370" y="805" width="490" height="90" rx="14" fill="#e8f3ff" stroke="#bed2e4"/>
+            <text x="615" y="838" font-size="22" font-weight="700">SA 确认验证完成</text>
+            <text x="615" y="867" font-size="17">当前版本的必需检查全部通过，证据可查</text>
+            <rect x="370" y="945" width="490" height="80" rx="14" fill="#fff4df" stroke="#d5a34b"/>
+            <text x="615" y="978" font-size="22" font-weight="700">交付流程接收验证结果</text>
+            <text x="615" y="1006" font-size="17">提交、推送或创建 MR，另行核对授权和回执</text>
+          </g>
+          <g fill="#183c56">
+            <rect x="20" y="140" width="300" height="265" rx="16" fill="#f1edfa" stroke="#ab94c8"/>
+            <text x="40" y="176" font-size="21" font-weight="700">每一步拿到什么</text>
+            <text x="40" y="214" font-size="17">原始需求、补充说明和附件</text>
+            <text x="40" y="244" font-size="17">验收条件、受测版本和权限</text>
+            <text x="40" y="286" font-size="17">上一步的结论和证据链接</text>
+            <text x="40" y="316" font-size="17">产物链接和交接摘要</text>
+            <text x="40" y="360" font-size="16">每个 Agent 使用独立会话</text>
+            <text x="40" y="386" font-size="16">验收条件由 SA 固定</text>
+            <rect x="20" y="455" width="300" height="295" rx="16" fill="#fff4df" stroke="#d5a34b"/>
+            <text x="40" y="490" font-size="21" font-weight="700">验证卡住时怎么处理</text>
+            <text x="40" y="532" font-size="18" font-weight="700">任何一步失败就停止验证</text>
+            <text x="40" y="570" font-size="17">待定时写明依据和继续条件</text>
+            <text x="40" y="608" font-size="17">人工未回复时等待输入</text>
+            <text x="40" y="646" font-size="17">超时或结果格式错误记为执行异常</text>
+            <text x="40" y="694" font-size="16">保留已有材料，由用户发起修复</text>
+            <text x="40" y="724" font-size="16">代码改动后，受影响的结果失效</text>
+            <rect x="910" y="140" width="350" height="275" rx="16" fill="#f1edfa" stroke="#ab94c8"/>
+            <text x="932" y="176" font-size="21" font-weight="700">Store · 验证记录</text>
+            <text x="932" y="214" font-size="17">保存验证计划、角色和受测版本</text>
+            <text x="932" y="248" font-size="17">记录每次验证的结果、说明和证据</text>
+            <text x="932" y="282" font-size="17">保留工具记录、人工材料和产物索引</text>
+            <text x="932" y="324" font-size="17">重启后从已保存的进度恢复</text>
+            <text x="932" y="362" font-size="16">防止重复领取或重复推进</text>
+            <text x="932" y="390" font-size="16">关闭 Trace 后仍可查阅证据</text>
+            <rect x="910" y="455" width="350" height="265" rx="16" fill="#f1edfa" stroke="#ab94c8"/>
+            <text x="932" y="490" font-size="21" font-weight="700">验证材料怎么交接</text>
+            <text x="932" y="532" font-size="17">完整保存测试报告等原始材料</text>
+            <text x="932" y="566" font-size="17">材料较长时，先给下一角色看摘要</text>
+            <text x="932" y="608" font-size="17">按权限从产物链接查看原文</text>
+            <text x="932" y="650" font-size="16">失败、待定和未覆盖项单独列出</text>
+            <text x="932" y="684" font-size="16">摘要和原文对应同一版本</text>
+            <text x="932" y="706" font-size="16">摘要生成失败时仍可查看原文</text>
+            <text x="932" y="810" font-size="18" font-weight="700">三个状态分别记录</text>
+            <text x="932" y="846" font-size="17">编码结束后，开始验证候选改动</text>
+            <text x="932" y="880" font-size="17">验证通过后，才进入交付流程</text>
+            <text x="932" y="914" font-size="17">交付是否完成，以平台回执为准</text>
+          </g>
+        </svg>
+      </div>
+      <figcaption>历史任务的「本轮完成」表示该轮执行已结束。只有具备独立验证记录，才可显示「验证完成」。详见 VERIFY-01—08。</figcaption>
     </figure>
     <figure id="module-flow" class="architecture-figure module-flow" aria-labelledby="module-flow-title">
       <h2 id="module-flow-title">模块流转图</h2>
@@ -520,7 +611,7 @@
           <dt>任务需要重新分派</dt>
           <dd>Worker → WorkerRuntime → TaskService → Router。Router 返回新决定，TaskService 校验并更新 Assignment。</dd>
           <dt>代码修复与交付阶段</dt>
-          <dd>Worker → 工作区工具 → Task 独立 clone → 实际执行结果。旧 worktree 保留但不进入 Docker。后续交付阶段再由 TaskService 校验授权和验证结果，经 Git / MR 适配器推送分支、创建 MR 并记录回执。</dd>
+          <dd>Worker → 工作区工具 → Task 配置的 clone / worktree → 实际执行结果。已确认新增修复候选 → 串行测试 → 验证完成（尚未实现，见测试图）。后续交付另校验权限、候选版本和验证引用，经 Git / MR 适配器推送分支、创建 MR 并记录回执。</dd>
           <dt>启用 Trace 时</dt>
           <dd>TaskService、Router、WorkerRuntime → 异步发送 TraceEvent 副本 → Trace。任务恢复独立读取 Store 中的业务状态。</dd>
           <dt>按需读取上下文（候选）</dt>
@@ -602,7 +693,7 @@
       <h2 id="workspace-output-title">真实执行结果如何变成任务输出</h2>
       <p class="edge-direction">容器结果 → Worker → TaskService / Store → 任务对话</p>
       <p>工具返回实际退出码、stdout/stderr、文件内容或修改结果。Store 按 Task、Turn 和调用标识保存操作及状态，重启后未确认的操作标为 uncertain，不盲目重放。Worker 判断是否继续修复、提问或形成结论；TaskService 保存 WorkerOutput，localhost 展示任务对话及工作区执行记录。通用 Artifact 索引仍属后续阶段。</p>
-      <p>推送、MR 和源渠道发送另经权限校验，实际回执才能作为交付结果。受阻或失败同样保留真实结果，不能把“已申请”显示为“已交付”。Trace 可以旁路观察，主流程的业务记录不依赖 Trace。</p>
+      <p>已确认新增串行测试阶段：修复候选进入独立角色验证，每阶段由 SA 核验结果与依据，全部必需阶段通过后才形成验证完成记录；此阶段尚未实现。推送、MR 和源渠道发送另经权限校验，实际回执才能作为交付结果。受阻或失败同样保留真实结果，不能把“已申请”显示为“已交付”。Trace 可以旁路观察，主流程的业务记录不依赖 Trace。</p>
     </section>
     <section id="edge-source" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-source">
       <button type="button" class="edge-close" popovertarget="edge-source" popovertargetaction="hide" aria-label="关闭关系详情">×</button>
@@ -690,7 +781,7 @@
       <h2 id="edge-title-delivery">任务输出</h2>
       <p class="edge-direction">Worker → WorkerRuntime → TaskService 校验 → 任务对话、回传或代码交付</p>
       <p>WorkerRuntime 将本轮公开输出转换成 <code>WorkerOutput</code> 返回任务服务。首轮的 <code>question</code> 进入待答问题，<code>result</code> 进入任务对话。SA 校验所属 Task、状态与渠道，保存后由 localhost 读取展示。</p>
-      <small>后续的交付动作仍经独立权限和状态校验；请求工具及协议暂缓。</small>
+      <small>2026-12-10 已确认增加修复候选 → 串行测试 → 验证完成，详见本页测试图；尚未实现，历史 result/completed 只代表本轮结束。后续交付仍需独立权限和状态校验。</small>
     </section>
     <section id="edge-send" class="edge-detail" popover="auto" role="dialog" aria-labelledby="edge-title-send">
       <button type="button" class="edge-close" popovertarget="edge-send" popovertargetaction="hide" aria-label="关闭关系详情">×</button>

@@ -1,5 +1,15 @@
 # LazyHz SuperAgent 第一版范围与方向
 
+## 串行测试与完成判定（2026-12-11）
+
+这一需求的人类文档改为对话总结，不再使用固定六部分模板。按讨论内容阅读：
+
+- [产品需求 · Human](task-verification/product.human.md)：用户如何配置、查看测试、参与人工验收，以及完成的含义。
+- [架构设计 · Human](task-verification/architecture.human.md)：角色隔离、有序列表、SA 推进、commit 版本与证据归属。
+- [技术实现 · Human](task-verification/implementation.human.md)：输入输出、权限、依据和持久进度的讨论结论。
+
+对应三份 AI 文档见 [设计入口](design.md#task-verification)。当前仅完成方案与文档，产品实现和真实验收尚未开始；未定交互保持未定。本轮不改架构图。
+
 ## Worker 根据证据选仓（REPO-SELECT-01，2026-12-04）
 
 选仓由当前 Worker 的 LLM 完成，Router 继续只分发任务。Worker 综合你明确给出的范围、BUG 标题与描述、可读取的图片与日志、可选标签，以及仓库的用途和角色，判断先检查哪个仓库。标签只是线索：没有标签仍可排查，“APP端”也不能直接证明问题一定在 App 仓库，更不代表获得修改权限。

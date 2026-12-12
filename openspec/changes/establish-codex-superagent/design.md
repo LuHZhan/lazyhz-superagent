@@ -1,5 +1,19 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+<a id="task-verification"></a>
+## 串行测试阶段文档入口（VERIFY-01—08）
+
+2026-12-11：按产品需求、架构设计、技术实现拆分，每类均有 AI / Human 文档。Human 只总结本次对话，AI 系统化描述；方案已确认，尚未实现。本轮未改架构图。
+
+| 层次 | AI 文档 | Human 对话总结 |
+| --- | --- | --- |
+| 产品需求 | [用户交互与完成定义](task-verification/product.ai.md) | [产品讨论](task-verification/product.human.md) |
+| 架构设计 | [系统职责与关键决定](task-verification/architecture.ai.md) | [架构讨论](task-verification/architecture.human.md) |
+| 技术实现 | [模块方案与输入输出 JSON](task-verification/implementation.ai.md) | [技术讨论](task-verification/implementation.human.md) |
+
+<a id="输入与输出契约"></a>
+输入输出字段定义已迁至 [技术实现](task-verification/implementation.ai.md#输入与输出契约)，此处仅保留入口，不重复维护。既有 [OpenSpec 规格](specs/task-verification/spec.md) 与 [实施进度](tasks.md#verification-plan) 保留为支持材料。
+
 ## 双工作区模式与 MR 交付偏好
 
 WORKSPACE-MODE-01：CODING 审批提交 `workspaceKind` 和 `mergeMode`，受理事务写入 Task，按 Task 和仓库惰性准备工作目录。旧任务保留原请求记录。启用 `SA_WORKTREE_ENABLED` 的 Docker 后台允许新任务使用受保护的 worktree。准备复用基础仓库的 Git 管理目录，在已有准备锁内提取远端基线、保留任务分支与 SHA。Docker 只绑定该任务目录，校验 `.git` 只读覆盖及 Windows 大小写别名；容器启动后复核实际可见内容。权限调整仍沿用当前 Task/Turn 与挂载校验，允许的 Git 查询经 `workspace_git` 在宿主固定执行。
