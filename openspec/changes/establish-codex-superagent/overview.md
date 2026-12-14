@@ -1,14 +1,14 @@
 # LazyHz SuperAgent 第一版范围与方向
 
-## 串行测试与完成判定（2026-12-11）
+## 串行测试与完成判定（2026-12-15）
 
-这一需求的人类文档改为对话总结，不再使用固定六部分模板。按讨论内容阅读：
+在[测试验证 Mock](../../../public/mock/verification.html) 中选中 Task，沿横向流程查看节点。单击查看可修改项和只读项，双击打开配置。点击连线上的「＋」插入节点。修改只影响当前任务。正式接入后，由 SA 核对版本和证据，判定哪些结果仍可使用。
 
 - [产品需求 · Human](task-verification/product.human.md)：用户如何配置、查看测试、参与人工验收，以及完成的含义。
 - [架构设计 · Human](task-verification/architecture.human.md)：角色隔离、有序列表、SA 推进、commit 版本与证据归属。
 - [技术实现 · Human](task-verification/implementation.human.md)：输入输出、权限、依据和持久进度的讨论结论。
 
-对应三份 AI 文档见 [设计入口](design.md#task-verification)。当前仅完成方案与文档，产品实现和真实验收尚未开始；未定交互保持未定。本轮不改架构图。
+对应三份 AI 文档见[设计入口](design.md#task-verification)。VERIFY-09 已确认前端交互，独立演示刷新后重置。真实验证尚未接入，任务验收条件如何录入和确认、执行中何时切换计划仍待确定。
 
 ## Worker 根据证据选仓（REPO-SELECT-01，2026-12-04）
 

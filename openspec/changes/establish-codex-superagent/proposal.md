@@ -2,9 +2,11 @@
 
 ## 2026-12-10 增量：串行测试与完成判定
 
-当前 Worker 本轮返回结果尚不足以证明修复满足验收条件。新增 `task-verification` capability（VERIFY-01—08）：编码测试必选，场景验证、自定义 Skill 与人工角色按计划串行执行，各 Agent 上下文隔离，SA 核验结构化结果与版本化证据后判定验证完成。
+当前 Worker 本轮返回结果尚不足以证明修复满足验收条件。新增 `task-verification` capability（VERIFY-01—09）：编码测试必选，场景验证、自定义 Skill 与人工角色按计划串行执行，各 Agent 上下文隔离，SA 核验结构化结果与版本化证据后判定验证完成。
 
-本轮已确认角色职责、输入输出、长产物原文保留与摘要、失败即停止及有依据的待定。只更新文档与架构图，后续按 [实现 Plan](tasks.md#verification-plan) 接入。首版不包含消息总线、动态流程分支、自动返工循环、实际 MR 发布或自动合并；多对多交付与 commit 溯源在独立设计中处理。现有 `completed` 历史记录不能推导为验证通过。
+本轮已确认角色职责、输入输出、长产物原文保留与摘要、失败即停止及有依据的待定。首版不包含消息总线、动态流程分支、自动返工循环、实际 MR 发布或自动合并；多对多交付与 commit 溯源在独立设计中处理。现有 `completed` 历史记录不能推导为验证通过。
+
+2026-12-15 补充 VERIFY-09。为便于判断当前测试进度和可修改范围，确认按 Task 查看、调整横向验证计划并查阅节点依据的[工作台交互](task-verification/product.human.md#在工作台查看测试流程)。独立 Mock 已完成，后续按[实施计划](tasks.md#verification-plan)接入正式工作台。
 
 2026-12-03 重构增量：采用 Worker → WorkerRuntime → CodexWorkerRuntime。原 TaskService 直接使用后端实现，难以表达执行者身份与独立生命周期；新增顶层 Worker，每个 Worker 独占 Runtime。保留 SA 工具授权、Docker 执行和原生会话恢复，不改变外部 API 与数据库。参见 WORKER-01。
 

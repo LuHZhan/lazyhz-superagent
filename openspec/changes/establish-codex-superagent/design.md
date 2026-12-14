@@ -1,11 +1,11 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
 <a id="task-verification"></a>
-## 串行测试阶段文档入口（VERIFY-01—08）
+## 串行测试阶段文档入口（VERIFY-01—09）
 
-2026-12-11：按产品需求、架构设计、技术实现拆分，每类均有 AI / Human 文档。Human 只总结本次对话，AI 系统化描述；方案已确认，尚未实现。本轮未改架构图。
+2026-12-15 更新。VERIFY-09 已确认[测试工作台交互](task-verification/product.ai.md#测试工作台交互verify-09)。[独立 Mock](../../../public/mock/verification.html) 使用模拟数据，真实验证接入仍待实施。
 
-| 层次 | AI 文档 | Human 对话总结 |
+| 层次 | AI 文档 | Human 文档 |
 | --- | --- | --- |
 | 产品需求 | [用户交互与完成定义](task-verification/product.ai.md) | [产品讨论](task-verification/product.human.md) |
 | 架构设计 | [系统职责与关键决定](task-verification/architecture.ai.md) | [架构讨论](task-verification/architecture.human.md) |
