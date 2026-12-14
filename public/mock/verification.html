@@ -63,9 +63,10 @@
         <div class="head">
           <h2 id="nodeTitle"></h2><span id="nodeStatus" class="badge"></span>
           <time id="nodeTime" class="push"></time>
-          <button id="edit" title="配置当前节点"><i data-icon="settings"></i>节点配置</button>
+          <button id="edit" title="配置当前节点"><i data-icon="settings"></i>编辑配置</button>
         </div>
         <div class="tabs" aria-label="节点数据">
+          <button data-tab="info" aria-pressed="false">节点信息</button>
           <button data-tab="logs" aria-pressed="true">执行日志</button>
           <button data-tab="io" aria-pressed="false">输入与输出</button>
           <button data-tab="files" aria-pressed="false">测试产物 <span id="amount"></span></button>
@@ -73,7 +74,7 @@
         <div id="content"></div>
       </article>
       <article class="panel">
-        <div class="head"><h2><i data-icon="list"></i>验收条件</h2><span id="coverage" class="push sub"></span></div>
+        <div class="head"><h2><i data-icon="list"></i>验收条件</h2><span class="readonly" title="由任务提供，节点不能修改"><i data-icon="lock"></i>只读</span><span id="coverage" class="push sub"></span></div>
         <div id="checks"></div>
         <div id="manual" hidden>
           <label for="reason">人工验收依据</label>
@@ -84,31 +85,31 @@
     </section>
     <footer><i data-icon="info"></i>仅界面演示 · 节点配置仅在本页生效，刷新后重置</footer>
   </main>
-  <dialog id="editor" aria-labelledby="editorTitle">
+  <dialog id="editor" aria-labelledby="editorTitle" closedby="any">
     <form id="nodeForm">
       <div class="head">
         <h2 id="editorTitle"></h2><span class="sub" id="scope"></span>
         <button type="button" class="icon push" aria-label="关闭配置" data-icon="close" id="closeEditor"></button>
       </div>
       <div class="fields">
-        <label id="positionField">插入位置<select id="position"></select></label>
+        <label id="positionField">节点位置<select id="position"></select></label>
         <fieldset>
-          <legend>节点类型</legend>
+          <legend>节点类型 <span id="typeLabel"></span></legend>
           <div id="types">
             <label><input type="radio" name="kind" value="real"><i data-icon="phone"></i>真实测试</label>
             <label><input type="radio" name="kind" value="custom"><i data-icon="layers"></i>自定义 Agent</label>
             <label><input type="radio" name="kind" value="human"><i data-icon="user"></i>人工验收</label>
           </div>
-          <p id="fixed" hidden>编码测试 · 必选，固定在首位</p>
+          <p id="fixed" hidden>编码测试为必选节点，类型、首位顺序及平台 Prompt 固定，不可删除。</p>
         </fieldset>
         <label>节点名称<input id="nodeName" type="text" required maxlength="24" autocomplete="off" placeholder="例如，性能测试"></label>
         <label id="skillField">Skill<select id="skill"></select></label>
         <label><span id="promptLabel">补充 Prompt</span><textarea id="prompt" maxlength="1200" placeholder="描述本次测试的重点和注意事项（可选）"></textarea></label>
         <fieldset id="permissions">
           <legend>执行权限</legend>
-          <label><input type="checkbox" disabled checked>读取受测仓库<span class="sub">必需</span></label>
+          <label><input type="checkbox" disabled checked>读取受测仓库<span class="readonly"><i data-icon="lock"></i>必需</span></label>
           <label><input type="checkbox" id="execute">执行测试命令</label>
-          <label><input type="checkbox" id="write">写入授权测试目录 <code>tests/**</code></label>
+          <label><input type="checkbox" id="write">写入授权测试目录 <code>tests/**</code><span class="readonly" id="writeLock" hidden><i data-icon="lock"></i>禁用</span></label>
         </fieldset>
         <div id="impact"></div>
       </div>

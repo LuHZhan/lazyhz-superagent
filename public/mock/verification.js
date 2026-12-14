@@ -1,11 +1,14 @@
 // Standalone, deterministic playback. No calls to the workbench or an agent.
 const $ = id => document.getElementById(id);
 const paths = {
+  lock:'M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M7 10V7a5 5 0 0 1 10 0v3M12 14v3',
+  pen:'M14 5l5 5M4 16 16 4q2-2 4 0t0 4L8 20l-5 1z',
   plus:'M12 5v14M5 12h14', trash:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
   settings:'M3 6h4m4 0h10M3 18h10m4 0h4M9 4a2 2 0 1 1-.01 0M15 16a2 2 0 1 1-.01 0',
   grip:'M9 5v.5M15 5v.5M9 12v.5M15 12v.5M9 19v.5M15 19v.5',
   gauge:'M3 18a10 10 0 1 1 18 0M12 15l5-6M4 18h16',
   cube:'M5 7l7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5',
+  puzzle:'M5 6h4V4a2.5 2.5 0 0 1 5 0v2h4v4h2a2.5 2.5 0 0 1 0 5h-2v4a2 2 0 0 1-2 2h-3v-2a2.5 2.5 0 0 0-5 0v2H5a2 2 0 0 1-2-2v-4h2a2.5 2.5 0 0 0 0-5H3V8a2 2 0 0 1 2-2Z',
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   trace:'M5 3v18M5 7h7l4 5-4 5H5M16 12h5M5 5a2 2 0 1 0 .01 0M5 15a2 2 0 1 0 .01 0',
   flow:'M3 3h7v6H3zM14 15h7v6h-7zM10 6h7a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h7',
@@ -124,12 +127,20 @@ function badge(id,s,label=labels[s]) {
   $(id).className='badge '+s;
   $(id).innerHTML=dot+label;
 }
+const roleNames={code:'编码测试',real:'真实测试',custom:'自定义 Agent',human:'人工验收'};
+function roleTag(kind) {
+  const custom=kind==='custom';
+  const label=custom?'自定义节点':'内置节点';
+  const lock=kind==='code'?'<i role="img" aria-label="必选，固定首位" title="必选，固定首位">'+icon('lock')+'</i>':'';
+  return `<span class="role-tag ${custom?'custom':''}"><i role="img" aria-label="${label}" title="${label}">${icon(custom?'puzzle':'cube')}</i>${lock}</span>`;
+}
 function buildTrack() {
   $('track').style.setProperty('--count',stages.length);
   $('track').innerHTML=stages.map((step,i)=>`
     ${i?`<div class="edge"><b></b><b></b>
       <button class="insert" data-insert="${i}" title="在这里添加节点" aria-label="在第 ${i} 个节点后添加"><i>${icon('plus')}</i></button></div>`:''}
     <button class="node" data-index="${i}" draggable="${i!==0}">
+      ${roleTag(step.kind)}
       ${i?`<i class="grip">${icon('grip')}</i>`:''}
       <span class="number">${pad(i+1)}</span><span class="state"></span>
       <span class="glyph">${icon(step.icon)}</span><strong>${escapeText(step.name)}</strong>
@@ -174,7 +185,7 @@ function renderTrack() {
   nodes().forEach((el,i)=>{
     const st=state(i);
     el.className='node '+st;
-    el.title=stages[i].name+(i?' · 拖动排序，点击查看详情':' · 必选首节点');
+    el.title=stages[i].name+' · '+roleNames[stages[i].kind]+' · 双击编辑配置'+(i?' · 可拖动排序':' · 固定首位，不可删除');
     el.querySelector('.state').innerHTML=icon(st);
     el.querySelector('small').innerHTML=labels[st]+(!human(i) && st!=='idle'?'<time></time>':'');
     el.querySelector('.fill').hidden=st!=='run' && st!=='pause';
@@ -183,12 +194,12 @@ function renderTrack() {
   renderTasks();
   selectNode(selected,follow);
 }
-function selectNode(i,auto) {
+function selectNode(i,auto,scroll=true) {
   selected=i;
   follow=auto;
   $('follow').setAttribute('aria-pressed',auto);
   nodes().forEach((n,index)=>n.setAttribute('aria-pressed',i===index));
-  reveal(i);
+  if(scroll) reveal(i);
   $('nodeTitle').title=stages[i].name;
   $('nodeTitle').innerHTML=icon(stages[i].icon)+escapeText(stages[i].name);
   badge('nodeStatus',state(i));
@@ -243,6 +254,37 @@ function files(i) {
   }
   return list;
 }
+// Match the controls in the configuration drawer, including the fixed first step.
+function nodeInfo(i) {
+  const step=stages[i], fixed=step.kind==='code', manual=human(i);
+  const editable=[], locked=[];
+  const option=(label,value,field)=>editable.push(`<button class="property" data-field="${field}">
+    <span>${label}</span><b>${escapeText(value)}</b>${icon('arrow')}</button>`);
+  const read=(label,value)=>locked.push(`<div class="property"><span>${label}</span><b>${escapeText(value)}</b></div>`);
+  option('名称',step.name,'nodeName');
+  if(fixed) {
+    read('类型',roleNames[step.kind]+' · 必选');
+    read('位置','固定首位，不可删除');
+    read('基础指令','平台测试 Prompt');
+  } else {
+    option('类型',roleNames[step.kind],'types');
+    option('位置',`第 ${i+1} 位 · 可移动、删除`,'position');
+    if(!manual) option('Skill',step.actor.replace('Skill · ',''),'skill');
+  }
+  option(manual?'验收说明':'补充指令',step.prompt || '未填写','prompt');
+  if(!manual) {
+    option('执行命令',step.execute?'允许':'关闭','execute');
+    if(step.kind==='real') read('文件写入','禁止写入');
+    else option('测试写入',step.write?'允许 tests/**':'关闭','write');
+    read('仓库读取','必需');
+  }
+  read('受测版本',task().commit);
+  read('验收条件','由任务统一提供');
+  return `<div class="properties">
+    <section><h3>${icon('pen')}可修改</h3>${editable.join('')}</section>
+    <section><h3>${icon('lock')}只读</h3>${locked.join('')}</section>
+  </div>`;
+}
 // Keep running SVG animations alive between clock ticks. Compare the source
 // markup because the browser serializes SVG tags differently in innerHTML.
 let checkMarkup='', contentMarkup='';
@@ -261,7 +303,9 @@ function renderDetails() {
   $('amount').textContent=report.length;
   const empty=text=>`<p class="empty">${text}</p>`;
   let html;
-  if(tab==='logs') {
+  if(tab==='info') {
+    html=nodeInfo(i);
+  } else if(tab==='logs') {
     const pending=st==='pause'?'演示已暂停，继续后开始执行':'等待前序节点通过';
     html=entries(i).map(([sec,s,text])=>`<div class="log ${s}"><time>00:${clock(starts[i]+sec)}</time>${icon(s)}<span>${escapeText(text)}</span></div>`).join('') || empty(pending);
   } else if(tab==='io') {
@@ -280,7 +324,8 @@ function renderDetails() {
     const atBottom=body.scrollHeight-body.clientHeight-body.scrollTop<5;
     body.innerHTML=html;
     contentMarkup=html;
-    if(atBottom && follow && tab==='logs') body.scrollTop=body.scrollHeight;
+    if(tab==='info') body.scrollTop=0;
+    else if(atBottom && follow && tab==='logs') body.scrollTop=body.scrollHeight;
   }
 }
 function renderProgress(r) {
@@ -384,11 +429,30 @@ $('tasks').onclick=e=>{
   const el=e.target.closest('[data-task]');
   if(el) switchTask(Number(el.dataset.task));
 };
+let revealTimer;
 $('track').onclick=e=>{
+  clearTimeout(revealTimer);
   const insert=e.target.closest('[data-insert]');
   if(insert) return openEditor(Number(insert.dataset.insert),true);
   const el=e.target.closest('.node');
-  if(el) selectNode(Number(el.dataset.index),false);
+  if(!el) return;
+  selectNode(Number(el.dataset.index),false,false);
+  setTab('info');
+  if(document.body.classList.contains('expanded')) return openEditor(selected);
+  // Show details immediately, but keep the card under the pointer for the second click.
+  const scrollToInfo=()=>{
+    if(!el.isConnected || nodes()[selected]!==el || tab!=='info' || dragging || $('editor').open) return;
+    reveal(selected);
+    $('content').scrollIntoView({block:'nearest'});
+  };
+  if(e.detail===0) scrollToInfo();
+  else revealTimer=setTimeout(scrollToInfo,450);
+};
+$('track').ondblclick=e=>{
+  const el=e.target.closest('.node');
+  if(!el || $('editor').open) return;
+  clearTimeout(revealTimer);
+  openEditor(Number(el.dataset.index));
 };
 $('follow').onclick=()=>selectNode(follow?selected:run().step,!follow);
 $('restart').onclick=()=>{
@@ -412,6 +476,14 @@ $('toggle').onclick=()=>{
 };
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 $('content').onclick=e=>{
+  const field=e.target.closest('[data-field]')?.dataset.field;
+  if(field) {
+    openEditor(selected);
+    const control=field==='types'?$('types').querySelector(':checked'):$(field);
+    control.focus({preventScroll:true});
+    control.scrollIntoView({block:'nearest'});
+    return;
+  }
   const el=e.target.closest('[data-file]');
   if(!el) return;
   const [name,text]=files(selected)[Number(el.dataset.file)];
@@ -474,6 +546,7 @@ function commitPlan(next,focus) {
 }
 function updateKind(kind,skill) {
   const manual=kind==='human', fixed=kind==='code';
+  $('typeLabel').innerHTML=roleTag(kind);
   $('fixed').hidden=!fixed;
   $('types').hidden=fixed;
   for(const radio of document.querySelectorAll('#types input')) radio.checked=radio.value===kind;
@@ -484,6 +557,7 @@ function updateKind(kind,skill) {
   $('skill').replaceChildren(...choices.map(t=>new Option(t.actor.replace('Skill · ',''),t.file)));
   $('skill').value=skill || (kind==='custom'?'performance':choices[0].file);
   $('write').disabled=kind==='real';
+  $('writeLock').hidden=!$('write').disabled;
   $('write').checked=fixed;
   $('execute').checked=!manual;
   proposeName();

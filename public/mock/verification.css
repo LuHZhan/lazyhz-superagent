@@ -231,7 +231,14 @@ pre {background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;padding:
 #nodeTitle svg {vertical-align:-4px;margin-right:7px}
 .head .badge {flex:none}
 .node[draggable=true] {cursor:grab}
-.grip {position:absolute;top:6px;left:calc(50% - 12px);width:24px;height:23px;color:var(--muted);opacity:0}
+.role-tag,.readonly {display:inline-flex;align-items:center;justify-content:center;gap:3px;font:500 11px/18px "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap;color:var(--muted)}
+.role-tag {padding:2px 4px;background:var(--soft);border-radius:6px;vertical-align:middle}
+.role-tag.custom {background:light-dark(#f2ecff,#3b3057);color:light-dark(#7847bf,#cdb2ff)}
+.role-tag svg {width:17px;height:17px;stroke-width:2;pointer-events:none}
+.role-tag i+i svg,.readonly svg {width:12px;height:12px}
+.node .role-tag {position:absolute;top:7px;left:50%;transform:translateX(-50%)}
+.node .glyph {margin:19px 0 8px}
+.grip {position:absolute;top:-22px;left:calc(50% - 12px);width:24px;height:23px;color:var(--muted);opacity:0;transform:rotate(90deg)}
 .node:hover .grip,.node:focus-visible .grip {opacity:.85}
 .node.dragging {opacity:.45}
 .node.drop-left::before,.node.drop-right::before {
@@ -246,8 +253,26 @@ body:has(#editor[open]) #diagram *,body:has(#editor[open]) .node::before {animat
   width:min(425px,100vw);height:100dvh;max-height:none;max-width:none;
   box-shadow:-8px 0 38px #1828481a;
 }
-#editor[open] {animation:slide .21s ease-out}
-@keyframes slide {from {transform:translateX(55px);opacity:.5}}
+@media (prefers-reduced-motion:no-preference) {
+  /* Keep the dialog and its backdrop visible until the exit transition ends. */
+  #editor,#editor::backdrop {
+    opacity:0;
+    transition:transform 220ms ease-in,opacity 220ms ease-in,
+      display 220ms allow-discrete,overlay 220ms allow-discrete;
+  }
+  #editor {transform:translateX(100%)}
+  #editor[open],#editor[open]::backdrop {
+    opacity:1;
+    transition-duration:300ms;
+    transition-timing-function:cubic-bezier(.2,.75,.25,1);
+  }
+  #editor[open] {transform:translateX(0)}
+  #editor:not([open]),#editor:not([open])::backdrop {pointer-events:none}
+  @starting-style {
+    #editor[open],#editor[open]::backdrop {opacity:0}
+    #editor[open] {transform:translateX(100%)}
+  }
+}
 #nodeForm {display:flex;flex-direction:column;height:100%}
 #editor .head {border-bottom:1px solid var(--line);min-height:64px;flex:none}
 #editor h2 {font-size:17px}
@@ -294,6 +319,27 @@ legend {margin-bottom:8px}
   #edit {margin-left:auto}
   .fields {padding:16px;gap:14px}
   #types label {font-size:11px}
+}
+.properties {display:grid;grid-template-columns:1.2fr 1fr;gap:18px;padding:3px 0 0}
+.properties section {min-width:0}
+.properties section+section {padding-left:18px;border-left:1px solid var(--line)}
+.properties h3 {display:flex;align-items:center;gap:6px;color:var(--blue);font-size:12px;margin:0 0 7px}
+.properties section+section h3 {color:var(--muted)}
+.properties svg {width:14px;height:14px}
+.property {display:grid;grid-template-columns:62px 1fr auto;align-items:baseline;text-align:left;gap:6px;width:100%;padding:5px 0;font-size:12px}
+.property span,.property svg {color:var(--muted)}
+.property b {font-weight:400;overflow-wrap:anywhere;white-space:pre-wrap}
+.property svg {align-self:center}
+button.property:hover,button.property:hover svg {color:var(--blue)}
+button.property:hover {background:var(--soft);border-radius:5px}
+#typeLabel {margin-left:5px}
+@media(max-width:560px) {
+  .tabs {gap:0;justify-content:space-between}
+  .tabs button {font-size:12px}
+  .properties {grid-template-columns:1fr;gap:12px}
+  .properties section+section {padding:12px 0 0;border-left:0;border-top:1px solid var(--line)}
+  #content:has(.properties) {max-height:none}
+  .property {grid-template-columns:75px 1fr auto}
 }
 @media(prefers-reduced-motion:reduce) {
   *,*::after,*::before {animation:none!important;transition:none!important;scroll-behavior:auto!important}
