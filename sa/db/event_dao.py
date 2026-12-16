@@ -1,0 +1,161 @@
+"""信源事件的监听、去重、合并和投递状态读写。"""
+
+import json
+import sqlite3
+import time
+from dataclasses import asdict
+
+from ..sources.trigger import Trigger
+
+
+class EventDAO:
+    @staticmethod
+    def ensure_listening_since(db: sqlite3.Connection, source_instance: str) -> float:
+        """获取信源的监听起点，首次监听时记录当前时间。
+
+        Args:
+            db: 当前事务的数据库连接。
+            source_instance: 信源实例标识。
+
+        Returns:
+            该信源首次开始监听的 Unix 时间戳，单位为秒。
+        """
+        db.execute("INSERT OR IGNORE INTO listeners VALUES (?,?)", (source_instance, time.time()))
+        return db.execute("SELECT since FROM listeners WHERE source_instance=?", (source_instance,)).fetchone()[0]
+
+    @staticmethod
+    def find_recorded_ids(db: sqlite3.Connection, source_instance: str, event_ids: list[str]) -> set[str]:
+        recorded = set()
+        for start in range(0, len(event_ids), 500):
+            batch = event_ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = db.execute(f"SELECT event_id FROM events WHERE source_instance=? "
+                              f"AND event_id IN ({placeholders})", (source_instance, *batch))
+            recorded.update(row["event_id"] for row in rows)
+        return recorded
+
+    @staticmethod
+    def get_uncertain_delivery(db: sqlite3.Connection, task_id: str, session_id: str | None) -> sqlite3.Row | None:
+        return db.execute("""SELECT run_id,native_session,native_turn FROM events
+                           WHERE task_id=? AND state='uncertain' AND run_id IS NOT NULL
+                           AND native_session=? AND native_turn IS NOT NULL LIMIT 1""", (task_id, session_id)).fetchone()
+
+    @staticmethod
+    def has_ready_events(db: sqlite3.Connection, task_id: str) -> bool:
+        row = db.execute("SELECT 1 FROM events WHERE task_id=? AND state='ready' LIMIT 1", (task_id,)).fetchone()
+        return row is not None
+
+    @staticmethod
+    def count_ready(db: sqlite3.Connection, task_id: str) -> int:
+        return db.execute("SELECT count(*) FROM events WHERE task_id=? AND state='ready'", (task_id,)).fetchone()[0]
+
+    @staticmethod
+    def list_task_labels(db: sqlite3.Connection, task_id: str) -> list[dict]:
+        """Keep each source Thread's latest accepted snapshot across local continuations."""
+        threads = set()
+        labels = {}
+        for row in db.execute("SELECT data FROM events WHERE task_id=? ORDER BY rowid DESC", (task_id,)):
+            event = json.loads(row["data"])
+            # Old events without labels do not replace a later, explicit snapshot.
+            if event.get("source") != "coding" or "labels" not in event:
+                continue
+            thread = (event["source_instance"], event["thread_id"])
+            if thread in threads:
+                continue
+            threads.add(thread)
+            for label in event["labels"]:
+                key = (label["id"], label["name"], label["color"])
+                labels.setdefault(key, label)
+        return list(labels.values())
+
+    @staticmethod
+    def get_by_key(db: sqlite3.Connection, source_instance: str, event_id: str) -> sqlite3.Row | None:
+        return db.execute("SELECT task_id,data FROM events WHERE source_instance=? AND event_id=?",
+                          (source_instance, event_id)).fetchone()
+
+    @staticmethod
+    def append_ready(db: sqlite3.Connection, task_id: str, trigger: Trigger, priority: int, worker_input: str) -> None:
+        db.execute("""INSERT INTO events(source_instance,event_id,task_id,data,priority,state,worker_input)
+                   VALUES (?,?,?,?,?,'ready',?)""",
+                   (trigger.source_instance, trigger.event_id, task_id,
+                    json.dumps(asdict(trigger), ensure_ascii=False), priority, worker_input))
+
+    @staticmethod
+    def list_by_task(db: sqlite3.Connection, task_id: str) -> list[sqlite3.Row]:
+        return db.execute("SELECT * FROM events WHERE task_id=? ORDER BY rowid", (task_id,)).fetchall()
+
+    @staticmethod
+    def list_trigger_data(db: sqlite3.Connection, task_id: str) -> list[sqlite3.Row]:
+        return db.execute("SELECT data FROM events WHERE task_id=? ORDER BY rowid", (task_id,)).fetchall()
+
+    @staticmethod
+    def get_held_input(db: sqlite3.Connection, task_id: str, run_id: str) -> str | None:
+        row = db.execute("""SELECT worker_input FROM events WHERE task_id=? AND run_id=?
+                         AND state='done' AND native_turn IS NULL""", (task_id, run_id)).fetchone()
+        return row["worker_input"] if row else None
+
+    @staticmethod
+    def consolidate_clarification(db: sqlite3.Connection, task_id: str, source_instance: str,
+                                  event_id: str, worker_input: str) -> None:
+        """将澄清上下文写入最新事件，之前的待投递事件不再单独执行。"""
+        db.execute("""UPDATE events SET state='done' WHERE task_id=? AND state='ready'
+                   AND (source_instance,event_id) != (?,?)""", (task_id, source_instance, event_id))
+        db.execute("UPDATE events SET worker_input=? WHERE source_instance=? AND event_id=?",
+                   (worker_input, source_instance, event_id))
+
+    @staticmethod
+    def supersede_pending_inputs(db: sqlite3.Connection, task_id: str, *, exclude_source: str) -> list[str]:
+        """按原顺序取出并替代旧输入，保留指定来源的内部事件。"""
+        rows = db.execute("""SELECT worker_input FROM events WHERE task_id=? AND state='ready'
+                          AND source_instance!=? ORDER BY rowid""", (task_id, exclude_source)).fetchall()
+        if rows:
+            db.execute("""UPDATE events SET state='superseded' WHERE task_id=? AND state='ready'
+                       AND source_instance!=?""", (task_id, exclude_source))
+        return [row["worker_input"] for row in rows]
+
+    @staticmethod
+    def prepend_latest_input(db: sqlite3.Connection, task_id: str, prefix: str) -> None:
+        db.execute("""UPDATE events SET worker_input=? || worker_input WHERE rowid=(
+                   SELECT max(rowid) FROM events WHERE task_id=? AND state='ready')""", (prefix, task_id))
+
+    @staticmethod
+    def transfer_to_task(db: sqlite3.Connection, draft: str, target: str) -> None:
+        db.execute("UPDATE events SET task_id=? WHERE task_id=?", (target, draft))
+
+    @staticmethod
+    def confirm_delivery(db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str) -> bool:
+        changed = db.execute("""UPDATE events SET state='done' WHERE task_id=? AND run_id=?
+                             AND native_session=? AND native_turn=? AND state='uncertain'""",
+                             (task_id, run_id, session_id, turn_id))
+        return changed.rowcount == 1
+
+    @staticmethod
+    def get_next_ready(db: sqlite3.Connection, allow_new: bool) -> sqlite3.Row | None:
+        return db.execute("""SELECT e.* FROM events e JOIN tasks t ON e.task_id=t.id WHERE e.state='ready'
+                           AND t.status='queued' AND t.stage='work' AND t.run_id IS NULL
+                           AND (? OR e.priority=1) ORDER BY e.priority DESC,e.rowid LIMIT 1""",
+                          (allow_new,)).fetchone()
+
+    @staticmethod
+    def start_run(db: sqlite3.Connection, source_instance: str, event_id: str, run_id: str) -> None:
+        db.execute("""UPDATE events SET state='running',run_id=?,native_session=NULL,native_turn=NULL
+                   WHERE source_instance=? AND event_id=?""", (run_id, source_instance, event_id))
+
+    @staticmethod
+    def save_session(db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str | None) -> None:
+        db.execute("""UPDATE events SET native_session=?,native_turn=COALESCE(?,native_turn)
+                   WHERE task_id=? AND run_id=? AND state='running'""", (session_id, turn_id, task_id, run_id))
+
+    @staticmethod
+    def set_delivery_state(db: sqlite3.Connection, source_instance: str, event_id: str, state: str) -> None:
+        db.execute("UPDATE events SET state=? WHERE source_instance=? AND event_id=?",
+                   (state, source_instance, event_id))
+
+    @staticmethod
+    def set_run_state(db: sqlite3.Connection, task_id: str, run_id: str, state: str, *,
+                      expected: str | None = None) -> None:
+        if expected is None:
+            db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=?", (state, task_id, run_id))
+        else:
+            db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=? AND state=?",
+                       (state, task_id, run_id, expected))

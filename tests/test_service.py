@@ -5,13 +5,16 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from sa.db.event_dao import EventDAO
+from sa.db.issue_dao import IssueDAO, IssueStatus
+from sa.db.store import Store
+from sa.db.task_dao import TaskDAO
 from sa.errors import BackendError
 from sa.repositories import Repository, RepositoryCatalog
 from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.scheduler import Scheduler
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 from sa.workers.worker import Workers
@@ -110,6 +113,37 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual([m["text"] for m in task["messages"]], ["排查读档崩溃", "哪个章节？", "第八章", "已采用第八章复现步骤"])
         self.router.route.assert_called_once()
 
+    def test_accept_rolls_back_task_and_conversation_if_event_insert_fails(self):
+        with patch.object(EventDAO, "append_ready", side_effect=RuntimeError("写入事件失败")), \
+                self.assertRaisesRegex(RuntimeError, "写入事件失败"):
+            self.service.accept(command())
+        with self.store.transaction() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM tasks").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM threads").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM messages").fetchone())
+        self.assertEqual(self.service.accept(command()), self.store.tasks()[0]["id"])
+
+    def test_claim_rolls_back_task_if_event_cannot_start(self):
+        task_id = self.route(command())
+        with patch.object(EventDAO, "start_run", side_effect=RuntimeError("领取事件失败")), \
+                self.assertRaisesRegex(RuntimeError, "领取事件失败"):
+            self.service.claim(True)
+        run = self.service.claim(True)
+        self.assertEqual(run.task["id"], task_id)
+        self.assertIsNone(self.service.claim(True))
+
+    def test_merge_rolls_back_transferred_history_if_alias_write_fails(self):
+        target = self.route(command("1"))
+        self.router.route.return_value = RoutingDecision("existing", target, "继续原任务")
+        draft = self.service.accept(command("2", text="新的线索"))
+        before = self.store.tasks()
+        with patch.object(TaskDAO, "replace_draft_with_alias", side_effect=RuntimeError("写入别名失败")), \
+                self.assertRaisesRegex(RuntimeError, "写入别名失败"):
+            self.service.route_next()
+        self.assertEqual(self.store.tasks(), before)
+        self.assertTrue(self.service.route_next())
+        self.assertIn(draft, self.store.tasks()[0]["mergedTaskIds"])
+
     def test_distinct_assignments_on_one_thread_and_targeted_merge(self):
         a = self.route(command("1"))
         b = self.route(command("2", text="排查角色丢失"))
@@ -145,16 +179,16 @@ class ServiceTest(unittest.TestCase):
 
     def test_closed_before_intake_and_pause_during_delivery(self):
         instance = command().source_instance
-        self.service.observe_issue(instance, "123", True, True)
+        self.service.sync_issue_status(instance, "123", True, True)
         self.route(command("1"))
         self.assertEqual(self.store.tasks()[0]["error"], "受理前 BUG 已关闭")
         self.router.route.assert_not_called()
-        self.service.observe_issue(instance, "123", True, False)
+        self.service.sync_issue_status(instance, "123", True, False)
         self.assertIsNone(self.service.claim(True))
         task_id = self.route(command("2"))
         stale = self.service.claim(True)
-        self.service.observe_issue(instance, "123", False, False)
-        self.service.observe_issue(instance, "123", True, False)
+        self.service.sync_issue_status(instance, "123", False, False)
+        self.service.sync_issue_status(instance, "123", True, False)
         self.router.route.return_value = RoutingDecision("existing", task_id, "继续原任务")
         self.route(command("3"))
         self.assertIsNone(self.service.claim(True))
@@ -166,6 +200,57 @@ class ServiceTest(unittest.TestCase):
         current = self.store.tasks()[-1]
         self.assertEqual(current["status"], "completed")
         self.assertNotIn("过期提问", [m["text"] for m in current["messages"]])
+
+    def test_issue_hold_is_scoped_and_preserves_uncertain_delivery(self):
+        original = command()
+        uncertain = self.route(original)
+        self.worker.run_turn.side_effect = DeliveryUncertain("确认前断开")
+        self.service.execute(self.service.claim(True))
+        queued = self.route(command("2"))
+        other_source = self.route(replace(command("3"), source_instance="other"))
+        other_issue = self.route(command("4", issue="456"))
+
+        self.service.sync_issue_status(original.source_instance, original.issue, in_scope=False, closed=True)
+
+        with self.store.transaction() as db:
+            rows = {r["id"]: r for r in db.execute("SELECT id,status,error,hold_reason FROM tasks")}
+        reason = "BUG 已关闭，任务已保留"
+        self.assertEqual(rows[uncertain]["status"], "uncertain")
+        self.assertEqual(rows[uncertain]["error"], "确认前断开")
+        self.assertEqual(rows[uncertain]["hold_reason"], reason)
+        self.assertEqual(rows[queued]["status"], "paused")
+        self.assertEqual(rows[queued]["error"], reason)
+        for task_id in (other_source, other_issue):
+            self.assertEqual(rows[task_id]["status"], "queued")
+            self.assertIsNone(rows[task_id]["hold_reason"])
+
+    def test_follow_up_view_and_acceptance_share_issue_rules(self):
+        original = command()
+        task_id = self.route(original)
+        self.run_turn("result", "已完成")
+        follow_up = Trigger("localhost", "localhost", "next", "local:" + task_id,
+                            "", "", "owner", "继续检查", task_id)
+        self.assertTrue(self.store.tasks()[0]["canFollowUp"])
+        for in_scope, closed, reason in ((False, False, "处理人已转出范围"), (False, True, "BUG 已关闭")):
+            with self.subTest(in_scope=in_scope, closed=closed):
+                self.service.sync_issue_status(original.source_instance, original.issue, in_scope, closed)
+                self.assertFalse(self.store.tasks()[0]["canFollowUp"])
+                self.assertFalse(self.service.list_tasks()[0]["canFollowUp"])
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.service.accept(follow_up)
+        self.service.sync_issue_status(original.source_instance, original.issue, in_scope=True, closed=False)
+        self.assertTrue(self.service.list_tasks()[0]["canFollowUp"])
+        self.assertEqual(self.service.accept(follow_up), task_id)
+
+    def test_issue_update_rolls_back_when_hold_fails(self):
+        original = command()
+        key = (original.source_instance, original.issue)
+        self.service.sync_issue_status(*key, in_scope=True, closed=False)
+        with patch.object(TaskDAO, "hold_by_issue", side_effect=RuntimeError("暂停失败")), \
+                self.assertRaisesRegex(RuntimeError, "暂停失败"):
+            self.service.sync_issue_status(*key, in_scope=False, closed=False)
+        with self.store.transaction() as db:
+            self.assertEqual(IssueDAO.get_status(db, *key), IssueStatus(in_scope=True, closed=False))
 
     def test_only_definite_failure_can_retry(self):
         tid = self.route(command())
@@ -185,11 +270,11 @@ class ServiceTest(unittest.TestCase):
         tid = self.route(original)
         self.run_turn("question", "哪个版本？")
         question = self.store.tasks()[0]
-        self.service.observe_issue(original.source_instance, original.issue, True, True)
+        self.service.sync_issue_status(original.source_instance, original.issue, True, True)
         answer = reply(question, "1.2.3")
         self.assertEqual(self.service.accept(answer), tid)
         self.assertEqual(self.service.accept(answer), tid)
-        self.service.observe_issue(original.source_instance, original.issue, True, False)
+        self.service.sync_issue_status(original.source_instance, original.issue, True, False)
         paused = self.store.tasks()[0]
         self.assertEqual(paused["status"], "paused")
         self.assertIsNone(paused["questionId"])
@@ -389,13 +474,26 @@ class ServiceTest(unittest.TestCase):
             self.service.retry_interrupted(tid, "turn-interrupted")
         self.worker.confirm_interrupted.side_effect = None
         with self.store.transaction() as db:
-            self.service.workspaces._enqueue(db, db.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone(),
+            self.service.workspaces._enqueue(db, TaskDAO.get_by_id(db, tid),
                                              "sa:workspace", "新的补充")
             db.execute("UPDATE tasks SET status='uncertain' WHERE id=?", (tid,))
         self.worker.confirm_interrupted.reset_mock()
         with self.assertRaisesRegex(ValueError, "已有新输入"):
             self.service.retry_interrupted(tid, "turn-interrupted")
         self.worker.confirm_interrupted.assert_not_called()
+
+    def test_interrupted_retry_rechecks_permission_progress_outside_the_task_view(self):
+        tid, _ = self.interrupted_task()
+
+        def advance_cursor(*args):
+            with self.store.transaction() as db:
+                db.execute("INSERT OR REPLACE INTO permission_progress(task_id,cursor) VALUES (?,99)", (tid,))
+            return True
+
+        self.worker.confirm_interrupted.side_effect = advance_cursor
+        with self.assertRaisesRegex(ValueError, "核对期间"):
+            self.service.retry_interrupted(tid, "turn-interrupted")
+        self.assertIsNone(self.service.claim(True))
 
     def test_interrupted_retry_does_not_reinterpret_applied_permissions(self):
         repo = Repository("web", "前端", "frontend", self.directory / "web", "local-web.git", "dev", True)
@@ -468,8 +566,8 @@ class ServiceTest(unittest.TestCase):
 
         self.worker.run_turn.side_effect = interrupted
         self.service.execute(self.service.claim(True))
-        self.service.observe_issue(original.source_instance, original.issue, True, True)
-        self.service.observe_issue(original.source_instance, original.issue, True, False)
+        self.service.sync_issue_status(original.source_instance, original.issue, True, True)
+        self.service.sync_issue_status(original.source_instance, original.issue, True, False)
         self.worker.read_turn.return_value = WorkerOutput("question", "过期问题")
         self.assertTrue(self.service.reconcile(tid))
         self.assertEqual(self.store.tasks()[0]["status"], "paused")

@@ -8,7 +8,7 @@ from urllib.parse import quote
 from ..trigger import Trigger
 
 if TYPE_CHECKING:
-    from ...tasks.store import Store
+    from ...db.store import Store
 
 
 def approval_event(issue: str) -> str:

@@ -8,13 +8,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from sa.db.store import Store
 from sa.errors import BackendError
 from sa.routing.demo import DemoRouter
 from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.materials import MAX_ATTACHMENT_BYTES, TaskMaterials
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.web import Workbench
 from sa.workers.runtime import WorkerOutput
 from sa.workers.worker import Workers
@@ -64,7 +64,7 @@ class TaskMaterialsTests(unittest.TestCase):
     def test_ingress_is_immediate_and_worker_receives_bytes_not_credentials(self):
         task_id = self.accept()
         self.loader.assert_not_called()
-        before = self.service.tasks()[0]
+        before = self.service.list_tasks()[0]
         self.assertEqual(before["attachments"][0]["status"], "pending")
         self.assertNotIn("sourceUrl", json.dumps(before))
         self.service.route_next()
@@ -72,7 +72,7 @@ class TaskMaterialsTests(unittest.TestCase):
         supplied = self.runtime.calls[0]
         self.assertEqual(supplied["inputImages"][0]["data"], PNG)
         self.assertNotIn("url", supplied["attachments"][0])
-        after = self.service.tasks()[0]
+        after = self.service.list_tasks()[0]
         self.assertEqual(after["attachments"][0]["status"], "ready")
         self.assertNotIn("inputImages", after)
         attachment_id = after["attachments"][0]["id"]
@@ -96,7 +96,7 @@ class TaskMaterialsTests(unittest.TestCase):
         self.service.route_next()
         with patch.object(self.runtime, "run_turn", return_value=WorkerOutput("question", "版本？")):
             self.service.execute(self.service.claim(True))
-        question_id = self.service.tasks()[0]["questionId"]
+        question_id = self.service.list_tasks()[0]["questionId"]
         reply = Trigger("localhost", "localhost", question_id, f"localhost:{task_id}", "", "", "owner", "v1",
                         task_id=task_id, reply_to=question_id)
         self.service.accept(reply)
@@ -112,16 +112,16 @@ class TaskMaterialsTests(unittest.TestCase):
         self.loader.side_effect = RuntimeError("secret signed URL")
         task_id = self.accept()
         self.service.materials.prepare(task_id)
-        self.assertNotIn("secret", json.dumps(self.service.tasks()))
+        self.assertNotIn("secret", json.dumps(self.service.list_tasks()))
 
     def test_limits_unsupported_types_and_duplicate_ingress(self):
         refs = [reference(i) for i in range(12)]
         task_id = self.accept(attachments=refs)
         self.assertEqual(self.accept(attachments=refs), task_id)
-        self.assertEqual(len(self.service.tasks()[0]["attachments"]), 9)
+        self.assertEqual(len(self.service.list_tasks()[0]["attachments"]), 9)
         self.service.materials.prepare(task_id)
         self.assertEqual(self.loader.call_count, 8)
-        material = self.service.tasks()[0]["attachments"][-1]
+        material = self.service.list_tasks()[0]["attachments"][-1]
         self.assertEqual(material["status"], "unsupported")
 
     def test_bad_type_and_size_do_not_reach_worker(self):
@@ -129,7 +129,7 @@ class TaskMaterialsTests(unittest.TestCase):
                             ("image/png", b"a" * (MAX_ATTACHMENT_BYTES + 1))):
             with self.subTest(mime=mime):
                 self.loader.return_value = mime, value
-                task_id = self.accept(str(len(self.service.tasks()) + 1))
+                task_id = self.accept(str(len(self.service.list_tasks()) + 1))
                 self.service.materials.prepare(task_id)
                 _, images = self.service.materials.worker_input(task_id)
                 self.assertEqual(images, [])
@@ -146,7 +146,7 @@ class TaskMaterialsTests(unittest.TestCase):
         self.loader.side_effect = None
         self.service.materials.prepare(target)
         self.assertEqual(self.loader.call_args.args[0]["imageCount"], 1)
-        self.assertEqual(self.service.tasks()[0]["attachments"][0]["status"], "ready")
+        self.assertEqual(self.service.list_tasks()[0]["attachments"][0]["status"], "ready")
 
     def test_material_survives_restart_and_task_merge(self):
         target = self.accept()
@@ -156,8 +156,8 @@ class TaskMaterialsTests(unittest.TestCase):
         self.service.router = Mock()
         self.service.router.route.return_value = RoutingDecision("existing", target, "同任务")
         self.service.route_next()
-        self.assertEqual(len(self.service.tasks()), 1)
-        self.assertEqual(len(self.service.tasks()[0]["attachments"]), 2)
+        self.assertEqual(len(self.service.list_tasks()), 1)
+        self.assertEqual(len(self.service.list_tasks()[0]["attachments"]), 2)
         with self.store.transaction() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM task_attachments WHERE task_id=?", (draft,)).fetchone()[0], 0)
         self.store.close()
@@ -170,7 +170,7 @@ class TaskMaterialsTests(unittest.TestCase):
         task_id = self.accept()
         self.service.materials.prepare(task_id)
         app = Mock(service=self.service)
-        attachment = self.service.tasks()[0]["attachments"][0]
+        attachment = self.service.list_tasks()[0]["attachments"][0]
         with Workbench(app, 0) as server:
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
             thread.start()

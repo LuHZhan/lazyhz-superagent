@@ -9,11 +9,13 @@ import threading
 from pathlib import Path
 from time import monotonic
 
+from ..db.store import now
+from ..db.task_dao import TaskDAO
+from ..db.workspace_dao import WorkspaceDAO
 from ..execution.docker import WorkspaceMount
 from ..observability import safe_emit
 from ..repositories.git import inspect_changes
 from ..workers.runtime import WorkerOutput, WorkerToolDeferred
-from .store import now
 from .workspaces import _config_identity
 
 
@@ -114,7 +116,7 @@ class WorkspaceTools:
         with self._lifecycle_lock:
             if (task["id"], task.get("runId")) in self._finished_runs:
                 raise ValueError("此 Worker Turn 已结束，工具调用被拒绝")
-        row = db.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
+        row = TaskDAO.get_by_id(db, task["id"])
         if (row is None or row["run_id"] != task.get("runId") or not row["run_id"]
                 or row["status"] != "running" or row["hold_reason"]):
             raise ValueError("此 Worker Turn 已结束或任务已暂停，工具调用被拒绝")
@@ -214,7 +216,7 @@ class WorkspaceTools:
                           for mount in self._mounts(db, row, environment)}
                 # 面板可查看宿主工作区信息；模型只拿仓库标识、职责和权限状态。
                 requests = [{key: request[key] for key in ("repoId", "status", "reason", "access", "grantedAccess")}
-                            for request in self.store.task_view(db, row)["repositories"]]
+                            for request in WorkspaceDAO.list_repository_requests(db, row["id"])]
                 return {"repositories": [{"id": repo.id, "description": repo.description, "role": repo.role,
                         "environment": repo.environment, "effectiveAccess": access.get(repo.id, "none"),
                         "permissionIntent": self.workspaces.permissions.effects(db, row, repo)} for repo in repos.values()],

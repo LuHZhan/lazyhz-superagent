@@ -6,11 +6,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
 
+from sa.db.store import Store
 from sa.errors import BackendError
 from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.tasks.timing import editing_intervals
 from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
@@ -132,7 +132,7 @@ class TaskTimingTests(unittest.TestCase):
         self.service.route_next()
 
         def paused(task, text, session, save):
-            self.service.observe_issue("demo", "12", True, True)
+            self.service.sync_issue_status("demo", "12", True, True)
             return WorkerOutput("result", "过期结果")
 
         self.runtime.run_turn.side_effect = paused

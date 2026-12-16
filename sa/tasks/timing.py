@@ -8,6 +8,7 @@ import threading
 import uuid
 from datetime import datetime
 
+from ..db.task_dao import TaskDAO
 from ..observability import safe_emit
 
 
@@ -56,7 +57,7 @@ class TaskTiming:
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with store.transaction() as db:
-                row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                row = TaskDAO.get_by_id(db, task_id)
                 if row is None:
                     return
                 data = {"status": row["status"], "stage": row["stage"],

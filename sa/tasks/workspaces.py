@@ -10,11 +10,13 @@ from pathlib import Path
 from threading import Condition, Event
 from typing import TYPE_CHECKING
 
+from ..db.event_dao import EventDAO
+from ..db.store import Store, identifier
+from ..db.task_dao import TaskDAO
 from ..repositories import Repository, RepositoryCatalog, Worktree, prepare_worktree
 from ..repositories.git import WorktreeLockBusy
 from ..sources.trigger import Trigger
 from .permissions import TaskPermissions
-from .store import Store, identifier
 
 if TYPE_CHECKING:
     from .service import Run
@@ -112,7 +114,7 @@ class TaskWorkspaces:
     def request(self, db, task_id: str, repo_id: str, reason: str, access: str = "write") -> None:
         if access not in ("read", "write"):
             raise ValueError("仓库权限只能是 read 或 write")
-        task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        task = TaskDAO.get_by_id(db, task_id)
         repo = self._repositories(task).get(repo_id)
         if repo is None:
             # Paths are resolved exclusively through the installed catalog.
@@ -134,8 +136,7 @@ class TaskWorkspaces:
                 # A repeated model request is not a new approval or a new Git job.
                 message = f"仓库 {repo_id} 已处理，状态为 {existing['status']}。"
                 self.store.add_message(db, task_id, "system", message)
-                more = db.execute("SELECT 1 FROM events WHERE task_id=? AND state='ready' LIMIT 1",
-                                  (task_id,)).fetchone()
+                more = EventDAO.has_ready_events(db, task_id)
                 db.execute("UPDATE tasks SET status=?,run_id=NULL,error=NULL WHERE id=?",
                            ("queued" if more else "completed", task_id))
             return
@@ -162,7 +163,7 @@ class TaskWorkspaces:
             raise ValueError("找不到这张任务的仓库授权问题")
         if request["decision"] == decision:
             return
-        task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        task = TaskDAO.get_by_id(db, task_id)
         if request["status"] != "pending" or task["question_id"] != question:
             raise ValueError("该仓库请求已处理或问题已变更")
         repo_id = request["repo_id"]
@@ -181,7 +182,7 @@ class TaskWorkspaces:
         self._enqueue(db, task, PREPARE if approved else FEEDBACK, repo_id if approved else message)
 
     def _active_preparation(self, db: sqlite3.Connection, run: Run) -> sqlite3.Row | None:
-        task = db.execute("SELECT * FROM tasks WHERE id=?", (run.task["id"],)).fetchone()
+        task = TaskDAO.get_by_id(db, run.task["id"])
         if task is None or task["run_id"] != run.id:
             return None
         if task["status"] == "running" and not self._stopping.is_set():
@@ -284,7 +285,7 @@ class TaskWorkspaces:
                            (str(exc), task_id, run.id))
             return
         with self.store.transaction() as db:
-            task = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            task = TaskDAO.get_by_id(db, task_id)
             db.execute("""UPDATE repository_requests SET status='ready',branch=?,base_sha=?,worktree_path=?,error=NULL,
                        granted_access=access,granted_decision=decision,granted_cursor=decision_cursor
                        WHERE task_id=? AND repo_id=?""",

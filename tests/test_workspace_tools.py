@@ -6,10 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
+from sa.db.store import Store
 from sa.repositories import Repository, RepositoryCatalog
 from sa.routing.router import RoutingDecision
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
 from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import WorkerOutput, WorkerToolDeferred
@@ -142,7 +142,7 @@ class WorkspaceToolsTest(unittest.TestCase):
         with self.store.transaction() as db:
             self.service.workspaces.request(db, task["id"], "api", "相同申请", "write")
         self.assertEqual(self.store.tasks()[0]["questionId"], question)
-        self.service.repository_decision(task["id"], question, "deny")
+        self.service.apply_repository_decision(task["id"], question, "deny")
         run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "after-deny")
         result = self.tools.call(run.task, "workspace_request", {"repository_id": "api", "access": "write", "reason": "再申请"}, "again")

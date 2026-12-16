@@ -182,7 +182,9 @@ LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 Type
 
 `python -m sa` 进入命令行入口，由 Application 组装信源、任务服务、Router 和 Worker。接口分别定义在 `sa/routing/router.py` 和 `sa/workers/runtime.py`。`live` 模式选用 DeepSeek Router 与 Codex Worker，`demo` 使用本地模拟实现；新增 `worker` 模式承接本人在 localhost 明确创建的任务，程序确定分派后运行真实 Codex，不启动 DeepSeek 或 CODING。[命令行入口](../../../sa/__main__.py) · [Application](../../../sa/app.py)
 
-CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/tasks/store.py)
+CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/db/store.py)
+
+`sa/db/` 中的数据访问对象统一使用 `DAO` 后缀，`Repository` 指 Git 代码仓库。Store 管理连接、锁、建表、迁移和事务，保留任务列表等调用入口。TaskService 负责业务判断和事务边界，工单、任务、事件、对话、权限及工作区的 SQL 由对应 DAO 执行。DAO 使用调用方传入的连接，跨表更新在同一事务内完成。[任务视图](../../../sa/db/task_views.py) 和 TaskService 共用[任务规则](../../../sa/tasks/rules.py)，[启动恢复](../../../sa/db/recovery.py) 在 Store 初始化事务中执行。
 
 真实模式使用 DeepSeek HTTPS，默认由 SA 自己通过 SIWC 管理本人订阅授权，并通过独立 Codex CLI 启动 App Server。旧 CLI 托管登录仅为显式兼容入口，不作为失败后的自动回退。无账号即可运行本地演示和模拟平台协议的回归测试。2026-12-02 SIWC 本人授权、订阅权限及独立进程读取已验证；真实订阅文本请求、同会话续办和等待答复时的 Python 进程重启恢复已通过。同日完成真实 Worker 的双仓 dynamicTools 与 Docker 核心链路验收。2026-12-03 独立 Trace 扩展完成真实 Codex 请求、工具与结果采集验收，详见 TRACE-01/02。真实 CODING 评论、DeepSeek 推理、自然续期和外部交付仍待相应验收。
 

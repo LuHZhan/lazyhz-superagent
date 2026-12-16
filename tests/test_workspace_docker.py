@@ -111,7 +111,7 @@ Path('app.txt').write_text('task A')
         fixture.executor = executor
         fixture.tools.executor = executor
         fixture.ready_both()
-        before = fixture.service.tasks()[0]
+        before = fixture.service.list_tasks()[0]
         fixture.later("前端已有修改保持不动")
         run = fixture.claim_tools()
         read = fixture.tools.call(run.task, "workspace_read", {"repository_id": "web", "path": "app.txt"}, "read")
@@ -134,11 +134,11 @@ Path('app.txt').write_text('task A')
         fixture.service.execute(run)
         fixture.later("申请修改后端，等待我批准")
         fixture.request("api", "write")
-        waiting = fixture.service.tasks()[0]
+        waiting = fixture.service.list_tasks()[0]
         self.assertEqual(waiting["status"], "waiting")
         question = waiting["questionId"]
         fixture.reopen()
-        fixture.service.repository_decision(waiting["id"], question, "approve")
+        fixture.service.apply_repository_decision(waiting["id"], question, "approve")
         fixture.prepare()
         run = fixture.claim_tools()
         result = fixture.tools.call(run.task, "workspace_apply_patch", {
@@ -149,7 +149,7 @@ Path('app.txt').write_text('task A')
         self.assertEqual(result["result"]["exitCode"], 0, result)
         fixture.worker.run_turn.side_effect = fixture.finish_worker
         fixture.service.execute(run)
-        after = fixture.service.tasks()[0]
+        after = fixture.service.list_tasks()[0]
         for key in ("id", "workerId", "assignmentId", "threadId"):
             self.assertEqual(after[key], before[key])
         self.assertEqual(fixture.effects("web"), {"read": "allow", "write": "deny"})

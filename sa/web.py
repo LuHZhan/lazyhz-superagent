@@ -204,8 +204,8 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 self._json(200, {"taskId": task_id, "confirmed": confirmed})
                 return
             if action == "repository-decision":
-                app.service.repository_decision(task_id, required(data, "questionId", 128),
-                                                required(data, "decision", 16))
+                app.service.apply_repository_decision(task_id, required(data, "questionId", 128),
+                                                      required(data, "decision", 16))
             elif action == "retry":
                 task_id = app.service.retry(task_id)
             else:

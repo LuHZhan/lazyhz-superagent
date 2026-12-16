@@ -12,10 +12,10 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sa.db.store import Store
 from sa.errors import BackendError
 from sa.sources.pipeline import SourcePipeline
 from sa.sources.trigger import Trigger
-from sa.tasks.store import Store
 
 from .attachments import discover_materials, fetch_material
 from .env import project_values

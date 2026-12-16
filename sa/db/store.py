@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import threading
-import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .materials import SCHEMA as MATERIALS_SCHEMA
-from .materials import TaskMaterials
+from ..tasks.materials import SCHEMA as MATERIALS_SCHEMA
+from .conversation_dao import ConversationDAO
+from .event_dao import EventDAO
+from .issue_dao import IssueDAO
+from .recovery import recover_claims
+from .task_views import iter_task_views
 
 
 def identifier() -> str:
@@ -23,12 +25,6 @@ def identifier() -> str:
 
 def now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-def can_follow_up(row: sqlite3.Row) -> bool:
-    return bool(row["stage"] == "work" and row["status"] == "completed" and row["worker_id"]
-                and row["assignment_id"] and row["session_id"] and not row["question_id"]
-                and not row["run_id"] and not row["hold_reason"])
 
 
 SCHEMA = """
@@ -159,9 +155,8 @@ class Store:
                     if name not in permission_columns:
                         db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
                         db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("UPDATE workspace_operations SET state='uncertain' WHERE state='running'")
                 db.execute("PRAGMA user_version=5")
-                self._recover_claims(db)
+                recover_claims(db)
         except BaseException:
             self.close()
             raise
@@ -173,129 +168,25 @@ class Store:
 
     def listening_since(self, source_instance: str) -> float:
         with self.transaction() as db:
-            db.execute("INSERT OR IGNORE INTO listeners VALUES (?,?)", (source_instance, time.time()))
-            return db.execute("SELECT since FROM listeners WHERE source_instance=?", (source_instance,)).fetchone()[0]
+            return EventDAO.ensure_listening_since(db, source_instance)
 
     def tracked_issue_codes(self, source_instance: str) -> set[str]:
         with self.transaction() as db:
-            rows = db.execute("""SELECT DISTINCT t.issue FROM tasks t
-                              WHERE t.source_instance=? AND t.source='coding' AND t.stage!='skipped'
-                              AND t.status!='completed' AND NOT EXISTS (
-                                  SELECT 1 FROM issues i WHERE i.source_instance=t.source_instance
-                                  AND i.issue=t.issue AND i.in_scope=0)""", (source_instance,))
-            return {row["issue"] for row in rows}
+            return IssueDAO.list_tracked_codes(db, source_instance)
 
     def recorded_event_ids(self, source_instance: str, event_ids: list[str]) -> set[str]:
-        recorded = set()
         with self.transaction() as db:
-            for start in range(0, len(event_ids), 500):
-                batch = event_ids[start:start + 500]
-                placeholders = ",".join("?" for _ in batch)
-                rows = db.execute(f"SELECT event_id FROM events WHERE source_instance=? "
-                                  f"AND event_id IN ({placeholders})", (source_instance, *batch))
-                recorded.update(row["event_id"] for row in rows)
-        return recorded
-
-    @staticmethod
-    def _recover_claims(db: sqlite3.Connection) -> None:
-        # WorkerRuntime must record this attempt's session before sending turn/start.
-        claims = db.execute("""SELECT t.id,t.run_id,t.status,t.hold_reason,e.state,e.native_session
-                            FROM tasks t LEFT JOIN events e ON e.task_id=t.id AND e.run_id=t.run_id
-                            WHERE t.run_id IS NOT NULL""").fetchall()
-        for claim in claims:
-            permission = db.execute("SELECT * FROM permission_batches WHERE task_id=? AND run_id=? AND state='running'",
-                                    (claim["id"], claim["run_id"])).fetchone()
-            permission_sent = permission is not None and permission["native_session"] is not None
-            if permission:
-                db.execute("UPDATE permission_batches SET state=? WHERE id=?",
-                           ("uncertain" if permission_sent else "failed", permission["id"]))
-            if claim["state"] == "running" and claim["native_session"] is None and not permission_sent:
-                state = "superseded" if claim["status"] == "queued" else "ready"
-                status = "paused" if claim["hold_reason"] else "queued"
-                error = claim["hold_reason"]
-            else:
-                state, status = "uncertain", "uncertain"
-                error = "上次执行中断，请核对原 Worker 会话和输入投递记录"
-            db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=? AND state='running'",
-                       (state, claim["id"], claim["run_id"]))
-            db.execute("UPDATE tasks SET status=?,error=?,run_id=NULL WHERE id=?",
-                       (status, error, claim["id"]))
+            return EventDAO.find_recorded_ids(db, source_instance, event_ids)
 
     @staticmethod
     def add_message(db: sqlite3.Connection, task_id: str, role: str, text: str) -> str:
         message_id = identifier()
-        db.execute("INSERT INTO messages VALUES (?,?,?,?,?)", (message_id, task_id, role, text, now()))
+        ConversationDAO.insert_message(db, message_id, task_id, role, text, now())
         return message_id
-
-    @staticmethod
-    def task_labels(db: sqlite3.Connection, task_id: str) -> list[dict]:
-        """Keep each source Thread's latest accepted snapshot across local continuations."""
-        threads = set()
-        labels = {}
-        for row in db.execute("SELECT data FROM events WHERE task_id=? ORDER BY rowid DESC", (task_id,)):
-            event = json.loads(row["data"])
-            # Old events without labels do not replace a later, explicit snapshot.
-            if event.get("source") != "coding" or "labels" not in event:
-                continue
-            thread = (event["source_instance"], event["thread_id"])
-            if thread in threads:
-                continue
-            threads.add(thread)
-            for label in event["labels"]:
-                key = (label["id"], label["name"], label["color"])
-                labels.setdefault(key, label)
-        return list(labels.values())
-
-    @staticmethod
-    def task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
-        evidence = db.execute("""SELECT 1 FROM events WHERE task_id=? AND state='uncertain'
-                              AND native_session=? AND native_turn IS NOT NULL AND run_id IS NOT NULL LIMIT 1""",
-                              (row["id"], row["session_id"])).fetchone()
-        permission_evidence = db.execute("""SELECT 1 FROM permission_batches WHERE task_id=?
-            AND state='uncertain' AND native_session IS NOT NULL AND native_turn IS NOT NULL""", (row["id"],)).fetchone()
-        messages = db.execute(
-            "SELECT id,role,text,at FROM messages WHERE task_id=? ORDER BY rowid", (row["id"],)
-        )
-        aliases = db.execute("SELECT draft_id FROM task_aliases WHERE task_id=? ORDER BY rowid", (row["id"],))
-        pending = db.execute("SELECT count(*) FROM events WHERE task_id=? AND state='ready'", (row["id"],)).fetchone()[0]
-        repositories = [dict(entry) for entry in db.execute(
-            """SELECT repo_id AS repoId, reason, status, question_id AS questionId, branch,
-                      base_sha AS baseSha, worktree_path AS worktreePath, error,
-                      CASE WHEN json_valid(config) THEN json_extract(config,'$[2]') END AS baseBranch,
-                      access, granted_access AS grantedAccess, workspace_kind AS workspaceKind
-               FROM repository_requests WHERE task_id=? ORDER BY rowid""", (row["id"],))]
-        repository_question = any(item["status"] == "pending" and item["questionId"] == row["question_id"]
-                                  for item in repositories)
-        blocked = db.execute("""SELECT 1 FROM issues WHERE source_instance=? AND issue=?
-                             AND (closed=1 OR in_scope=0)""", (row["source_instance"], row["issue"])).fetchone()
-        return {
-            "workspaceKind": row["workspace_kind"],
-            "mergeMode": row["merge_mode"],
-            "id": row["id"], "source": row["source"], "issue": row["issue"],
-            "attachments": TaskMaterials.view(db, row["id"]),
-            "labels": Store.task_labels(db, row["id"]),
-            "title": row["title"], "instruction": row["instruction"], "description": row["description"],
-            "status": row["status"], "error": row["error"],
-            "canFollowUp": can_follow_up(row) and not blocked,
-            "retryable": row["status"] == "failed",
-            "reconcilable": row["status"] == "uncertain" and bool(evidence or permission_evidence),
-            "workerId": row["worker_id"], "assignmentId": row["assignment_id"],
-            "runId": row["run_id"],
-            "threadId": row["session_id"], "questionId": row["question_id"],
-            "repositories": repositories, "questionKind": "repository" if repository_question else None,
-            "permissions": [dict(item) for item in db.execute(
-                """SELECT repo_id AS repositoryId,read_effect AS read,write_effect AS write,revision
-                   FROM repository_permissions WHERE task_id=? ORDER BY repo_id""", (row["id"],))],
-            "workspaceOperations": [dict(op) | {"result": json.loads(op["result"]) if op["result"] else None}
-                for op in db.execute("""SELECT id,tool,state,result,started_at AS startedAt,finished_at AS finishedAt
-                                      FROM workspace_operations WHERE task_id=? ORDER BY rowid DESC LIMIT 30""", (row["id"],))],
-            "mergedTaskIds": [a["draft_id"] for a in aliases], "pendingInputs": pending,
-            "messages": [dict(message) for message in messages],
-        }
 
     def tasks(self) -> list[dict]:
         with self.transaction() as db:
-            return [self.task_view(db, row) for row in db.execute("SELECT * FROM tasks ORDER BY rowid")]
+            return [view for _, view in iter_task_views(db)]
 
     def close(self) -> None:
         with self._guard:

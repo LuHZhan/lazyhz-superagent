@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
+from .db.store import Store
 from .observability import create_trace
 from .repositories import RepositoryCatalog
 from .routing.deepseek import DeepSeekRouter
@@ -19,7 +20,6 @@ from .sources.pipeline import SourcePipeline
 from .sources.trigger import Trigger
 from .tasks.scheduler import Scheduler
 from .tasks.service import TaskService
-from .tasks.store import Store
 from .workers.codex import CodexWorkerRuntime
 from .workers.demo import DemoWorkerRuntime
 from .workers.worker import Workers
@@ -215,7 +215,7 @@ class Application:
                 "sourceError": self.source_error, "lastScan": self.last_scan,
                 "authentication": authentication,
                 "trace": self.trace.health(),
-                "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": self.service.tasks()}
+                "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": self.service.list_tasks()}
 
     def close(self) -> None:
         self._stop.set()

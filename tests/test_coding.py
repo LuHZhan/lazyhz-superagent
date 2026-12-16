@@ -5,12 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from sa.db.store import Store
 from sa.routing.demo import DemoRouter
 from sa.sources.coding.inbox import DefectInbox
 from sa.sources.coding.source import CodingConfig, CodingSource, command
 from sa.sources.pipeline import SourcePipeline
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.worker import Workers
 
@@ -68,7 +68,7 @@ class CodingTests(unittest.TestCase):
             12: [comment(4, now, "普通文字提及 @SA"), comment(5, now, "@SAC 旧口令")],
         }
         self.scan(pages, comments)
-        first, = self.service.tasks()
+        first, = self.service.list_tasks()
         self.assertEqual((first["issue"], first["instruction"]), ("11", "排查新指令"))
         self.store.close()
         self.open_source()
@@ -79,7 +79,7 @@ class CodingTests(unittest.TestCase):
             self.scan(pages, comments)
             self.scan(pages, comments)
             accept.assert_called_once()
-        tasks = {t["issue"]: t for t in self.service.tasks()}
+        tasks = {t["issue"]: t for t in self.service.list_tasks()}
         self.assertEqual(set(tasks), {"11", "12"})
         self.assertEqual(tasks["11"]["id"], first["id"])
         self.assertEqual(tasks["11"]["instruction"], "排查新指令")
@@ -92,7 +92,7 @@ class CodingTests(unittest.TestCase):
         self.scan([[issue(11, status=3), issue(12)]], comments)
         changed = {"Code": 12, "Assignee": {"Id": 9}, "IssueStatusId": 1}
         self.scan([[issue(11, status=3)]], comments, details={12: changed})
-        tasks = {t["issue"]: t for t in self.service.tasks()}
+        tasks = {t["issue"]: t for t in self.service.list_tasks()}
         self.assertEqual(tasks["11"]["error"], "受理前 BUG 已关闭")
         self.assertEqual(tasks["12"]["status"], "paused")
         requests = self.scan([[issue(11, status=3)]], comments)
@@ -101,7 +101,7 @@ class CodingTests(unittest.TestCase):
     def test_missing_or_unreadable_details_leave_task_intact_and_can_be_retried(self):
         now = int(self.store.listening_since(self.config.source_instance) * 1000) + 5000
         self.scan([[issue(12)]], {12: [comment(1, now, "@SA 排查")]})
-        status = self.service.tasks()[0]["status"]
+        status = self.service.list_tasks()[0]["status"]
         for invalid in (RuntimeError("CODING DescribeIssue HTTP 404"),
                         RuntimeError("CODING DescribeIssue HTTP 403"),
                         {"Code": 13, "IssueStatusId": 1, "Assignee": None},
@@ -109,17 +109,17 @@ class CodingTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaises((RuntimeError, ValueError)):
                     self.scan([[]], {}, details={12: invalid})
-                self.assertEqual(self.service.tasks()[0]["status"], status)
+                self.assertEqual(self.service.list_tasks()[0]["status"], status)
         with self.assertRaisesRegex(ValueError, "缺失"):
             self.scan([[], [issue(12)]], {})
-        self.assertEqual(self.service.tasks()[0]["status"], status)
+        self.assertEqual(self.service.list_tasks()[0]["status"], status)
         still_eligible = {"Code": 12, "Assignee": {"Id": 7}, "IssueStatusId": 1}
         request = self.scan([[]], {}, details={12: still_eligible})
         self.assertEqual([call.args[0] for call in request.call_args_list],
                          ["DescribeIssueListWithPage", "DescribeIssue"])
-        self.assertEqual(self.service.tasks()[0]["status"], status)
+        self.assertEqual(self.service.list_tasks()[0]["status"], status)
         self.scan([[]], {}, details={12: {"Code": 12, "Assignee": None, "IssueStatusId": 1}})
-        self.assertTrue(all(task["status"] == "paused" for task in self.service.tasks()))
+        self.assertTrue(all(task["status"] == "paused" for task in self.service.list_tasks()))
 
     def test_documented_raw_content_and_failed_pages(self):
         self.assertEqual(command(" \n@SA\t排查\n复现步骤"), "排查\n复现步骤")

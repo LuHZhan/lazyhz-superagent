@@ -39,7 +39,7 @@ class TraceWorkbenchTests(unittest.TestCase):
                         app.service.trace = Mock(emit=Mock(side_effect=RuntimeError("observer failed")))
                     task_id = app.service.accept(trigger())
                     advance(app)
-                    task = app.service.tasks()[0]
+                    task = app.service.list_tasks()[0]
                     self.assertEqual(task["status"], "waiting")
                     question = task["questionId"]
                 finally:
@@ -53,7 +53,7 @@ class TraceWorkbenchTests(unittest.TestCase):
                         thread_id="localhost:" + task_id, issue="", title="", actor_id="owner",
                         content="从设置页输入空白标题即可复现", task_id=task_id, reply_to=question))
                     advance(app)
-                    task = app.service.tasks()[0]
+                    task = app.service.list_tasks()[0]
                     self.assertEqual(task["status"], "completed")
                     self.assertIn("从设置页输入空白标题即可复现", task["messages"][-1]["text"])
                     self.assertEqual(len(task["messages"]), 4)

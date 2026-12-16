@@ -6,12 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from sa.db.store import Store
 from sa.routing.router import RoutingDecision
 from sa.sources.coding.source import CodingConfig, CodingSource
 from sa.sources.pipeline import SourcePipeline
 from sa.sources.trigger import Trigger
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.workers.runtime import WorkerOutput
 from sa.workers.worker import Workers
 
@@ -90,12 +90,12 @@ class RepositoryLabelsTests(unittest.TestCase):
         api = self.poll({"Labels": [APP]})
         self.assertNotIn("DescribeIssue", [call.args[0] for call in api.call_args_list])
         self.execute()
-        task = self.service.tasks()[0]
+        task = self.service.list_tasks()[0]
         self.assertEqual(self.runtime.calls[-1][0]["labels"], [APP_LABEL])
         self.assertEqual(task["labels"], [APP_LABEL])
         self.store.close()
         self.open()
-        self.assertEqual(self.service.tasks()[0]["labels"], [APP_LABEL])
+        self.assertEqual(self.service.list_tasks()[0]["labels"], [APP_LABEL])
         answer = Trigger("localhost", "localhost", task["questionId"], "local:" + task["id"],
                          "", "", "owner", "版本 1.12", task_id=task["id"], reply_to=task["questionId"])
         self.service.accept(answer)
@@ -103,14 +103,14 @@ class RepositoryLabelsTests(unittest.TestCase):
         self.execute()
         self.assertEqual(self.runtime.calls[-1][0]["labels"], [APP_LABEL])
         self.assertEqual(self.runtime.calls[-1][2], "label-session")
-        self.assertEqual(self.service.tasks()[0]["id"], task["id"])
+        self.assertEqual(self.service.list_tasks()[0]["id"], task["id"])
 
     def test_missing_list_labels_fetch_detail_once_for_new_commands_only(self):
         created = int(self.store.listening_since(self.config.source_instance) * 1000) + 5001
         extra = [{"CommentId": 2, "CreatorId": 7, "CreatedAt": created, "RawContent": "@SA 补充截图说明"}]
         api = self.poll({}, detail={"Code": 4617, "Labels": [APP]}, extra_comments=extra)
         self.assertEqual([call.args[0] for call in api.call_args_list].count("DescribeIssue"), 1)
-        self.assertEqual([task["labels"] for task in self.service.tasks()], [[APP_LABEL], [APP_LABEL]])
+        self.assertEqual([task["labels"] for task in self.service.list_tasks()], [[APP_LABEL], [APP_LABEL]])
         repeated = self.poll({}, detail=RuntimeError("不得重复查详情"), extra_comments=extra)
         self.assertNotIn("DescribeIssue", [call.args[0] for call in repeated.call_args_list])
 
@@ -120,7 +120,7 @@ class RepositoryLabelsTests(unittest.TestCase):
                                        {"Code": 4621}), start=4617):
             with self.subTest(code=code):
                 self.poll({}, code=code, event=code, detail=detail)
-                task = next(task for task in self.service.tasks() if task["issue"] == str(code))
+                task = next(task for task in self.service.list_tasks() if task["issue"] == str(code))
                 self.assertEqual(task["status"], "queued")
                 self.assertEqual(task["labels"], [])
                 self.assertEqual(task["description"], "首页只能显示一张图片")
@@ -131,7 +131,7 @@ class RepositoryLabelsTests(unittest.TestCase):
             with self.subTest(labels=labels):
                 api = self.poll({"Labels": labels}, code=code, event=code)
                 self.assertNotIn("DescribeIssue", [call.args[0] for call in api.call_args_list])
-                task = next(task for task in self.service.tasks() if task["issue"] == str(code))
+                task = next(task for task in self.service.list_tasks() if task["issue"] == str(code))
                 self.assertEqual(task["labels"], [APP_LABEL] if code == 4621 else [])
                 self.assertEqual(task["permissions"], [])
                 self.assertEqual(task["repositories"], [])
@@ -141,44 +141,44 @@ class RepositoryLabelsTests(unittest.TestCase):
     def test_latest_accepted_snapshot_replaces_same_thread_labels_after_merge(self):
         self.poll({"Labels": [APP]})
         self.execute()
-        target = self.service.tasks()[0]["id"]
+        target = self.service.list_tasks()[0]["id"]
         self.router.route.return_value = RoutingDecision("existing", target, "同一任务补充")
         self.poll({"Labels": [WEB]}, event=2)
         self.service.route_next()
-        self.assertEqual(self.service.tasks()[0]["labels"], [WEB_LABEL])
+        self.assertEqual(self.service.list_tasks()[0]["labels"], [WEB_LABEL])
         self.poll({"Labels": []}, event=3)
         self.service.route_next()
-        self.assertEqual(self.service.tasks()[0]["labels"], [])
-        self.assertEqual(len(self.service.tasks()), 1)
+        self.assertEqual(self.service.list_tasks()[0]["labels"], [])
+        self.assertEqual(len(self.service.list_tasks()), 1)
 
     def test_clearing_one_thread_preserves_other_thread_labels_and_local_continuation(self):
         self.poll({"Labels": [APP]}, code=4617, event=1)
         self.execute()
-        target = self.service.tasks()[0]["id"]
+        target = self.service.list_tasks()[0]["id"]
         self.poll({"Labels": [WEB]}, code=4618, event=2)
-        draft = next(task["id"] for task in self.service.tasks() if task["id"] != target)
+        draft = next(task["id"] for task in self.service.list_tasks() if task["id"] != target)
         # Exercise the persisted merge boundary: discovery of cross-Thread task
         # relationships is separate from preserving metadata after they are linked.
         with self.store.transaction() as db:
             self.service._merge_input(db, draft, target)
-        self.assertCountEqual(self.service.tasks()[0]["labels"], [APP_LABEL, WEB_LABEL])
+        self.assertCountEqual(self.service.list_tasks()[0]["labels"], [APP_LABEL, WEB_LABEL])
 
         self.router.route.return_value = RoutingDecision("existing", target, "原 Thread 的后续指令")
         self.poll({"Labels": []}, code=4617, event=3)
         self.service.route_next()
-        task = self.service.tasks()[0]
+        task = self.service.list_tasks()[0]
         self.assertEqual(task["labels"], [WEB_LABEL])
-        self.assertEqual(len(self.service.tasks()), 1)
+        self.assertEqual(len(self.service.list_tasks()), 1)
         self.execute()
         self.assertEqual(self.runtime.calls[-1][0]["labels"], [WEB_LABEL])
-        task = self.service.tasks()[0]
+        task = self.service.list_tasks()[0]
         answer = Trigger("localhost", "localhost", task["questionId"], "local:" + target,
                          "", "", "owner", "版本 1.12", task_id=target, reply_to=task["questionId"])
         self.service.accept(answer)
-        self.assertEqual(self.service.tasks()[0]["labels"], [WEB_LABEL])
+        self.assertEqual(self.service.list_tasks()[0]["labels"], [WEB_LABEL])
         self.store.close()
         self.open()
-        self.assertEqual(self.service.tasks()[0]["labels"], [WEB_LABEL])
+        self.assertEqual(self.service.list_tasks()[0]["labels"], [WEB_LABEL])
 
     def test_old_local_and_reply_event_without_labels_remains_idempotent(self):
         local = Trigger("local", "local:project", "create-1", "local:thread", "", "本地任务", "owner", "排查")
@@ -190,7 +190,7 @@ class RepositoryLabelsTests(unittest.TestCase):
             db.execute("UPDATE events SET data=? WHERE event_id='create-1'", (json.dumps(value),))
         self.assertEqual(self.service.accept(local), task_id)
         self.execute()
-        task = self.service.tasks()[0]
+        task = self.service.list_tasks()[0]
         answer = Trigger("localhost", "localhost", task["questionId"], "local:" + task_id,
                          "", "", "owner", "1.12", task_id=task_id, reply_to=task["questionId"])
         self.service.accept(answer)

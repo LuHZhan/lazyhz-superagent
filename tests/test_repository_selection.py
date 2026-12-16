@@ -13,12 +13,12 @@ from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import Mock
 
+from sa.db.store import Store
 from sa.errors import BackendError
 from sa.repositories import Repository, RepositoryCatalog
 from sa.repositories.git import _clone_lock
 from sa.routing.router import RoutingDecision
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
 from sa.workers.runtime import WorkerOutput, WorkerToolDeferred
 from sa.workers.tools import BoundWorkerTools, WorkerIdentity
@@ -212,8 +212,8 @@ class RepositorySelectionTest(unittest.TestCase):
             self.service.workspaces.request(db, self.task_id, APP, WRITE_REASON, "write")
         self.assertEqual(self.task()["questionId"], question)
         self.assertEqual(len([m for m in self.task()["messages"] if "是否允许" in m["text"]]), 1)
-        self.service.repository_decision(self.task_id, question, "approve")
-        self.service.repository_decision(self.task_id, question, "approve")
+        self.service.apply_repository_decision(self.task_id, question, "approve")
+        self.service.apply_repository_decision(self.task_id, question, "approve")
         ready = self.prepare()
         self.assertEqual(ready["worktreePath"], initial["worktreePath"])
         self.assertEqual(ready["grantedAccess"], "write")

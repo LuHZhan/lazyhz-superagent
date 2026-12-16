@@ -13,7 +13,7 @@ from ..errors import BackendError
 if TYPE_CHECKING:
     import sqlite3
 
-    from .store import Store
+    from ..db.store import Store
 
 
 MAX_ATTACHMENTS = 8

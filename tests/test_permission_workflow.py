@@ -10,10 +10,10 @@ from unittest.mock import Mock
 from uuid import uuid4
 
 import tests.test_workspace_tools as fixtures
+from sa.db.store import Store
 from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.service import TaskService
-from sa.tasks.store import Store
 from sa.tasks.workspace_tools import WorkspaceTools
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 from sa.workers.worker import Workers
@@ -156,8 +156,8 @@ class PermissionWorkflow(unittest.TestCase):
         calls = self.worker.interpret_permissions.call_count
         self.reopen()
         self.assertEqual(self.store.tasks()[0]["questionId"], question)
-        self.service.repository_decision(before["id"], question, "approve")
-        self.service.repository_decision(before["id"], question, "approve")
+        self.service.apply_repository_decision(before["id"], question, "approve")
+        self.service.apply_repository_decision(before["id"], question, "approve")
         self.prepare()
         run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "read-approved")
@@ -300,7 +300,7 @@ class PermissionWorkflow(unittest.TestCase):
         self.later("只改前端")
         self.request("api", "write")
         task = self.store.tasks()[0]
-        self.service.repository_decision(task["id"], task["questionId"], "approve")
+        self.service.apply_repository_decision(task["id"], task["questionId"], "approve")
         self.prepare()
         self.finish_feedback()
         with self.store.transaction() as db:
@@ -326,7 +326,7 @@ class PermissionWorkflow(unittest.TestCase):
         self.assertEqual(task["status"], "waiting")
         question = task["questionId"]
         self.later("禁止读取后端")
-        self.service.repository_decision(task["id"], question, "deny")
+        self.service.apply_repository_decision(task["id"], question, "deny")
         run = self.claim_tools()
         self.assertEqual(self.effects("api"), {"read": "deny", "write": "deny"})
         with self.assertRaisesRegex(ValueError, "有效权限"):

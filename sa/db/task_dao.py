@@ -1,0 +1,148 @@
+"""任务数据的读写，事务由调用方管理。"""
+
+import sqlite3
+from collections.abc import Iterator
+
+from ..sources.trigger import Trigger
+
+
+class TaskDAO:
+    @staticmethod
+    def get_by_id(db: sqlite3.Connection, task_id: str) -> sqlite3.Row | None:
+        return db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+
+    @staticmethod
+    def list_all(db: sqlite3.Connection) -> Iterator[sqlite3.Row]:
+        yield from db.execute("SELECT * FROM tasks ORDER BY rowid")
+
+    @staticmethod
+    def list_aliases(db: sqlite3.Connection, task_id: str) -> list[str]:
+        rows = db.execute("SELECT draft_id FROM task_aliases WHERE task_id=? ORDER BY rowid", (task_id,))
+        return [row["draft_id"] for row in rows]
+
+    @staticmethod
+    def hold_by_issue(db: sqlite3.Connection, source_instance: str, issue: str, reason: str) -> None:
+        """挂起关联工单的未完成任务，跳过 skipped，uncertain 仅记录阻塞原因。"""
+        db.execute("""UPDATE tasks SET hold_reason=?,
+                   status=CASE WHEN status='uncertain' THEN status ELSE 'paused' END,
+                   error=CASE WHEN status='uncertain' THEN error ELSE ? END
+                   WHERE source_instance=? AND issue=? AND stage!='skipped'
+                   AND status IN ('queued','running','waiting','failed','uncertain','paused')""",
+                   (reason, reason, source_instance, issue))
+
+    @staticmethod
+    def create(db: sqlite3.Connection, task_id: str, trigger: Trigger, *,
+               stage: str, status: str, error: str | None) -> None:
+        db.execute("""INSERT INTO tasks(id,source,source_instance,issue,title,instruction,description,
+                   stage,status,error,workspace_kind,merge_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (task_id, trigger.source, trigger.source_instance, trigger.issue, trigger.title,
+                    trigger.content, trigger.description, stage, status, error, trigger.workspace_kind, trigger.merge_mode))
+
+    @staticmethod
+    def requeue(db: sqlite3.Connection, task_id: str) -> None:
+        db.execute("UPDATE tasks SET status='queued',error=NULL WHERE id=?", (task_id,))
+
+    @staticmethod
+    def apply_reply(db: sqlite3.Connection, task_id: str, stage: str) -> None:
+        """答复清除原问题，但不解除已有暂停。"""
+        db.execute("""UPDATE tasks SET question_id=NULL,stage=?,
+                   status=CASE WHEN status='paused' THEN 'paused' ELSE 'queued' END,
+                   error=CASE WHEN status='paused' THEN error END WHERE id=?""", (stage, task_id))
+
+    @staticmethod
+    def get_next_routing_id(db: sqlite3.Connection) -> str | None:
+        """查询下一项待分派任务的 ID。
+
+        Args:
+            db: 当前事务的数据库连接。
+
+        Returns:
+            待分派任务中最近一次事件最早入库的任务 ID，队列为空时返回 None。
+        """
+        row = db.execute("""SELECT t.id FROM tasks t WHERE t.stage='route' AND t.status='queued'
+                          ORDER BY (SELECT max(rowid) FROM events WHERE task_id=t.id) LIMIT 1""").fetchone()
+        return row["id"] if row else None
+
+    @staticmethod
+    def list_routing_candidates(db: sqlite3.Connection, task_id: str, trigger: Trigger) -> list[dict]:
+        rows = db.execute("""SELECT t.id,t.title,t.status,t.instruction
+                          FROM tasks t JOIN threads h ON t.id=h.task_id WHERE h.source_instance=?
+                          AND h.thread_id=? AND t.id!=?
+                          AND (? IS NULL OR (t.workspace_kind=? AND t.merge_mode=?))
+                          AND (t.worker_id IS NOT NULL OR
+                          (t.status='paused' AND t.stage IN ('clarify','route')))""",
+                          (trigger.source_instance, trigger.thread_id, task_id,
+                           trigger.workspace_kind, trigger.workspace_kind, trigger.merge_mode))
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def mark_routing_failed(db: sqlite3.Connection, task_id: str, error: str) -> None:
+        db.execute("""UPDATE tasks SET status='failed',error=? WHERE id=? AND stage='route'
+                   AND status='queued'""", (error, task_id))
+
+    @staticmethod
+    def wait_for_clarification(db: sqlite3.Connection, task_id: str, question_id: str) -> None:
+        db.execute("UPDATE tasks SET stage='clarify',status='waiting',question_id=? WHERE id=?",
+                   (question_id, task_id))
+
+    @staticmethod
+    def assign_worker(db: sqlite3.Connection, task_id: str, worker_id: str, assignment_id: str) -> None:
+        db.execute("UPDATE tasks SET worker_id=?,assignment_id=?,stage='work' WHERE id=?",
+                   (worker_id, assignment_id, task_id))
+
+    @staticmethod
+    def replace_draft_with_alias(db: sqlite3.Connection, draft: str, target: str) -> None:
+        """关联记录迁走后，保留草稿及其历史别名到目标任务的映射。"""
+        db.execute("UPDATE task_aliases SET task_id=? WHERE task_id=?", (target, draft))
+        db.execute("INSERT INTO task_aliases(draft_id,task_id) VALUES (?,?)", (draft, target))
+        db.execute("DELETE FROM tasks WHERE id=?", (draft,))
+
+    @staticmethod
+    def clear_hold(db: sqlite3.Connection, task_id: str) -> None:
+        db.execute("UPDATE tasks SET hold_reason=NULL WHERE id=?", (task_id,))
+
+    @staticmethod
+    def wait_for_repository_decision(db: sqlite3.Connection, task_id: str, question_id: str) -> None:
+        db.execute("UPDATE tasks SET status='waiting',question_id=?,error=NULL WHERE id=?", (question_id, task_id))
+
+    @staticmethod
+    def requeue_after_merge(db: sqlite3.Connection, task_id: str) -> None:
+        db.execute("""UPDATE tasks SET status='queued',stage=CASE WHEN worker_id IS NULL THEN 'route' ELSE stage END,
+                   error=NULL,question_id=NULL WHERE id=? AND status IN ('completed','paused','failed','waiting')""",
+                   (task_id,))
+
+    @staticmethod
+    def start_run(db: sqlite3.Connection, task_id: str, run_id: str) -> None:
+        db.execute("UPDATE tasks SET status='running',run_id=? WHERE id=?", (run_id, task_id))
+
+    @staticmethod
+    def save_session(db: sqlite3.Connection, task_id: str, session_id: str) -> None:
+        db.execute("UPDATE tasks SET session_id=? WHERE id=?", (session_id, task_id))
+
+    @staticmethod
+    def get_run_delivery(db: sqlite3.Connection, task_id: str, run_id: str) -> sqlite3.Row | None:
+        return db.execute("""SELECT t.status,t.run_id,e.native_session,e.native_turn FROM tasks t
+                           JOIN events e ON t.id=e.task_id WHERE t.id=? AND e.run_id=?""",
+                          (task_id, run_id)).fetchone()
+
+    @staticmethod
+    def release_run(db: sqlite3.Connection, task_id: str) -> None:
+        db.execute("UPDATE tasks SET run_id=NULL WHERE id=?", (task_id,))
+
+    @staticmethod
+    def end_run(db: sqlite3.Connection, task_id: str, *, status: str, error: str | None = None) -> None:
+        """释放执行占用，保留现有问题。"""
+        db.execute("UPDATE tasks SET status=?,error=?,run_id=NULL WHERE id=?", (status, error, task_id))
+
+    @staticmethod
+    def end_run_if_current(db: sqlite3.Connection, task_id: str, run_id: str, *, status: str, error: str) -> None:
+        """权限解析的迟到错误只能影响本次执行。"""
+        db.execute("UPDATE tasks SET status=?,error=?,run_id=NULL WHERE id=? AND run_id=?",
+                   (status, error, task_id, run_id))
+
+    @staticmethod
+    def apply_run_result(db: sqlite3.Connection, task_id: str, *, status: str,
+                         question_id: str | None, error: str | None = None) -> None:
+        """写入执行结果，并替换或清除待答问题。"""
+        db.execute("UPDATE tasks SET status=?,error=?,question_id=?,run_id=NULL WHERE id=?",
+                   (status, error, question_id, task_id))

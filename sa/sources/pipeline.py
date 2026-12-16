@@ -17,4 +17,4 @@ class SourcePipeline:
         return self.service.accept(trigger, editing=editing)
 
     def observe_issue(self, source_instance: str, issue: str, in_scope: bool, closed: bool):
-        self.service.observe_issue(source_instance, issue, in_scope, closed)
+        self.service.sync_issue_status(source_instance, issue, in_scope, closed)

@@ -78,7 +78,7 @@ class WorkspaceReauthorization(unittest.TestCase):
         self.request("api", "write")
         initial = self.store.tasks()[0]
         first_question = self.assert_single_current_question(initial, 1)
-        self.service.repository_decision(initial["id"], first_question, "deny")
+        self.service.apply_repository_decision(initial["id"], first_question, "deny")
         self.finish_feedback()
 
         self.later_instruction("修改 api")
@@ -87,7 +87,7 @@ class WorkspaceReauthorization(unittest.TestCase):
         second_question = self.assert_single_current_question(task, 2)
         self.assertNotEqual(second_question, first_question)
         self.assertEqual(task["repositories"][0]["grantedAccess"], "read")
-        self.service.repository_decision(task["id"], second_question, "approve")
+        self.service.apply_repository_decision(task["id"], second_question, "approve")
         self.prepare()
         self.assertEqual(self.store.tasks()[0]["repositories"][0]["grantedAccess"], "write")
 
@@ -102,7 +102,7 @@ class WorkspaceReauthorization(unittest.TestCase):
         self.request("api", "write")
         task = self.store.tasks()[0]
         question = self.assert_single_current_question(task, 1)
-        self.service.repository_decision(task["id"], question, "approve")
+        self.service.apply_repository_decision(task["id"], question, "approve")
         self.prepare()
         task = self.store.tasks()[0]
         self.assertEqual(task["repositories"][0]["worktreePath"], original_path)

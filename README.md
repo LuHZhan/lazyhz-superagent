@@ -216,7 +216,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 | 想改的行为 | 代码位置 |
 | --- | --- |
 | 从 CODING 读取评论、把外部输入转成 Trigger | [信源与接入管线](sa/sources/) |
-| 保存任务、安排执行名额、重启后续办 | [任务服务、调度与存储](sa/tasks/) |
+| 保存任务、安排执行名额、重启后续办 | [任务服务与调度](sa/tasks/)、[SQLite 存储与数据访问](sa/db/) |
 | 判断新指令归入哪项 Task | [Router 接口与 DeepSeek 实现](sa/routing/) |
 | SIWC 登录、账号与订阅权限校验、凭据保护和续期 | [认证模块](sa/auth/) |
 | 启动或恢复 Codex 会话，接入另一种 Worker 实现 | [WorkerRuntime 接口与执行适配器](sa/workers/) |

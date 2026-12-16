@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 
+from ..db.permission_dao import PermissionDAO
+from ..db.store import Store, identifier
 from ..workers.permissions import permission_context, validate_interpretation
-from .store import Store, identifier
 
 
 def config_identity(repo) -> str:
@@ -37,8 +38,7 @@ class TaskPermissions:
         return self.head(db, task) > (progress["cursor"] if progress else 0)
 
     def effects(self, db, task, repo) -> dict:
-        item = db.execute("SELECT * FROM repository_permissions WHERE task_id=? AND repo_id=?",
-                          (task["id"], repo.id)).fetchone()
+        item = PermissionDAO.get_by_repository(db, task["id"], repo.id)
         if item:
             if item["config"] != config_identity(repo):
                 return {"read": "ask", "write": "ask"}
@@ -149,8 +149,7 @@ class TaskPermissions:
 
     @staticmethod
     def _revisions(db, task_id, repo):
-        old = db.execute("SELECT * FROM repository_permissions WHERE task_id=? AND repo_id=?",
-                         (task_id, repo.id)).fetchone()
+        old = PermissionDAO.get_by_repository(db, task_id, repo.id)
         if old and old["config"] == config_identity(repo):
             return {access: old[access + "_revision"] for access in ("read", "write")}
         return {"read": 0, "write": 0}
