@@ -81,6 +81,27 @@ class TaskMaterialsTests(unittest.TestCase):
         self.service.materials.prepare(task_id)
         self.loader.assert_called_once()
 
+    def test_local_follow_up_stores_image_once_and_delivers_it_to_existing_worker(self):
+        task_id = self.accept(attachments=[])
+        self.service.route_next()
+        self.service.execute(self.service.claim(True))
+        trigger = Trigger("localhost", "localhost", "follow-up:photo", f"localhost:{task_id}",
+                          "", "", "owner", "请按截图核对", task_id=task_id)
+        uploads = [("expected.png", "image/png", PNG)]
+        for _ in range(2):
+            self.assertEqual(self.service.accept(trigger, uploads=uploads), task_id)
+        task, = self.service.list_tasks()
+        material, = task["attachments"]
+        self.assertEqual((material["name"], material["status"]), ("expected.png", "ready"))
+        self.assertEqual(self.service.materials.read(task_id, material["id"]), ("image/png", PNG))
+        self.service.execute(self.service.claim(True))
+        self.assertEqual(self.runtime.calls[-1]["threadId"], "test-session")
+        self.assertEqual(self.runtime.calls[-1]["inputImages"][0]["data"], PNG)
+        self.assertIsNone(self.service.claim(True))
+        with self.store.transaction() as db:
+            event = db.execute("SELECT data FROM events WHERE event_id='follow-up:photo'").fetchone()["data"]
+        self.assertNotIn("image-fixture", event)
+
     def test_failure_is_explicit_and_does_not_claim_image_was_read(self):
         self.loader.side_effect = BackendError("CODING 附件权限不足")
         task_id = self.accept()

@@ -28,6 +28,9 @@ def now() -> str:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS workbench_preferences (
+    name TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
 CREATE TABLE IF NOT EXISTS listeners (
     source_instance TEXT PRIMARY KEY, since REAL NOT NULL
 );
@@ -165,6 +168,16 @@ class Store:
     def transaction(self) -> Iterator[sqlite3.Connection]:
         with self._guard, self._db:
             yield self._db
+
+    def router_thinking_enabled(self) -> bool:
+        with self.transaction() as db:
+            row = db.execute("SELECT enabled FROM workbench_preferences WHERE name='router_thinking'").fetchone()
+        return row is None or bool(row["enabled"])
+
+    def set_router_thinking(self, enabled: bool) -> None:
+        with self.transaction() as db:
+            db.execute("""INSERT INTO workbench_preferences(name, enabled) VALUES ('router_thinking', ?)
+                       ON CONFLICT(name) DO UPDATE SET enabled=excluded.enabled""", (enabled,))
 
     def listening_since(self, source_instance: str) -> float:
         with self.transaction() as db:

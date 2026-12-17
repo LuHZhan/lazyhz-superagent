@@ -11,6 +11,8 @@ function workbench() {
   const element = tag => ({
     tag, dataset: {}, setAttribute(key, value) { this[key] = value; }, children: [], value: '', append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
+    focus() { document.activeElement = this; },
+    classList: { add() {}, remove() {} },
     showModal() { this.open = true; }, close() { this.open = false; },
     addEventListener(type, fn) { handlers[type] = fn; },
   });
@@ -24,16 +26,49 @@ function workbench() {
     return Object.assign(get('filter-' + filter), { dataset: { taskFilter: filter }, querySelector: () => tally });
   });
   const groups = { '[data-view]': views, '[data-task-filter]': taskFilters };
-  const document = { ...element(), documentElement: element('html'), querySelectorAll: selector => groups[selector] ?? [], getElementById: get, createElement: element, createDocumentFragment: () => element('fragment') };
+  const document = { ...element(), documentElement: element('html'), querySelectorAll: selector => groups[selector] ?? [], getElementById: get, createElement: element, createElementNS: (_namespace, tag) => element(tag), createDocumentFragment: () => element('fragment') };
+  let imageId = 0;
   const context = {
     document, window: element(), localStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v) }, location: { search: '', hash: '' }, URLSearchParams, AbortController,
     sessionStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     fetch: () => new Promise(() => {}), setTimeout() {}, clearTimeout() {},
     crypto: { randomUUID: () => 'test-event' },
+    URL: { createObjectURL: () => 'blob:image-' + ++imageId, revokeObjectURL() {} },
+    FileReader: class {
+      readAsDataURL(file) {
+        this.result = 'data:' + file.type + ';base64,' + file.encoded;
+        this.onload();
+      }
+    },
   };
   runInNewContext(script, context);
   return { get, handlers, storage, run: code => runInNewContext(code, context) };
 }
+
+test('the Router thinking checkbox saves its value and restores it on failure', async () => {
+  const { get, run } = workbench();
+  const control = get('router-thinking');
+  run(`let settingsRequests = []; let saveFails = false;
+    api = async (path, body) => {
+      settingsRequests.push({ path, body });
+      if (saveFails) throw new Error('保存失败');
+    };
+    refresh = async () => {};
+  `);
+  control.checked = false;
+  await control.onchange({ currentTarget: control });
+  assert.deepEqual(JSON.parse(run('JSON.stringify(settingsRequests[0])')), {
+    path: '/api/settings/router', body: { thinking: false },
+  });
+  assert.equal(control.disabled, false);
+  assert.equal(get('router-settings-status').textContent, '已保存');
+  run('saveFails = true');
+  control.checked = true;
+  await control.onchange({ currentTarget: control });
+  assert.equal(control.checked, false);
+  assert.equal(control.disabled, false);
+  assert.equal(get('router-settings-status').textContent, '保存失败');
+});
 
 test('appearance persists and follows changes made in another tab', () => {
   const { run, get, handlers, storage } = workbench();
@@ -44,6 +79,40 @@ test('appearance persists and follows changes made in another tab', () => {
   handlers.storage({key: 'sa-appearance', newValue: 'light'});
   assert.equal(run('document.documentElement.dataset.theme'), 'light');
   assert.equal(get('appearance')['aria-pressed'], 'false');
+});
+
+test('the current task shortcut opens Chat and remembers the last task from the workbench', () => {
+  const { get, run, storage } = workbench();
+  run(`traceAvailable = true; taskFilter = 'completed'; const opened = [];
+    tasks = [{id: 'task-a', messages: [{at: '2026-12-09T09:00:00Z'}]},
+      {id: 'task-b', messages: [{at: '2026-12-09T08:00:00Z'}]}];
+    loadTaskTrace = id => opened.push(id);
+    render = () => { displayedTask = selected; showTaskModule(taskModule); };`);
+  get('task-search').value = '标题';
+  get('rail-current-task').onclick();
+  assert.equal(run('displayedTask'), 'task-a');
+  assert.equal(get('detail').dataset.module, 'chat');
+  assert.equal(get('rail-current-task')['aria-pressed'], 'true');
+  get('task-trace-tab').onclick({ detail: 0 });
+  assert.equal(get('detail').dataset.module, 'trace');
+  assert.equal(get('start-page').hidden, true);
+  assert.equal(get('task-trace-panel').hidden, false);
+  assert.equal(get('task-trace-panel').inert, false);
+  assert.equal(get('task-chat-panel').inert, true);
+  assert.equal(run('opened[0]'), 'task-a');
+  get('rail-current-task').onclick();
+  assert.equal(get('detail').dataset.module, 'chat');
+  assert.equal(get('task-trace-panel').inert, true);
+  assert.equal(get('task-chat-panel').inert, false);
+  run("openTask('task-b')");
+  get('go-home').onclick();
+  assert.equal(get('start-page').hidden, false);
+  assert.equal(get('rail-current-task')['aria-pressed'], 'false');
+  assert.equal(storage.get('sa-selected-task'), 'task-b');
+  get('rail-current-task').onclick();
+  assert.equal(run('displayedTask'), 'task-b');
+  assert.equal(get('task-search').value, '标题');
+  assert.equal(run('taskFilter'), 'completed');
 });
 
 test('returning from Trace opens the selected task conversation', async () => {
@@ -59,6 +128,35 @@ test('returning from Trace opens the selected task conversation', async () => {
   assert.equal(run('displayedTask'), 'task-b');
   assert.equal(run('taskModule'), 'chat');
   assert.equal(storage.get('sa-selected-task'), 'task-b');
+});
+
+test('task view arrows select a fixed view and respect editors and local controls', () => {
+  const { get, handlers, run } = workbench();
+  const tabs = get('task-tabs');
+  tabs.getClientRects = () => [{}];
+  run(`traceAvailable = true; displayedTask = 'task-a';
+    loadTaskTrace = () => {}; window.getSelection = () => ({isCollapsed: true});`);
+
+  const press = (key, path = [], options = {}) => {
+    let prevented = false;
+    handlers.keydown({key, composedPath: () => path, preventDefault() { prevented = true; }, ...options});
+    return prevented;
+  };
+  const editor = { matches: selector => selector.includes('textarea') };
+  const localTabs = { matches: selector => selector.includes('[role="tablist"]') };
+
+  assert.equal(press('ArrowRight', [editor]), false);
+  assert.equal(press('ArrowRight', [], {isComposing: true}), false);
+  assert.equal(press('ArrowRight', [], {shiftKey: true}), false);
+  assert.equal(press('ArrowRight'), true);
+  assert.equal(run('taskModule'), 'trace');
+  press('ArrowRight', [tabs]);
+  assert.equal(run('taskModule'), 'trace');
+  assert.equal(press('ArrowLeft', [localTabs]), false);
+  assert.equal(press('ArrowLeft', [tabs]), true);
+  assert.equal(run('taskModule'), 'chat');
+  run("displayedTask = undefined;");
+  assert.equal(press('ArrowRight'), false);
 });
 
 test('CODING defects are listed without starting work until the approval form is submitted', async () => {
@@ -99,6 +197,108 @@ test('CODING defects are listed without starting work until the approval form is
     body: { draftId: '321', instruction: '排查', workspaceKind: 'worktree', mergeMode: 'review' },
   }]);
   assert.equal(run('opened'), 't1');
+});
+
+test('batch approval starts every confirmed defect concurrently and retries only failures', async () => {
+  const { run, get } = workbench();
+  run(`const requests = [];
+    api = (path, body) => new Promise((resolve, reject) => requests.push({path, body, resolve, reject}));
+    refresh = async () => {};
+    const first = {issue:'21', title:'第一项', suggestedInstruction:'核对前端', draftId:'321'};
+    const second = {issue:'22', title:'第二项', draftId:null};
+    worktreeAvailable = true;
+    renderCodingDefects([first, second, {...first, issue:'23', closed:true}], 'now', '');
+  `);
+  get('coding-multiselect').onclick();
+  const pick = row => {
+    const checkbox = row.children[0];
+    checkbox.checked = true;
+    checkbox.onchange();
+  };
+  for (const row of get('coding-defects').children) pick(row);
+  get('coding-batch-review-open').onclick();
+  assert.equal(get('coding-batch-review').open, true);
+  assert.equal(run('requests.length'), 0);
+  const rows = get('coding-batch-items').children;
+  assert.equal(rows.length, 2);
+  const secondInstruction = rows[1].children[0].children[0];
+  secondInstruction.value = '核对 App 并验证';
+  const submit = get('coding-batch-form').onsubmit;
+  const pending = submit({ preventDefault() {} });
+  assert.equal(get('coding-batch-approve').disabled, true);
+  await submit({ preventDefault() {} });
+  assert.deepEqual(JSON.parse(run('JSON.stringify(requests)')), [
+    { path: '/api/coding/defects/21/approve', body: { draftId: '321', instruction: '核对前端', workspaceKind: 'worktree', mergeMode: 'review' } },
+    { path: '/api/coding/defects/22/approve', body: { draftId: null, instruction: '核对 App 并验证', workspaceKind: 'worktree', mergeMode: 'review' } },
+  ]);
+  run("requests[0].resolve({taskId:'t1'}); requests[1].reject(new Error('状态已变更'));");
+  await pending;
+  assert.equal(get('coding-batch-review').open, true);
+  assert.equal(get('coding-batch-items').children.length, 1);
+  assert.equal(get('coding-batch-items').children[0].children[0].children[0].value, '核对 App 并验证');
+  assert.match(get('coding-batch-dialog-status').textContent, /已提交 1 项.*失败 1 项/);
+  assert.match(get('coding-batch-items').children[0].children[1].textContent, /状态已变更/);
+  const retry = submit({ preventDefault() {} });
+  assert.equal(run('requests.length'), 3);
+  assert.equal(run('requests[2].path'), '/api/coding/defects/22/approve');
+  run("requests[2].resolve({taskId:'t2'});");
+  await retry;
+  assert.equal(get('coding-batch-review').open, false);
+  assert.match(get('coding-batch-status').textContent, /已提交 2 项/);
+});
+
+test('message actions prepare a follow-up without submitting or overwriting a draft', () => {
+  const { run, get, storage } = workbench();
+  run(`selected = 'task'; draftAction = 'follow-up'; draftKey = 'draft-follow-up-task';
+    api = () => { throw new Error('Message actions must not send a request'); };`);
+  run("stageMessageFollowUp('原来的指令')");
+  assert.equal(get('reply-text').value, '原来的指令');
+  assert.equal(storage.get('draft-follow-up-task'), '原来的指令');
+  assert.equal(get('send').disabled, false);
+  run("stageMessageFollowUp('请重新回复')");
+  assert.equal(get('reply-text').value, '原来的指令');
+  assert.match(get('message-action-status').textContent, /草稿/);
+});
+
+test('Chat groups explicitly labelled reply paragraphs and leaves fenced output literal', () => {
+  const { run } = workbench();
+  const reply = '已修复。回归测试已更新。\n\n复现路径：进入分支社区\n预期结果：保留价格';
+  const grouped = run(`assistantMessageBody(${JSON.stringify(reply)})`);
+  assert.equal(grouped.children[0].children[0].textContent, '已修复。');
+  assert.equal(grouped.children[0].children[1], '回归测试已更新。');
+  assert.deepEqual(grouped.children[1].children.map(field => field.textContent), ['复现路径', '进入分支社区', '预期结果', '保留价格']);
+  const literal = '```text\n验证：原始输出\n```';
+  assert.equal(run(`assistantMessageBody(${JSON.stringify(literal)})`).textContent, literal);
+});
+
+test('Chat repository details start collapsed, show real metadata and preserve the open row during updates', () => {
+  const { get, run } = workbench();
+  const path = String.raw`E:\SA\worktrees\bug-4721\checkout`;
+  run(`const repo = {repoId: 'castloop-app', status: 'ready', access: 'write', grantedAccess: 'read',
+    workspaceKind: 'worktree', branch: 'sa/bug-4721', baseBranch: 'dev/1.12_branches', worktreePath: ${JSON.stringify(path)}};
+    const task = {repositories: [repo, {repoId: 'api', status: 'pending'}],
+      permissions: [{repositoryId: 'castloop-app', read: 'allow', write: 'deny'}]};
+    renderRepositories(task, true);`);
+  const [first, second] = get('repository-entries').children[0].children.map(row => row.children[0]);
+  assert.equal(get('repository-list').open, true);
+  assert.equal(first.open, false);
+  assert.equal(second.open, false);
+  const [summary, metadata] = first.children;
+  assert.deepEqual(summary.children.filter(child => child.textContent).map(child => child.textContent), ['castloop-app', '工作区已就绪']);
+  const fields = Object.fromEntries(metadata.children.map(({ children: [key, value] }) => [key.textContent, value.children[0]?.textContent ?? value.textContent]));
+  assert.equal(fields['原授权'], '只读');
+  assert.equal(fields['当前指令范围'], '读取允许 · 修改禁止');
+  assert.equal(fields['工作分支'], 'sa/bug-4721');
+  assert.equal(fields['MR 目标分支'], 'dev/1.12_branches');
+  assert.equal(fields['工作区路径'], path);
+  first.open = true;
+  summary.focus();
+  run(`repo.status = 'preparing'; renderRepositories(task, false);`);
+  const updated = get('repository-entries').children[0].children[0].children[0];
+  assert.equal(updated.open, true);
+  assert.equal(run('document.activeElement'), updated.children[0]);
+  run('renderRepositories(task, true)');
+  assert.equal(get('repository-entries').children[0].children[0].children[0].open, false);
 });
 
 test('completed task sends a follow-up using a stable event ID on retry', async () => {
@@ -251,6 +451,30 @@ test('failed reply retains timing, success clears it, and absent Trace does not 
   get('reply-text').value = '继续';
   await run("taskAction('reply')");
   assert.deepEqual(JSON.parse(run('JSON.stringify(payload)')), { text: '继续', questionId: 'q' });
+});
+
+test('image-only replies keep the draft after failure and send it to the original question', async () => {
+  const { run, get } = workbench();
+  run(`const sent = []; let failUpload = true;
+    tasks = [{id:'task-photo', questionId:'q-photo', status:'waiting'}];
+    selected = 'task-photo'; draftKey = 'draft-task-photo-q-photo'; draftAction = 'reply';
+    render = refresh = () => {};
+    api = async (path, body) => { sent.push({ path, body }); if (failUpload) throw new Error('上传失败'); return {taskId:'task-photo'}; };`);
+  const picker = get('reply-image-input');
+  picker.files = [{name:'expected.png',type:'image/png',size:7,encoded:'c2FtcGxl'}];
+  picker.onchange();
+  assert.equal(get('send').disabled, false);
+  assert.equal(get('reply-images').children[0].children[0].alt, 'expected.png');
+  await run("taskAction('reply')");
+  assert.equal(get('reply-images').children.length, 1);
+  assert.match(get('action-feedback').textContent, /上传失败/);
+  run('failUpload = false');
+  await run("taskAction('reply')");
+  assert.deepEqual(JSON.parse(run('JSON.stringify(sent)')), Array(2).fill({
+    path: '/api/tasks/task-photo/reply',
+    body: { text: '', questionId: 'q-photo', images: [{name:'expected.png',data:'c2FtcGxl'}] },
+  }));
+  assert.equal(get('reply-images').hidden, true);
 });
 
 test('only exact ready local handles link, only raster images preview, and polling preserves the image', () => {

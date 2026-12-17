@@ -102,8 +102,8 @@ class Application:
             binary, home = codex_settings(env)
             self.auth_mode = auth_mode(env)
             self.auth = siwc_auth() if self.auth_mode == "siwc" else None
-            router = (LocalRouter() if mode == "worker" else
-                      DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash"))
+            if mode == "worker":
+                router = LocalRouter()
             def factory(identity, tools):
                 key = hashlib.sha256(identity.worker_id.encode()).hexdigest()
                 rollout = (self.trace.enabled and env.get("SA_CODEX_ROLLOUT_TRACE", "0").lower()
@@ -118,6 +118,9 @@ class Application:
         enabled = env.get("SA_TRACE_ENABLED", "0").lower() in ("1", "true", "yes")
         self.trace = create_trace(directory / "trace", enabled=enabled)
         try:
+            if mode == "live":
+                router = DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash",
+                                        thinking_enabled=self.store.router_thinking_enabled)
             self.workers = Workers(factory)
             self.service = TaskService(self.store, router, self.workers, catalog, trace=self.trace)
             if execution == "docker":
@@ -208,6 +211,7 @@ class Application:
         defects = (self.source.inbox.snapshot(self.source.config.source_instance)
                    if self.source and self.source.inbox else None)
         return {"runtime": "python", "mode": self.mode, "codingDefects": defects,
+                "routerThinking": self.store.router_thinking_enabled() if self.mode == "live" else None,
                 "worktreeAvailable": bool(self.workspace_tools and self.workspace_tools.worktree_enabled),
                 "source": "CODING" if self.source else "localhost" if self.mode == "worker" else "未配置",
                 "canCreateLocalTask": self.mode == "worker" and bool(self.local_projects),

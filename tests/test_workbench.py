@@ -60,6 +60,47 @@ def await_task(server, status, task_id=None):
 
 
 class WorkbenchTest(unittest.TestCase):
+    def test_image_reply_validates_and_stores_material_with_the_original_question(self):
+        with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
+            status, created = request(server, "/api/demo", {
+                "issue": "3", "title": "图片回复", "instruction": "排查", "eventId": "image-test",
+            })
+            self.assertEqual(status, 200)
+            task_id = created["taskId"]
+            task = await_task(server, "waiting", task_id)
+            path = f"/api/tasks/{task_id}/reply"
+            body = {"text": "", "questionId": task["questionId"]}
+            status, _ = request(server, path, dict(body, images=[{"name": "invalid.png", "data": "aGVsbG8="}]))
+            self.assertEqual(status, 400)
+            self.assertEqual(await_task(server, "waiting", task_id)["attachments"], [])
+
+            encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jOGQAAAAASUVORK5CYII="
+            body["images"] = [{"name": "expected.png", "data": encoded}]
+            for _ in range(2):
+                self.assertEqual(request(server, path, body), (200, {"taskId": task_id}))
+            finished = await_task(server, "completed", task_id)
+            material, = finished["attachments"]
+            self.assertEqual((material["name"], material["mimeType"], material["status"]),
+                             ("expected.png", "image/png", "ready"))
+            self.assertTrue(material["url"].startswith(f"/api/tasks/{task_id}/attachments/"))
+            self.assertNotIn(encoded, json.dumps(finished))
+
+    def test_router_thinking_defaults_to_enabled_and_persists_across_restart(self):
+        path = "/api/settings/router"
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            with workbench(directory) as server:
+                self.assertEqual(request(server, path, {"thinking": False})[0], 404)
+                server.app.mode = "live"
+                self.assertIs(request(server, "/api/state")[1]["routerThinking"], True)
+                self.assertEqual(request(server, path, {"thinking": "false"})[0], 400)
+                self.assertEqual(request(server, path, {"thinking": False},
+                                         {"Origin": "https://example.org"})[0], 403)
+                self.assertEqual(request(server, path, {"thinking": False}), (200, {"thinking": False}))
+            with workbench(directory) as server:
+                server.app.mode = "live"
+                self.assertIs(request(server, "/api/state")[1]["routerThinking"], False)
+
     def test_non_object_json_returns_client_error_without_creating_task(self):
         with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
             for body in ([], "text", 42, True):

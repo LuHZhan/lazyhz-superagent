@@ -22,7 +22,7 @@ from tests.test_workbench import await_task, request
 
 @contextmanager
 def live_workbench(directory, env):
-    app = Application("live", directory, env)
+    app = Application("live", directory, env, project_root=directory.parent)
     try:
         with Workbench(app, 0) as server:
             app.start()

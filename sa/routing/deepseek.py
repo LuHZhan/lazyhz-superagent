@@ -2,7 +2,7 @@
 
 import http.client
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from time import monotonic
 
 from ..errors import BackendError
@@ -19,11 +19,13 @@ ROUTER_INSTRUCTIONS = """你是 LazyHz SuperAgent 的 Router，只判断输入�
 
 
 class DeepSeekRouter:
-    def __init__(self, api_key: str, model: str = "deepseek-flash"):
+    def __init__(self, api_key: str, model: str = "deepseek-flash", *,
+                 thinking_enabled: Callable[[], bool] | None = None):
         if not api_key.strip() or not model.strip():
             raise ValueError("请配置 DeepSeek API Key 和 Router 模型")
         self.api_key = api_key
         self.model = model
+        self._thinking_enabled = thinking_enabled
 
     def route(self, trigger: Trigger, candidates: Sequence[dict]) -> RoutingDecision:
         return self.route_observed(trigger, candidates, None, None)
@@ -35,13 +37,14 @@ class DeepSeekRouter:
             "candidates": [{k: t[k] for k in ("id", "title", "status", "instruction") if k in t}
                            for t in candidates],
         }
+        thinking = self._thinking_enabled is None or self._thinking_enabled()
         request = {
             "model": self.model,
             "messages": [{"role": "system", "content": ROUTER_INSTRUCTIONS},
                          {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
-            "thinking": {"type": "disabled"},
+            "thinking": {"type": "enabled" if thinking else "disabled"},
             "response_format": {"type": "json_object"},
-            "max_tokens": 800,
+            "max_tokens": 4096 if thinking else 800,
         }
         connection = http.client.HTTPSConnection("api.deepseek.com", timeout=45)
         started = monotonic()
@@ -59,13 +62,15 @@ class DeepSeekRouter:
                 raise BackendError("DeepSeek 路由响应超出大小限制")
             data = json.loads(raw)
             choice = data["choices"][0]
+            message = choice["message"]
             safe_emit(trace, "model.response", component="router", task_id=task_id, source="deepseek_api",
                       data={"model": data.get("model", self.model), "usage": data.get("usage"),
-                            "message": choice.get("message"), "finishReason": choice.get("finish_reason"),
+                            "message": {key: message[key] for key in ("role", "content") if key in message},
+                            "finishReason": choice.get("finish_reason"),
                             "durationMs": round((monotonic() - started) * 1000)})
             if choice["finish_reason"] != "stop":
                 raise BackendError("DeepSeek 路由输出不完整")
-            value = json.loads(choice["message"]["content"])
+            value = json.loads(message["content"])
             if not isinstance(value, dict) or set(value) != {"action", "task_id", "summary"}:
                 raise ValueError
             action, target, summary = value["action"], value["task_id"], value["summary"]

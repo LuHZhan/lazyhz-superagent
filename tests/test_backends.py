@@ -30,12 +30,34 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(request[:2], ("POST", "/chat/completions"))
         payload = json.loads(request[2])
         self.assertEqual(payload["response_format"], {"type": "json_object"})
+        self.assertEqual(payload["thinking"], {"type": "enabled"})
+        self.assertGreater(payload["max_tokens"], 800)
         self.assertNotIn("PRIVATE", payload["messages"][1]["content"])
         with self.assertRaisesRegex(BackendError, "分派决定无效"):
             router.route(event, [])
         response.status = 429
         with self.assertRaisesRegex(BackendError, "HTTP 429"):
             router.route(event, [])
+
+    @patch("sa.routing.deepseek.http.client.HTTPSConnection")
+    def test_reads_the_saved_thinking_preference_for_each_request(self, connect):
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps({"action": "new", "task_id": None, "summary": "新任务"}),
+            "reasoning_content": "separate reasoning field",
+        }}]}).encode()
+        enabled = False
+        router = DeepSeekRouter("test-key", thinking_enabled=lambda: enabled)
+        event = SimpleNamespace(title="标题", content="新任务")
+        router.route(event, [])
+        payload = json.loads(connect.return_value.request.call_args.args[2])
+        self.assertEqual(payload["thinking"], {"type": "disabled"})
+        self.assertEqual(payload["max_tokens"], 800)
+        enabled = True
+        router.route(event, [])
+        payload = json.loads(connect.return_value.request.call_args.args[2])
+        self.assertEqual(payload["thinking"], {"type": "enabled"})
 
 
 # A standalone stdio peer tests the actual framing, ordering and EOF paths without login.

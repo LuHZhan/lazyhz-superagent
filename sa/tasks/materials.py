@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import uuid
@@ -20,6 +22,9 @@ MAX_ATTACHMENTS = 8
 MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024
 MAX_TASK_BYTES = 32 * 1024 * 1024
 IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+# Each file's Base64 padding can add up to three bytes beyond the combined budget.
+MAX_UPLOAD_BODY = 4 * ((MAX_TASK_BYTES + 2) // 3) + 100_000
+LocalImage = tuple[str, str, bytes]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_attachments (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
@@ -31,12 +36,76 @@ CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
 """
 
 
+def raster_mime(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def decode_local_images(value: object) -> list[LocalImage]:
+    if not isinstance(value, list) or len(value) > MAX_ATTACHMENTS:
+        raise ValueError("每次最多上传 8 张图片")
+    uploads = []
+    total = 0
+    for image in value:
+        if not isinstance(image, dict):
+            raise ValueError("图片格式无效")  # noqa: TRY004 - sa/web.py 捕获 ValueError 返回 HTTP 400
+        name, encoded = image.get("name"), image.get("data")
+        if not isinstance(name, str) or not isinstance(encoded, str) or not encoded:
+            raise ValueError("图片需要文件名和 Base64 内容")
+        if len(encoded) > 4 * ((MAX_ATTACHMENT_BYTES + 2) // 3):
+            raise ValueError("每张图片最大 8 MB")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as error:
+            raise ValueError("图片内容无法解码") from error
+        mime = raster_mime(data)
+        if mime is None:
+            raise ValueError("只支持 PNG、JPEG、GIF 或 WebP 图片")
+        total += len(data)
+        if len(data) > MAX_ATTACHMENT_BYTES or total > MAX_TASK_BYTES:
+            raise ValueError("每张图片最大 8 MB，图片合计最大 32 MB")
+        name = "".join(char for char in name[:240] if char.isprintable()).strip() or "上传图片"
+        uploads.append((name, mime, data))
+    return uploads
+
+
 class TaskMaterials:
     """只暴露附件 ID 和本地 URL；签名 URL、凭据及字节不进入公开任务快照。"""
 
     def __init__(self, store: Store):
         self.store = store
         self.loaders: dict[str, Callable[[dict], tuple[str, bytes]]] = {}
+
+    @staticmethod
+    def upload_refs(uploads: list[LocalImage]) -> list[dict]:
+        return [{"name": name, "origin": "localhost", "kind": "image",
+                 "sha256": hashlib.sha256(content).hexdigest()} for name, _, content in uploads]
+
+    @staticmethod
+    def add_uploads(db: sqlite3.Connection, task_id: str, refs: list[dict], uploads: list[LocalImage]) -> None:
+        rows = db.execute("SELECT reference_key,length(content) AS size FROM task_attachments WHERE task_id=? "
+                          "AND reference_key!='overflow'", (task_id,)).fetchall()
+        keys = {row["reference_key"] for row in rows}
+        total = sum(row["size"] or 0 for row in rows)
+        for reference, (name, mime, content) in zip(refs, uploads, strict=True):
+            ref = json.dumps(reference, ensure_ascii=False, sort_keys=True)
+            key = "upload:" + hashlib.sha256(ref.encode()).hexdigest()
+            if key in keys:
+                continue
+            if len(keys) >= MAX_ATTACHMENTS or total + len(content) > MAX_TASK_BYTES:
+                raise ValueError("任务材料已达 8 个附件或 32 MB 上限")
+            db.execute("""INSERT INTO task_attachments(id,task_id,source_instance,reference_key,reference,name,kind,
+                       status,mime_type,content) VALUES (?,?,'localhost',?,?,?,'image','ready',?,?)""",
+                       (str(uuid.uuid4()), task_id, key, ref, name, mime, content))
+            keys.add(key)
+            total += len(content)
 
     @staticmethod
     def add(db: sqlite3.Connection, task_id: str, instance: str, references: list[dict]) -> None:

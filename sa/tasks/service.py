@@ -26,7 +26,7 @@ from ..sources.coding.inbox import approval_event
 from ..sources.trigger import Trigger
 from ..workers.runtime import DeliveryUncertain, WorkerOutput
 from ..workers.worker import Workers
-from .materials import TaskMaterials
+from .materials import LocalImage, TaskMaterials
 from .rules import can_follow_up, check_block_reason
 from .timing import TaskTiming
 from .workspaces import PREPARE, TaskWorkspaces
@@ -115,13 +115,17 @@ class TaskService:
                       data={"questionId": question, "decision": decision})
             self.timing.observe(self.store, self.trace, task_id, reason="repository_decision")
 
-    def accept(self, trigger: Trigger, *, editing: object = None) -> str:
+    def accept(self, trigger: Trigger, *, editing: object = None, uploads: list[LocalImage] | None = None) -> str:
         received_at = now()
         if not all(isinstance(v, str) and v.strip() for v in
                    (trigger.source, trigger.source_instance, trigger.event_id, trigger.thread_id,
                     trigger.actor_id, trigger.content)):
             raise ValueError("事件缺少身份、来源或正文")
         is_local = trigger.source == "localhost"
+        if uploads:
+            if not is_local or trigger.attachments:
+                raise ValueError("图片上传只接受本地任务回复")
+            trigger = replace(trigger, attachments=self.materials.upload_refs(uploads))
         is_reply = is_local and bool(trigger.reply_to)
         kind = "reply" if is_reply else "input" if is_local else "accepted"
         worker_input = trigger.content
@@ -153,7 +157,10 @@ class TaskService:
                                status="paused" if blocked else "queued", error=blocked)
                 priority = 0
             if not old:
-                self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
+                if uploads:
+                    self.materials.add_uploads(db, task_id, trigger.attachments, uploads)
+                else:
+                    self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
                 self.store.add_message(db, task_id, "user", trigger.content)
                 ConversationDAO.link_thread(db, task_id, trigger.source_instance, trigger.thread_id)
                 EventDAO.append_ready(db, task_id, trigger, priority, worker_input)

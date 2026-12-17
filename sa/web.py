@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .errors import BackendError
 from .sources.trigger import Trigger
+from .tasks.materials import MAX_UPLOAD_BODY, decode_local_images
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -69,7 +70,8 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -78,11 +80,11 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
     def _json(self, status: int, obj: dict) -> None:
         self._response(status, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
-    def _body(self) -> dict:
+    def _body(self, limit: int = 100_000) -> dict:
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
             raise ValueError("请提交 application/json 格式的请求")
         size = int(self.headers.get("Content-Length") or "0")
-        if not 0 < size <= 100_000:
+        if not 0 < size <= limit:
             raise ValueError("请求正文大小无效")
         data = json.loads(self.rfile.read(size).decode("utf-8"))
         if not isinstance(data, dict):
@@ -112,6 +114,13 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             return
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
+            return
+        if self.command == "POST" and path == "/api/settings/router" and app.mode == "live":
+            thinking = self._body().get("thinking")
+            if thinking is not True and thinking is not False:
+                raise ValueError("Router 深度思考设置应为布尔值")
+            app.store.set_router_thinking(thinking)
+            self._json(200, {"thinking": thinking})
             return
         approval = re.fullmatch(r"/api/coding/defects/([0-9]{1,18})/approve", path)
         if self.command == "POST" and approval and app.source and app.source.inbox:
@@ -190,7 +199,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/tasks/([a-zA-Z0-9_-]+)/(reply|follow-up|retry|reconcile|repository-decision|workspace-stop)", path)
         if self.command == "POST" and match:
             task_id, action = match.groups()
-            data = self._body()
+            data = self._body(MAX_UPLOAD_BODY) if action in ("reply", "follow-up") else self._body()
             if action == "workspace-stop":
                 if not app.workspace_tools:
                     raise ValueError("此后台未启用 Docker 工作区")
@@ -211,11 +220,16 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             else:
                 question_id = required(data, "questionId", 128) if action == "reply" else None
                 event_id = question_id or "follow-up:" + required(data, "eventId", 100)
+                uploads = decode_local_images(data.get("images", []))
+                if uploads and isinstance(data.get("text"), str) and not data["text"].strip():
+                    content = "请查看本次上传的图片。"
+                else:
+                    content = required(data, "text")
                 task_id = app.inputs.accept(Trigger(
                     source="localhost", source_instance="localhost", event_id=event_id,
                     thread_id=f"localhost:{task_id}", issue="", title="", actor_id="owner",
-                    content=required(data, "text"), task_id=task_id, reply_to=question_id,
-                ), editing=data.get("editing"))
+                    content=content, task_id=task_id, reply_to=question_id,
+                ), editing=data.get("editing"), uploads=uploads)
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})
             return

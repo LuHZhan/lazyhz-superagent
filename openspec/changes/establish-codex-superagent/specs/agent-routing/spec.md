@@ -30,10 +30,20 @@ SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口
 - WHEN 用户直接打开工作台或 `/trace?task=<Task ID>`，没有本地访问密钥或 Authorization 请求头
 - THEN 页面可以读取对应业务和轨迹数据；同一端口的后台重启后仍可使用原 URL，不要求重新领取密钥。Trace 的查询保持只读。
 
+#### Scenario: 从侧栏打开当前任务
+- GIVEN 工作台已有任务
+- WHEN 用户选择侧栏「当前任务」
+- THEN 打开当前或上一次查看的任务 Chat。无有效的查看记录时，打开最后一条消息时间最近的任务。此入口不依赖 Trace 扩展。
+
 #### Scenario: 在选中的任务内打开 Trace
 - GIVEN 工作台已选中任务，Trace 扩展已安装并启用，页面处于真实数据模式
-- WHEN 用户切换到顶部 Trace 标签
+- WHEN 用户使用任务顶部的切换器选择「轨迹」
 - THEN 展示当前 Task 实际采集的统计、阶段时间线、事件详情和相关活动。切回 Chat 保留原对话和草稿，切换 Task 不串用轨迹。扩展不可用时任务对话可独立工作。
+
+#### Scenario: 在 Chat 中查看任务仓库
+- GIVEN 当前 Task 有已记录的仓库请求
+- WHEN 用户首次打开该任务或从另一任务切换过来
+- THEN 任务仓库区域默认展开，每行仅显示仓库名和状态。展开单个仓库后，展示实际申请及授权、当前指令范围、工作区类型、分支和完整工作区路径中已有的字段。后台轮询更新不关闭同一任务中已展开的仓库行。
 
 #### Scenario: 保留本地来源限制
 - WHEN 请求 Host 不匹配服务地址和端口，或 API 请求携带的 Origin 与服务 origin 不一致
@@ -81,6 +91,11 @@ SA SHALL 将 Agent 视为可识别的实体，区分 Router 的协调角色与 W
 #### Scenario: Router 分派任务
 - WHEN DeepSeek Router 返回结构化决定
 - THEN SA 校验任务范围和权限后分派 Codex Worker，业务授权不由模型输出直接覆盖。
+
+#### Scenario: 切换 Router 深度思考
+- GIVEN 工作台以真实 DeepSeek Router 运行，尚未保存思考偏好时默认为开启
+- WHEN 用户在「接入状态」切换深度思考
+- THEN SA 保存当前数据目录的偏好，下一次 DeepSeek 路由请求采用该设置。后台重启后继续使用该偏好。
 
 #### Scenario: 原 Worker 在 App Server 重启后继续回答
 - GIVEN Task A 已委派给 Worker A，其在 localhost 提出的问题仍待用户回答

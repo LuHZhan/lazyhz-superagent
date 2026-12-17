@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from sa.errors import BackendError
+from sa.tasks.materials import raster_mime
 
 if TYPE_CHECKING:
     from .source import CodingConfig
@@ -195,18 +196,6 @@ def _download_url(config: CodingConfig, reference: dict) -> str:
     return values[0]
 
 
-def _raster_mime(data: bytes) -> str | None:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
-
-
 def fetch_material(config: CodingConfig, reference: dict) -> tuple[str, bytes]:
     """Return verified raster bytes; credentials/signatures never leave this call."""
     if reference.get("kind") != "image":
@@ -235,7 +224,7 @@ def fetch_material(config: CodingConfig, reference: dict) -> tuple[str, bytes]:
             raise MaterialError("附件超过 8 MiB，未保存。")
         if length is not None and len(data) != int(length):
             raise MaterialError("附件未完整下载，未保存。")
-        mime = _raster_mime(data)
+        mime = raster_mime(data)
         declared = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
         if mime is None or declared not in (mime, "application/octet-stream"):
             raise MaterialError("附件未返回受支持的图片内容，未保存。")
