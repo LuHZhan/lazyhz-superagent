@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LazyHz SuperAgent · Chat Mock</title>
+  <link rel="icon" href="../../favicon.svg">
+  <link rel="stylesheet" href="../../style.css">
+  <link rel="stylesheet" href="chat.css">
+  <script src="chat.js" defer></script>
+</head>
+<body class="chat-page chat-mock">
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+    <symbol id="i-brand-cube" viewBox="0 0 24 24"><path d="m5 7 7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-trace" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v12H3z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 13h6 M9 16h6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 20V4 M5 11l7-7 7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10m12-9a9 9 0 0 1-9 9H6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m14 6 4 4M4 20l1-5L16 4l4 4L9 19z"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  </defs></svg>
+
+  <div class="chat-layout" id="mock-layout">
+    <aside class="rail" id="task-sidebar" aria-label="任务侧栏">
+      <div class="rail-brand">
+        <div class="brand"><span class="rail-brandmark"><svg class="ui-icon"><use href="#i-brand-cube"/></svg></span><span>LazyHz<small>SUPERAGENT</small></span></div>
+        <button class="icon-btn" id="hide-tasks" type="button" aria-label="收起任务列表" title="收起任务列表"><svg class="ui-icon"><use href="#i-panel"/></svg></button>
+      </div>
+      <p class="rail-nav-label">工作区</p>
+      <nav class="app-dock" aria-label="工作区导航">
+        <a href="../workbench-inbox.html" target="_blank" rel="noopener"><svg class="ui-icon"><use href="#i-grid"/></svg>工作台</a>
+        <a id="mock-rail-trace" href="#mock-trace-panel"><svg class="ui-icon"><use href="#i-trace"/></svg>轨迹</a>
+      </nav>
+      <div class="rail-summary"><h2>任务列表</h2><span id="total"></span></div>
+      <div class="rail-filters" role="group" aria-label="筛选任务状态">
+        <button type="button" data-filter="all" aria-pressed="true">全部<span></span></button>
+        <button type="button" data-filter="waiting" aria-pressed="false">待回复<span></span></button>
+        <button type="button" data-filter="running" aria-pressed="false">执行中<span></span></button>
+        <button type="button" data-filter="completed" aria-pressed="false">成功<span></span></button>
+      </div>
+      <label class="workbench-search rail-search"><svg class="ui-icon"><use href="#i-search"/></svg><input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索标题或编号…"></label>
+      <div class="task-list" id="tasks"></div>
+      <footer class="rail-foot">设计预览 <span>·</span> 示例任务</footer>
+    </aside>
+
+    <main class="mock-chat" aria-label="当前任务" data-view="chat">
+      <header class="mock-header mock-column" aria-label="当前任务">
+        <div class="mock-task-meta">
+          <button class="icon-btn" id="show-tasks" type="button" aria-controls="task-sidebar" aria-expanded="true" aria-label="任务列表" title="任务列表"><svg class="ui-icon"><use href="#i-panel"/></svg></button>
+          <span id="task-ref" class="mock-ref"></span>
+          <span id="task-state" class="badge"></span>
+        </div>
+        <div id="mock-view-tabs" class="mock-view-tabs" role="tablist" aria-label="任务视图">
+          <button id="mock-chat-tab" type="button" role="tab" aria-controls="mock-chat-panel" aria-selected="true">Chat</button>
+          <button id="mock-trace-tab" type="button" role="tab" aria-controls="mock-trace-panel" aria-selected="false" tabindex="-1">轨迹</button>
+        </div>
+        <div class="mock-header-actions">
+          <button class="mock-control" id="open-materials" type="button" aria-haspopup="dialog"><svg class="ui-icon"><use href="#i-folder"/></svg><span>材料</span><span id="material-count"></span></button>
+          <button class="mock-control" id="open-context" type="button" aria-haspopup="dialog" title="任务详情" aria-label="任务详情"><svg class="ui-icon"><use href="#i-info"/></svg><span>详情</span></button>
+        </div>
+      </header>
+
+      <div class="mock-view-stage">
+      <section id="mock-chat-panel" role="tabpanel" aria-labelledby="mock-chat-tab">
+      <div id="history" class="mock-history" tabindex="0" aria-label="消息记录">
+        <div class="mock-column mock-reading">
+          <h1 id="task-title"></h1>
+          <div id="messages" class="mock-messages"></div>
+          <section class="mock-repositories" aria-labelledby="repositories-heading">
+            <h2 id="repositories-heading">任务仓库</h2>
+            <div id="repositories"></div>
+          </section>
+        </div>
+      </div>
+
+      <footer class="mock-composer">
+        <div class="mock-column">
+          <button id="latest" class="mock-latest mock-control" type="button" hidden>↓ 最新消息</button>
+          <form id="reply">
+            <div class="mock-edit" id="editing" hidden><span>编辑上一条消息</span><button type="button" id="cancel-edit">取消</button></div>
+            <div class="mock-composer-files" id="pending-files" hidden></div>
+            <label class="mock-visually-hidden" for="reply-text">向 SA 发送消息</label>
+            <textarea id="reply-text" rows="1" placeholder="补充信息，或告诉 SA 接下来要做什么…"></textarea>
+            <div class="mock-composer-actions">
+              <button class="icon-btn" id="add-files" type="button" aria-label="添加附件" title="添加附件"><svg class="ui-icon"><use href="#i-plus"/></svg></button>
+              <input type="file" id="file-input" multiple hidden>
+              <button type="submit" class="send-arrow" id="send" aria-label="发送" title="发送" disabled><svg class="ui-icon"><use href="#i-arrow"/></svg></button>
+            </div>
+          </form>
+        </div>
+      </footer>
+      </section>
+      <section id="mock-trace-panel" role="tabpanel" aria-labelledby="mock-trace-tab" tabindex="0" hidden>
+        <div class="mock-column mock-trace-content">
+          <p class="mock-trace-kicker">执行轨迹 <span>示例数据</span></p>
+          <h1 id="mock-trace-title"></h1>
+          <dl id="mock-trace-stats" class="mock-trace-stats"></dl>
+          <section class="mock-trace-timeline" aria-labelledby="mock-timeline-heading">
+            <h2 id="mock-timeline-heading"><svg class="ui-icon" aria-hidden="true"><use href="#i-trace"/></svg>执行时间线</h2>
+            <ol id="mock-trace-events"></ol>
+          </section>
+        </div>
+      </section>
+      </div>
+    </main>
+  </div>
+
+  <span role="status" id="feedback" class="mock-visually-hidden"></span>
+  <dialog id="task-dialog" aria-labelledby="dialog-title">
+    <header class="mock-dialog-head"><h2 id="dialog-title"></h2><form method="dialog"><button class="icon-btn" type="submit" title="关闭" aria-label="关闭"><svg class="ui-icon"><use href="#i-close"/></svg></button></form></header>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>

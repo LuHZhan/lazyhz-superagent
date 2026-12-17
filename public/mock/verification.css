@@ -344,3 +344,42 @@ button.property:hover {background:var(--soft);border-radius:5px}
 @media(prefers-reduced-motion:reduce) {
   *,*::after,*::before {animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+/* 验收清单录入与确认交互（方案 4 演示） */
+.draft {color:var(--amber)}
+.cancel {color:var(--muted)}
+.btn.danger {color:var(--red);border-color:color-mix(in srgb,var(--red) 30%,var(--line))}
+.btn.danger:hover {background:color-mix(in srgb,var(--red) 9%,var(--paper));color:var(--red)}
+.btn-link {display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--blue);padding:3px 7px;border-radius:6px}
+.btn-link:hover {background:var(--tint)}
+.btn-link svg {width:13px;height:13px}
+.readonly.is-draft {color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,transparent);padding:2px 8px;border-radius:999px}
+.ac-id {display:inline-block;padding:1px 6px;border-radius:5px;font:600 11px/17px var(--mono);background:var(--tint);color:var(--blue);flex:none}
+.ac-id.pending {background:color-mix(in srgb,var(--amber) 13%,transparent);color:var(--amber)}
+#criteriaDraft {border-top:1px solid var(--line);padding:16px 21px 20px;display:flex;flex-direction:column;gap:14px}
+.draft-context {background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:10px 12px;font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:5px}
+.draft-context strong {color:var(--ink);font-weight:600}
+.draft-context .sup {padding-left:10px;border-left:2px solid var(--blue)}
+.draft-empty {background:var(--soft);border:1px dashed var(--dots);border-radius:10px;padding:18px 16px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px}
+.draft-empty p {font-size:12.5px;color:var(--muted);max-width:340px}
+.draft-empty .toolbar {justify-content:center;flex-wrap:wrap}
+#draftList {display:flex;flex-direction:column;gap:8px}
+.draft-row {display:flex;align-items:center;gap:8px;background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:6px 8px 6px 10px}
+.draft-row:focus-within {border-color:var(--blue);background:var(--paper)}
+.draft-row input {flex:1;min-width:0;font-size:12.5px;padding:4px 2px;outline:0}
+.draft-row .del {width:28px;height:28px;border-radius:6px;color:var(--muted);display:inline-grid;place-items:center;flex:none}
+.draft-row .del:hover {background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red)}
+.draft-row .del svg {width:14px;height:14px}
+.draft-add {display:flex;gap:8px}
+.draft-add input {flex:1;min-width:0;height:35px;border:1px solid var(--line);border-radius:8px;padding:0 11px;font-size:12.5px;background:var(--paper);outline:0}
+.draft-add input:focus {border-color:var(--blue)}
+.draft-footer {border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px}
+.draft-footer .toolbar {justify-content:flex-end;flex-wrap:wrap}
+.optional-criteria {background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.optional-criteria summary {display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:13px;list-style:none}
+.optional-criteria summary::-webkit-details-marker {display:none}
+.optional-criteria summary svg {width:15px;height:15px;color:var(--blue)}
+.optional-criteria p {margin:8px 0 4px}
+.optional-criteria textarea {min-height:84px;background:var(--paper);margin-bottom:2px}
+#newTaskDialog .head {border-bottom:1px solid var(--line)}
+#newTaskDialog .fields {padding:18px 22px;gap:14px}

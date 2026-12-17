@@ -19,7 +19,7 @@
       <a aria-current="page"><i data-icon="flow"></i>测试验证</a>
       <a href="http://127.0.0.1:4310/architecture" target="_blank" rel="noopener"><i data-icon="map"></i>架构图</a>
     </nav>
-    <div class="listHead"><b>任务列表</b><span id="count"></span></div>
+    <div class="listHead"><b>任务列表</b><span id="count"></span><button class="btn add push" id="newTask" title="新建演示任务（含可选验收清单）"><i data-icon="plus"></i>新建</button></div>
     <label class="search"><i data-icon="search"></i><input type="search" id="query" aria-label="搜索任务" placeholder="搜索标题或编号…"></label>
     <div id="tasks"></div>
     <div class="local"><i data-icon="monitor"></i>本地演示<span>MOCK</span></div>
@@ -39,6 +39,7 @@
       </div>
       <div class="toolbar">
         <select id="speed" title="演示速度" aria-label="演示速度"><option value="0.5">0.5×</option><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select>
+        <button id="abortRun" class="btn danger" hidden><i data-icon="stop"></i>中止验证</button>
         <button id="restart" class="btn"><i data-icon="reset"></i>重新演示</button>
         <button id="toggle" class="btn primary"></button>
       </div>
@@ -73,8 +74,36 @@
         </div>
         <div id="content"></div>
       </article>
-      <article class="panel">
-        <div class="head"><h2><i data-icon="list"></i>验收条件</h2><span class="readonly" title="由任务提供，节点不能修改"><i data-icon="lock"></i>只读</span><span id="coverage" class="push sub"></span></div>
+      <article class="panel" id="criteriaPanel">
+        <div class="head">
+          <h2><i data-icon="list"></i>验收条件</h2>
+          <span id="criteriaLock" class="readonly" title="由任务提供，节点不能修改"><i data-icon="lock"></i>已锁定</span>
+          <button id="editCriteria" class="btn-link" hidden><i data-icon="pen"></i>修改清单</button>
+          <span id="coverage" class="push sub"></span>
+        </div>
+        <div id="criteriaDraft" hidden>
+          <div class="draft-context" id="draftContext"></div>
+          <div class="draft-empty" id="criteriaEmpty" hidden>
+            <p>当前尚未设置固定验收清单。可一键由 AI 从任务需求与对话中提炼草稿，再由你增删改确认。</p>
+            <div class="toolbar">
+              <button type="button" id="aiDraft" class="btn primary"><i data-icon="spark"></i>从需求与对话生成清单草稿</button>
+              <button type="button" id="manualDraftAdd" class="btn"><i data-icon="plus"></i>手动添加</button>
+            </div>
+          </div>
+          <div id="draftList"></div>
+          <form id="draftAddForm" class="draft-add" hidden>
+            <input id="draftNewInput" type="text" maxlength="120" autocomplete="off" placeholder="输入新的验收要求，回车添加…">
+            <button type="submit" class="btn"><i data-icon="plus"></i>添加</button>
+          </form>
+          <div class="draft-footer">
+            <p class="sub" id="draftHint">确认后由 SA 自动分配 <code>AC-N</code> 编号并锁死，运行期间不可修改。</p>
+            <div class="toolbar">
+              <button type="button" id="aiDraftInline" class="btn" hidden><i data-icon="spark"></i>AI 补充草稿</button>
+              <button type="button" id="cancelCriteria" class="btn" hidden>取消</button>
+              <button type="button" id="confirmCriteria" class="btn primary">确认清单并开始测试</button>
+            </div>
+          </div>
+        </div>
         <div id="checks"></div>
         <div id="manual" hidden>
           <label for="reason">人工验收依据</label>
@@ -126,6 +155,27 @@
     <div class="actions"><button class="btn push" id="keep">取消</button><button class="btn" id="deleteNode">确认删除</button></div>
   </dialog>
   <div id="notice" role="status" hidden></div>
+  <dialog id="newTaskDialog" aria-labelledby="newTaskTitle">
+    <form id="newTaskForm">
+      <div class="head">
+        <h2 id="newTaskTitle">审批 / 新建测试任务</h2>
+        <button type="button" class="icon push" aria-label="关闭" data-icon="close" id="closeNewTask"></button>
+      </div>
+      <div class="fields">
+        <label>任务标题<input id="newTaskName" type="text" required maxlength="40" autocomplete="off" placeholder="例如，修复分享弹窗图片裁切异常"></label>
+        <label>任务指令 / 需求说明<textarea id="newTaskDesc" maxlength="400" placeholder="描述修复目标和补充要求…"></textarea></label>
+        <details id="optionalCriteria" class="optional-criteria">
+          <summary><i data-icon="list"></i>验收清单（可选，默认折叠不卡审批）</summary>
+          <p class="sub">留空可直接创建，进入测试页后再一键由 AI 生成草稿并确认；填写则每行一条自动带入。</p>
+          <textarea id="newTaskChecks" maxlength="600" placeholder="每行一条验收要求，例如：&#10;分享弹窗图片完整展示不裁切&#10;保存到相册清晰度正常"></textarea>
+        </details>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn push" id="cancelNewTask">取消</button>
+        <button type="submit" class="btn primary">创建并进入测试页</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="preview"><div class="head"><h2 id="filename"></h2><button class="icon push" aria-label="关闭" data-icon="close" id="dismiss"></button></div><pre id="report"></pre></dialog>
 </body>
 </html>
