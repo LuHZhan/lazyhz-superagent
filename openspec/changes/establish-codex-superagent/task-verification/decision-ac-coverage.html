@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>架构决策记录 · 测试全流程如何避免漏测</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-soft: #f0f3f7;
+      --text: #1c2430;
+      --text-muted: #5a6678;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --warn-border: #fde68a;
+      --bad: #b91c1c;
+      --bad-soft: #fef2f2;
+      --bad-border: #fecaca;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+      --radius: 14px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f141c;
+      --surface: #171e29;
+      --surface-soft: #1f2937;
+      --text: #e6edf6;
+      --text-muted: #9aa7ba;
+      --border: #2a3547;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --ok-border: rgba(74, 222, 128, 0.3);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.3);
+      --bad: #f87171;
+      --bad-soft: rgba(248, 113, 113, 0.12);
+      --bad-border: rgba(248, 113, 113, 0.3);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 28px 16px 56px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .page {
+      max-width: 860px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+
+    .meta-tags {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    .badge-ok {
+      background: var(--ok-soft);
+      color: var(--ok);
+      border: 1px solid var(--ok-border);
+    }
+
+    .badge-neutral {
+      background: var(--surface);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 12px;
+      font-size: 13px;
+      transition: all 0.15s ease;
+    }
+
+    button:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 26px 28px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow);
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 25px;
+      line-height: 1.35;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--text-muted);
+      font-size: 15px;
+    }
+
+    .tldr {
+      background: var(--accent-soft);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+
+    .tldr-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      letter-spacing: 0.04em;
+      margin-bottom: 4px;
+    }
+
+    .tldr p {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 500;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .section-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .pitfall {
+      border-radius: 12px;
+      padding: 16px;
+      border: 1px solid var(--border);
+      background: var(--surface-soft);
+    }
+
+    .pitfall-title {
+      font-weight: 700;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 15px;
+    }
+
+    .pitfall p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--text-muted);
+    }
+
+    .pitfall-bad {
+      background: var(--bad-soft);
+      border-color: var(--bad-border);
+    }
+
+    .pitfall-warn {
+      background: var(--warn-soft);
+      border-color: var(--warn-border);
+    }
+
+    .demo-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .demo-tabs {
+      display: inline-flex;
+      background: var(--surface-soft);
+      padding: 4px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      gap: 4px;
+    }
+
+    .tab-btn {
+      border: none;
+      background: transparent;
+      padding: 6px 14px;
+      border-radius: 7px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .tab-btn.active-ok {
+      background: var(--surface);
+      color: var(--ok);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+    }
+
+    .tab-btn.active-bad {
+      background: var(--surface);
+      color: var(--bad);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+    }
+
+    .checklist-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+
+    .checklist-box strong {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+
+    .flow {
+      display: grid;
+      grid-template-columns: 1fr 24px 1fr 24px 1.15fr;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .arrow {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      font-size: 18px;
+      font-weight: 700;
+    }
+
+    .step-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .step-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .step-name {
+      font-weight: 700;
+      font-size: 14.5px;
+    }
+
+    .step-status {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .st-pass { background: var(--ok-soft); color: var(--ok); }
+    .st-block { background: var(--bad-soft); color: var(--bad); }
+
+    .step-items {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+    }
+
+    .step-items li {
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: var(--surface-soft);
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+
+    .item-ok { color: var(--ok); font-weight: 700; }
+    .item-skip { color: var(--text-muted); }
+    .item-miss { color: var(--bad); font-weight: 700; }
+
+    .final-ok {
+      border-color: var(--ok-border);
+      background: var(--ok-soft);
+    }
+
+    .final-bad {
+      border-color: var(--bad-border);
+      background: var(--bad-soft);
+    }
+
+    .final-note {
+      margin: 0;
+      font-size: 13.5px;
+    }
+
+    .rules {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rules li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 14.5px;
+    }
+
+    .rule-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .why-simple {
+      background: var(--surface-soft);
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-size: 14.5px;
+      color: var(--text);
+      border: 1px dashed var(--border);
+    }
+
+    .footer {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+
+    @media (max-width: 760px) {
+      .grid-2, .flow {
+        grid-template-columns: 1fr;
+      }
+      .arrow {
+        transform: rotate(90deg);
+        height: 20px;
+      }
+      .card {
+        padding: 20px 18px;
+      }
+    }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .actions, .demo-tabs { display: none; }
+      .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="topbar">
+      <div class="meta-tags">
+        <span class="badge badge-ok">● 已拍板</span>
+        <span class="badge badge-neutral">日期：2026-12-15</span>
+        <span class="badge badge-neutral">归属：任务测试环节</span>
+      </div>
+      <div class="actions">
+        <button type="button" id="themeBtn">切换深色</button>
+        <button type="button" onclick="window.print()">打印 / 存为 PDF</button>
+      </div>
+    </div>
+
+    <!-- 标题与核心结论 -->
+    <section class="card">
+      <h1>测试流程如何防止“每一步都通过，却漏测了一项”？</h1>
+      <p class="subtitle">记录本次测试架构讨论中的第 1 项核心决定：<strong>单步分工查，最后总对账</strong>。</p>
+      <div class="tldr">
+        <div class="tldr-label">一句话结论</div>
+        <p>允许每一个测试步骤只验证自己有能力验证的验收项，但整条流程在亮起「验证完成」之前，系统必须把前面所有通过步骤拿出真凭实据查过的条目合起来对一遍总账——只要还有任何一条固定验收项全程没人查过，就不能算完成。</p>
+      </div>
+    </section>
+
+    <!-- 背景问题 -->
+    <section class="card">
+      <h2><span class="section-num">1</span>为什么要做这个决定？</h2>
+      <p style="margin:0 0 14px; font-size:14.5px; color:var(--text-muted);">
+        一次缺陷修复通常有好几条验收标准，而且会经过多个测试步骤（比如先跑代码测试，再跑真机测试，必要时再人工看一眼）。如果只靠每个步骤自己报“通过”，会出现两种极端问题：
+      </p>
+      <div class="grid-2">
+        <div class="pitfall pitfall-warn">
+          <div class="pitfall-title">极端一：要求每一步都查全清单</div>
+          <p><strong>结果：直接卡死。</strong>比如“编码测试”只能跑代码单元测试，根本碰不到手机屏幕，自然测不了“真机动画是否流畅”。硬要求它全部查完，第一步就永远过不去。</p>
+        </div>
+        <div class="pitfall pitfall-bad">
+          <div class="pitfall-title">极端二：允许跳过，但最后不对总账</div>
+          <p><strong>结果：悄悄漏测。</strong>编码测试心想“屏幕交互留给后面的真机测试吧”，真机测试却忘了查或者以为前面查过了。两个步骤各自都报了“通过”，实际却有一条要求全程没人验证。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 互动示例 -->
+    <section class="card">
+      <div class="demo-header">
+        <h2 style="margin:0;"><span class="section-num">2</span>举个例子：一眼看懂怎么运作</h2>
+        <div class="demo-tabs" role="tablist">
+          <button type="button" class="tab-btn active-ok" id="btnNormal">场景 A：正常配合（通过）</button>
+          <button type="button" class="tab-btn" id="btnMissed">场景 B：发生漏测（拦截）</button>
+        </div>
+      </div>
+
+      <div class="checklist-box">
+        <strong>假设任务「修复手机 App 首页弹窗」有 3 条固定验收清单：</strong>
+        <div class="chips">
+          <span class="chip">① 数据逻辑正确，不该弹时不弹</span>
+          <span class="chip">② 手机上点开弹窗，界面流畅不卡顿</span>
+          <span class="chip">③ 其他入口按钮行为没被改坏</span>
+        </div>
+      </div>
+
+      <div class="flow" id="demoFlow"></div>
+    </section>
+
+    <!-- 为什么不过度设计 -->
+    <section class="card">
+      <h2><span class="section-num">3</span>为什么不提前给每一步“派单分配清单”？</h2>
+      <div class="why-simple">
+        我们也讨论过另一种做法：在启动测试前，先由人手动勾选“第 1 步负责 ① 和 ③，第 2 步负责 ②”。<br /><br />
+        <strong>最终没有采用</strong>，因为那会增加很多配置负担，每改一次任务都要重新分配，属于过度设计。改为<strong>“单步允许注明自己没查的项 + 流程结束前系统自动对总账”</strong>，配置零成本，既给了各环节灵活分工的空间，又从根本上堵死了漏测漏洞。
+      </div>
+    </section>
+
+    <!-- 三条底线 -->
+    <section class="card">
+      <h2><span class="section-num">4</span>需要记住的 3 条底线</h2>
+      <ul class="rules">
+        <li>
+          <span class="rule-dot">1</span>
+          <div><strong>清单固定不变</strong>：验收清单来自任务需求和用户确认，任何测试步骤都不能偷偷删减或降低标准。</div>
+        </li>
+        <li>
+          <span class="rule-dot">2</span>
+          <div><strong>只认实测证据</strong>：只有某一步确实跑出了结果并附上了可查证的依据，才算把对应条目“划掉”；光口头说“通过”不算数，也不能拿上一步的报告冒充自己测过。</div>
+        </li>
+        <li>
+          <span class="rule-dot">3</span>
+          <div><strong>最后一道总闸</strong>：全部必需步骤都通过，<strong>并且</strong>清单里的每一条都至少被一个已通过步骤拿出证据覆盖，系统才允许标记「验证完成」。</div>
+        </li>
+      </ul>
+    </section>
+
+    <div class="footer">
+      对应正式文档：task-verification / overview.human.html · architecture.ai.md · implementation.ai.md
+    </div>
+  </div>
+
+  <script>
+    const SCENARIOS = {
+      normal: {
+        step1: {
+          name: "第 1 步：编码测试",
+          statusText: "本步通过",
+          statusClass: "st-pass",
+          items: [
+            { cls: "item-ok", icon: "✓", text: "查验 ①：单元测试通过（附运行回执）" },
+            { cls: "item-ok", icon: "✓", text: "查验 ③：回归测试通过（附运行回执）" },
+            { cls: "item-skip", icon: "—", text: "未查 ②：本步无手机环境，留给后续" }
+          ]
+        },
+        step2: {
+          name: "第 2 步：真机测试",
+          statusText: "本步通过",
+          statusClass: "st-pass",
+          items: [
+            { cls: "item-ok", icon: "✓", text: "查验 ②：真机实测弹窗流畅（附截图与记录）" },
+            { cls: "item-skip", icon: "—", text: "未查 ①、③：前面已测，本步专注真机" }
+          ]
+        },
+        final: {
+          cardClass: "final-ok",
+          statusText: "放行：验证完成",
+          statusClass: "st-pass",
+          items: [
+            { cls: "item-ok", icon: "✓", text: "① 已由「编码测试」拿出证据覆盖" },
+            { cls: "item-ok", icon: "✓", text: "② 已由「真机测试」拿出证据覆盖" },
+            { cls: "item-ok", icon: "✓", text: "③ 已由「编码测试」拿出证据覆盖" }
+          ],
+          note: "合起来正好集齐 ① ② ③ 全部清单，系统正式确认「验证完成」。"
+        }
+      },
+      missed: {
+        step1: {
+          name: "第 1 步：编码测试",
+          statusText: "本步通过",
+          statusClass: "st-pass",
+          items: [
+            { cls: "item-ok", icon: "✓", text: "查验 ①：单元测试通过（附运行回执）" },
+            { cls: "item-ok", icon: "✓", text: "查验 ③：回归测试通过（附运行回执）" },
+            { cls: "item-skip", icon: "—", text: "未查 ②：本步无手机环境，留给后续" }
+          ]
+        },
+        step2: {
+          name: "第 2 步：真机测试",
+          statusText: "本步通过",
+          statusClass: "st-pass",
+          items: [
+            { cls: "item-ok", icon: "✓", text: "查验 ③：顺手点了其他入口，正常" },
+            { cls: "item-skip", icon: "—", text: "未查 ①、②：遗漏了弹窗流畅度检查" }
+          ]
+        },
+        final: {
+          cardClass: "final-bad",
+          statusText: "拦截：不可完成",
+          statusClass: "st-block",
+          items: [
+            { cls: "item-ok", icon: "✓", text: "① 已覆盖" },
+            { cls: "item-miss", icon: "✕", text: "② 漏测：整条流程没有任何一步拿出证据" },
+            { cls: "item-ok", icon: "✓", text: "③ 已覆盖" }
+          ],
+          note: "尽管每一步都显示通过，总对账发现清单 ② 无人验证，系统直接拦下并提示补测。"
+        }
+      }
+    };
+
+    const flowEl = document.getElementById("demoFlow");
+    const btnNormal = document.getElementById("btnNormal");
+    const btnMissed = document.getElementById("btnMissed");
+
+    function renderStep(step) {
+      const listHtml = step.items
+        .map(it => `<li><span class="${it.cls}">${it.icon}</span><span>${it.text}</span></li>`)
+        .join("");
+      return `
+        <div class="step-card">
+          <div class="step-head">
+            <span class="step-name">${step.name}</span>
+            <span class="step-status ${step.statusClass}">${step.statusText}</span>
+          </div>
+          <ul class="step-items">${listHtml}</ul>
+        </div>
+      `;
+    }
+
+    function renderScenario(key) {
+      const s = SCENARIOS[key];
+      const finalItems = s.final.items
+        .map(it => `<li><span class="${it.cls}">${it.icon}</span><span>${it.text}</span></li>`)
+        .join("");
+
+      flowEl.innerHTML = `
+        ${renderStep(s.step1)}
+        <div class="arrow">→</div>
+        ${renderStep(s.step2)}
+        <div class="arrow">→</div>
+        <div class="step-card ${s.final.cardClass}">
+          <div class="step-head">
+            <span class="step-name">最后总对账</span>
+            <span class="step-status ${s.final.statusClass}">${s.final.statusText}</span>
+          </div>
+          <ul class="step-items">${finalItems}</ul>
+          <p class="final-note">${s.final.note}</p>
+        </div>
+      `;
+
+      btnNormal.className = "tab-btn" + (key === "normal" ? " active-ok" : "");
+      btnMissed.className = "tab-btn" + (key === "missed" ? " active-bad" : "");
+    }
+
+    btnNormal.addEventListener("click", () => renderScenario("normal"));
+    btnMissed.addEventListener("click", () => renderScenario("missed"));
+    renderScenario("normal");
+
+    const themeBtn = document.getElementById("themeBtn");
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+      themeBtn.textContent = isDark ? "切换深色" : "切换浅色";
+    });
+  </script>
+</body>
+</html>

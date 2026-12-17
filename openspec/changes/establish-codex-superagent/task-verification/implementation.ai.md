@@ -1,10 +1,10 @@
 # 测试环节 · 技术实现 · AI
 
-2026-12-15。依据 [Human 文档](implementation.human.md) 和 [架构设计](architecture.ai.md) 整理。独立 Mock 已实现，验证模块尚未接入产品。
+2026-12-17 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。独立 Mock 已实现，验证模块尚未接入产品。
 
 ## 模块接入
 
-建议使用 `sa/verification/` 承载协议、计划、阶段状态与交接，TaskService 负责入口协调，现有 Worker / WorkerRuntime 承载角色执行，WorkspaceTools / DockerExecutor 落实真实操作与权限。Runtime 为每个阶段建立独立会话和执行身份，不能把编码 threadId 复用给所有角色。具体文件拆分和接口路由在实现时明确，不在本文预写完整细节。
+建议使用 `sa/verification/` 承载协议、计划、阶段状态、控制原语与交接，TaskService 负责入口协调，现有 Worker / WorkerRuntime 承载角色执行，WorkspaceTools / DockerExecutor 落实代码只读或受控测试写入隔离。涉及真机、模拟器（如 MuMu/ADB）或外部测试服务时，通过 SA 宿主侧注册的受控测试工具桥接（不放开代码容器联网或宿主机 shell），并在 `sa/verification/` 维护按设备/环境 ID 串行排队的轻量资源占用。Runtime 为每个阶段建立独立会话和执行身份，不能把编码 threadId 复用给所有角色。具体文件拆分和接口路由在实现时明确，不在本文预写完整细节。
 
 ## 前端交互与验收（VERIFY-09）
 
@@ -19,13 +19,13 @@
 | 面板与遮罩 | 右侧面板滑入并渐显 300 ms，滑出并渐隐 220 ms，遮罩同步改变透明度。保存、取消、关闭、Esc 和遮罩关闭均有退出过渡。面板内按下后拖到外侧松开不误关，删除确认与外层取消分开。尊重系统减少动态效果设置。 |
 | 运行反馈 | 激活节点脉冲、连线光点向右、交接高亮移动到下一节点。保持运行中图标连续旋转，计时和日志刷新不重置动画。进度条按帧平滑推进，切换倍速不中断，暂停时保持当前位置，进入新节点后显示新进度。失败不向下游交接。 |
 
-**计划变更**。仅对当前 Task 处理插入、改配、排序与确认删除。Mock 在编辑时冻结播放，取消不提交。保存变更后只考虑保留从首位起顺序和配置都未变的连续前置结果，显示保留数量和接续状态。真实接入还需执行 VERIFY-07 的有效性核对，不能仅按序号或同名复用证据。
+**计划锁定**。仅对当前 Task 处理插入、改配、排序与确认删除。**正式运行期间禁止修改测试计划**（编辑入口锁定，须先中止当前运行再编辑并重跑）。Mock 在编辑时冻结播放并演示保留未变前置结果，仅用于界面体验，不代表真实运行支持热改计划。
 
 **模拟与真实数据**。Mock 用预设时长、内存计划和示例证据演示交互，刷新重置。正式页面从 SA 获取实际进度、执行结果、授权和产物引用。人工依据按 Task、受测版本和阶段尝试提交。演示计时、权限勾选和示例报告均不能作为真实运行依据。
 
 ## 输入与输出契约
 
-输入分两层：SA 提供不可被前序角色改写的原始需求、用户补充、附件引用、验收条件、仓库及有效权限、候选版本；前序交接提供结果、描述、证据引用、产物索引与摘要。首阶段的前序交接来自编码 Worker，不能将编码结束解释为测试通过。各角色独立会话，不默认继承编码或其他角色的完整对话。
+输入分两层：SA 提供不可被前序角色改写的原始需求、用户补充、附件引用、验收条件、仓库及有效权限、候选版本；前序交接固定包含**开发交接（`coding_handoff`）**与**已完成前置节点轻量列表（`prior_steps[]`）**，避免多步流转导致上游信息衰减。开发交接不表示测试通过。各角色独立会话，不默认继承编码或其他角色的完整对话。
 
 输出字段为 `result`（`pass / fail / inconclusive`）、`description`、`evidence`、`artifacts`、`summary`、`uncovered` 和 `uncertainty`。交接摘要统一命名为 `summary`，替代此前讨论的 `handoff_summary`；尚未实现，不新增兼容分支。SA 绑定 Task、验证运行、阶段、尝试次数、角色、各仓库受测 commit 与时间，不接受角色自行指定其他任务的证据归属。验收条件来自任务需求及用户确认，由 SA 保存；测试节点只能设计测试方法、报告结果和提出歧义，不得自行新增、删减或降低验收标准。
 
@@ -35,41 +35,51 @@
 
 ```jsonc
 {
+  // ======== 第一层：固定任务输入（SA 提供，前序不可改写） ========
   "task_id": "task-4729",             // 当前任务，由 SA 绑定
-  "role": "coding_test",             // coding_test / real_test / custom / human
+  "role": "real_test",               // coding_test / real_test / custom / human
   "requirement": "修复章节详情弹层",  // 原始需求
   "supplements": [                   // 用户补充，保留消息来源
     {"message_id": "message-18", "text": "其他入口行为不变"}
   ],
   "attachments": ["material-01"],     // 已保存的附件引用
   "acceptance_criteria": [            // 固定验收标准，测试节点不能改写
+    {"id": "AC-1", "description": "弹层展示逻辑正确"},
     {"id": "AC-3", "description": "其他入口行为不变"}
   ],
   "repositories": [                  // 一个 Task 可涉及多个代码仓库
     {
       "id": "castloop-app",
-      "commit_id": "<完整 commit SHA>", // 开发环节交接的受测提交，测试节点无需复查开发提交步骤
+      "commit_id": "<完整 commit SHA>", // 编码测试提交后统一绑定该受测版本
       "workspace": "/workspace/app",   // Runtime 提供的当前角色可访问路径
       "permissions": {
         "read": true,                 // 可读取获授权仓库
-        "write_paths": ["tests/**"],   // 示例：仅可修改测试文件，按项目配置
+        "write_paths": [],            // 仅首位 coding_test 允许非空（如 ["tests/**"]）；后续节点一律只读
         "execute": true               // 在受控环境执行测试，不能绕过写入限制
       }
     }
   ],
-  "previous": {                       // 首阶段来自编码 Worker
-    "result": null,                   // 编码结束没有测试结论；后续阶段来自前序输出
+
+  // ======== 第二层：前序交接输入（替代旧版单步 previous） ========
+  "coding_handoff": {                 // 固定保留的开发交接引用，不随步数衰减
     "description": "已完成候选修改",
-    "evidence": [],
-    "artifacts": ["patch-01"],         // 完整改动、报告等产物引用
-    "summary": "增加入口判断，请独立验证",
-    "uncovered": ["AC-3"],            // 尚未验证的验收项 ID
-    "uncertainty": null
-  }
+    "artifacts": ["patch-01"],         // 完整改动产物引用
+    "summary": "增加入口判断，请独立验证"
+  },
+  "prior_steps": [                    // 已完成前置节点轻量索引列表（首步 coding_test 时为 []）
+    {
+      "step_id": "code-test",
+      "role": "coding_test",
+      "result": "pass",
+      "summary": "组件测试通过，未进行真机验证",
+      "covered_criteria": ["AC-1", "AC-3"], // 本步骤已给出有效证据的验收项
+      "artifacts": ["report-01"]       // 仅上游显式声明的交接产物，不含过程日志
+    }
+  ]
 }
 ```
 
-`repositories[]` 的 `id` 使用已登记的仓库 ID；权限由 SA 配置和工具/沙箱落实，节点不能通过修改输入扩权。`previous` 使用与下方输出一致的字段，唯一例外是首次编码交接的 `result = null`；后续只传递 SA 已接受的前序结果。固定验收条件和原始需求始终单独提供，不被上一步摘要替换。
+`repositories[]` 的 `id` 使用已登记的仓库 ID；权限由 SA 配置和工具/沙箱落实，节点不能通过修改输入扩权。**仅首位 `coding_test` 允许配置非空 `write_paths`**，后续节点 `write_paths` 固定为空数组（只读）。`coding_handoff` 始终传递，`prior_steps[]` 只包含 SA 已接受的前序节点轻量摘要与已覆盖验收项；原文按需读取仅限开发交接和显式交接产物（设单次读取长度上限，不对下游开放前序过程日志）。固定验收条件和原始需求始终单独提供，不被上一步摘要替换。
 
 #### 阶段输出（当前角色 → SA）
 
@@ -100,7 +110,7 @@
 }
 ```
 
-`evidence[]` 各项为 `{criterion_id, expected, observed, references}`；`references`、`artifacts` 和 `attachments` 均为 SA 可解析的记录 ID 数组，原始工具回执、报告或人工材料必须真实存在且属于当前任务及对应受测版本。`uncovered` 为验收项 ID 数组，本阶段必须覆盖的项未覆盖时不得接受 `pass`。`summary` 是字符串；长产物由 LLM 总结，完整原文和来源仍保存，可按引用读取。`uncertainty` 仅在 `inconclusive` 时为包含 `reason / references / resume_condition` 的对象。超时、工具故障和等待人工属于 SA 管理的执行状态，不塞入角色 `result`。示例中的组件通过不能替代计划要求的真机验证。
+`evidence[]` 各项为 `{criterion_id, expected, observed, references}`；`references`、`artifacts` 和 `attachments` 均为 SA 可解析的记录 ID 数组，原始工具回执、报告或人工材料必须真实存在且属于当前任务、当前阶段尝试及对应受测版本（下游不得引用前序节点的执行回执冒充本阶段依据）。`uncovered` 为本阶段未覆盖的验收项 ID 数组：允许单节点将超出自身验证能力的项记入 `uncovered` 并通过本阶段，但全链完成判定前 SA 必须校验**所有已通过节点给出有效证据覆盖的 `criterion_id` 并集 `⊇` 全部固定 `acceptance_criteria`**。`summary` 是字符串；长产物由 LLM 总结，完整原文和来源仍保存，可按引用读取。`uncertainty` 仅在 `inconclusive` 时为包含 `reason / references / resume_condition` 的对象。超时、工具故障和等待人工属于 SA 管理的执行状态，不塞入角色 `result`。示例中的组件通过不能替代计划要求的真机验证。
 
 平台先校验输出协议、证据归属与可读取性、候选版本有效性，再接受角色结论。命令退出码为零、报告存在、LLM 宣称成功均不足以单独通过业务验收。平台核验记录真实性和一致性；业务语义由角色或人工判断，不能宣称确定性程序证明全部缺陷修复。
 
@@ -121,7 +131,121 @@
 
 编码测试、真实测试、自定义角色复用 Agent 节点执行逻辑，差别是 Prompt、Skill 和权限配置；每个角色使用独立会话。人工节点采用相同输出协议，由工作台收集结果，不调用 LLM 代答。
 
-执行顺序：读取当前节点 → 组装固定输入与前序输出 → 执行节点或等待人工 → SA 核验并保存输出 → 成功进入下一节点；失败停止，待定等待解除条件，执行异常等待处理。既定验收条件不由节点决定，全部必需节点通过才能完成验证。
+执行顺序：读取当前节点 → 组装固定输入与前序输出 → 事务外执行节点或等待人工 → SA 核验并保存输出 → 成功进入下一节点；失败停止，待定等待解除条件，执行异常等待处理。既定验收条件不由节点决定，全部必需节点通过且全链 AC 并集覆盖后才能完成验证。
+
+### 核心执行伪代码骨架（语言无关）
+
+以下伪代码表达有序串行调度、按需设备锁、三段式事务边界、单步独立会话执行、收卷核验、全链总对账及节点级恢复的预期结构（不绑定具体语言语法或表名）：
+
+```python
+# 数据结构：有序节点列表（无 next 指针）
+TestPlan  = { task_id, tested_commit, steps: list[StepConfig], locked: bool }
+StepState = { step_id, attempt_id, status, result, covered_ac }
+
+def run_pipeline(run):
+    for step in run.plan.steps:
+        if step.status == "completed" and step.result == "pass":
+            continue                             # 节点级恢复：跳过已完成前置步
+
+        if step.role == "coding_test":
+            clean_uncommitted_test_files(run)    # 重跑前清理未提交半成品，回到交接 commit
+
+        if step.role == "human":
+            with sqlite.transaction():
+                save_state(step, status="waiting_human")
+            return                               # 等待工作台人工提交后唤醒
+
+        # 阶段 A（短事务，毫秒级）：标记当前节点进入执行中并立刻释放库锁
+        with sqlite.transaction():
+            mark_step_running(run, step)
+
+        # 阶段 B（事务外执行，不占用数据库锁）：组装两层输入并运行节点
+        step_input = build_two_layer_input(run, step)
+        if step.role == "real_test" or step.requires_device:
+            with device_pool.acquire(step.device_id):   # 仅需共享设备时排队占位
+                output = run_agent_step(step, step_input)
+        else:
+            output = run_agent_step(step, step_input)   # 编码测试等无共享设备节点直接执行
+
+        # 单步收卷核验（先推进 coding_test 测试 commit，再核对本步真实证据归属）
+        verify_output(run, step, output)
+
+        # 阶段 C（短事务，毫秒级）：原子保存本步结果与下步就绪状态
+        with sqlite.transaction():
+            save_step_result(run, step, output)
+            if output.result == "pass":
+                mark_next_ready(run, step)
+            elif output.result == "fail":
+                release_coding_write_lock(run.task_id)  # 释放编码写锁，保留已提交测试代码
+                return
+            elif output.result == "inconclusive":
+                return                                  # 等待澄清后原地重跑本步
+
+    # 全链结束：校验固定验收清单合集零漏测
+    check_all_ac_covered(run)
+
+def run_agent_step(step, step_input):
+    session = runtime.create_isolated_session(
+        role=step.role,
+        prompt=compose_prompt(step.base_prompt, step.user_prompt),
+        skill=step.skill,
+    )
+    tools = [
+        workspace_read_tool(readonly=True),
+        artifact_read_tool(whitelist_only=True, max_len=...), # 只开放开发补丁与成品报告
+    ]
+    if step.role == "coding_test":
+        tools.append(test_write_tool(step.write_paths))       # 仅首位可写授权测试文件
+        tools.append(docker_exec_tool(network=False))         # 禁网容器执行单测
+    elif step.role == "real_test" or step.requires_device:
+        tools.append(host_device_tool(step.device_id))        # 宿主机受控设备工具（如 MuMu/ADB）
+
+    raw = session.run(input=step_input, tools=tools)          # 真实调用自动生成 tool-call-xx 回执
+    if not is_valid_output_schema(raw):                       # 仅格式错时同会话自纠 1 次
+        raw = session.retry_format_fix(error=schema_error(raw))
+        if not is_valid_output_schema(raw):
+            raise ExecutionError("输出格式仍不合法")
+    return parse_step_output(raw)
+
+def verify_output(run, step, output):
+    if step.role == "coding_test" and has_new_test_commit(run):
+        run.tested_commit = latest_authorized_test_commit(run) # 先推进受测版本再验证据
+
+    for ev in output.evidence:
+        if ev.criterion_id not in run.fixed_ac_ids:
+            raise RejectOutput("引用了不存在的验收项")
+        for ref_id in ev.references:
+            rec = db.get_record(ref_id)
+            if (rec is None
+                or rec.task_id != run.task_id
+                or rec.attempt_id != step.attempt_id          # 拒绝借用前序回执
+                or rec.commit_id != run.tested_commit):
+                raise RejectOutput("证据归属不合法或伪造")
+
+def check_all_ac_covered(run):
+    all_covered = union(s.covered_ac for s in run.steps if s.result == "pass")
+    missing = run.fixed_ac_ids - all_covered
+    if missing:
+        mark_run_blocked(run, reason="验收清单存在漏测项", missing=missing)
+    else:
+        mark_run_verified(run)                                # 仅标记验证完成，不触发 push/MR
+        release_coding_write_lock(run.task_id)
+
+def update_plan(task_id, new_steps):
+    assert not has_running_verification(task_id)              # 运行期间禁止修改测试计划
+    save_plan(task_id, new_steps)
+
+def on_service_restart():
+    for run in load_active_runs():
+        for step in run.steps:
+            if step.status == "running":                      # 不断点续测：中断节点标异常待重跑
+                save_state(step, status="failed_execution", reason="interrupted")
+
+def retry_step(run, step_id):
+    assert step.status in ("failed_execution", "inconclusive")
+    reset_step_to_pending(step)                               # 保留已完成前置步，只重跑当前步
+    run_pipeline(run)
+```
 
 ## 版本、存储与恢复
 
@@ -129,9 +253,9 @@
 
 **开发交接前提**：提交任务相关源码和测试改动是开发过程的最后一步，由开发环节负责完成并交接各仓库完整 `commit_id`。测试节点消费交接的代码和版本信息，不负责执行或复查开发提交步骤；本测试方案不新增开发提交检查节点，也不另设代码快照。
 
-测试阶段若自行补充测试代码，仍按已约定的受控 Git 操作记录新增测试的版本，再针对该版本执行并记录结果；这与复查开发是否完成提交是两件事。报告、缓存等运行产物通过材料存储保存。验证期间暂停同 Task 编码写入，以工具权限和阶段身份落实，不新增跨 Task 仓库独占锁。代码变化使受影响验证失效；若无法可靠判断影响范围，则重新验证整条链。新需求、权限或角色计划变化也必须先核对输入有效性，拒绝迟到结果推进旧计划。本地候选 commit 不等于 push、创建 MR 或交付完成。
+**测试写代码与版本推进（方案 A）**：仅首位「编码测试」允许在授权 `write_paths` 内补充或修改测试代码，并经受控 Git 提交将当前 Run 的受测版本由开发交接 commit 线性推进至新 `commit_id`，针对该版本运行并记录结果；后续节点（真实测试、自定义角色、人工验收）对源码与测试仓一律只读，统一绑定该 `commit_id`，消除中段提交导致前置结果失效的问题。报告、缓存等运行产物通过材料存储保存。验证期间暂停同 Task 编码写入（以工具权限和阶段身份落实），验证结束（通过、失败或中止）即释放限制；失败交回修复时保留编码测试已提交的测试代码供复现与回归，SA 可向编码 Worker 附带失败依据与产物索引（非自动循环）。外部真机/测试环境经 SA 受控测试工具桥接，不给禁网代码容器开网或提权，共享有状态资源按设备/环境 ID 串行排队。本地候选 commit 不等于 push、创建 MR 或交付完成。
 
-在同一 SQLite 事务内保存本阶段已接受结果与下一阶段就绪状态，提交后再启动下一节点；使用原子领取和阶段尝试身份避免重复推进。不能持有数据库事务等待模型或工具。重启读取持久进度，对中断时仍在运行的节点核对实际回合与副作用，无法证实时记录执行异常并等待处理，不从头重跑或盲目重放命令。人工重复提交和迟到回调须幂等。失败后由用户继续修复并形成新的候选 commit，保留旧验证记录。
+在同一 SQLite 事务内按**节点级**保存本阶段已接受结果与下一阶段就绪状态，提交后再启动下一节点；使用原子领取和阶段尝试身份避免重复推进。不能持有数据库事务等待模型或工具。控制动作支持：显式中止当前运行（Cancel）、原地重试异常节点（Retry，不重跑已通过前置节点），以及节点输出协议格式非法时的有限次自纠（如 1 次重试，仍失败再记为执行异常）。**不提供节点内断点续测**：中途中断或重启后，保留已完成前置节点记录（不重跑整条链），将中断时仍在运行的节点直接标为中断/执行异常，后续由用户或重试从该节点开头重新执行；首位「编码测试」重跑前须清理工作区未提交的半成品测试改动（还原至开发交接 commit）。人工重复提交和迟到回调须幂等。`inconclusive` 在代码 `commit_id` 未变且仅用户补充澄清时，允许直接重跑当前待定节点继续（若修改了固定验收条件，则须重验受影响前置节点）。失败后由用户继续修复并形成新的候选 commit，保留旧验证记录。
 
 ## 长产物交接
 
@@ -139,12 +263,72 @@
 
 ## 状态与完成边界
 
-角色结论为成功、失败、待定；执行生命周期另包含未启动、执行中、等待人工输入、执行异常和因版本变化失效。任一失败停止链路；待定必须有明确依据和解除条件；工具不可用、超时、非法输出属于执行异常。等待人工不是待定。计划中未启用的可选角色记录理由，不产生“通过”结果；配置为必需的阶段不能因环境欠缺被静默移除。
+严格区分节点**执行状态**与**业务结论**：
+- **执行状态（SA 调度层）**：`pending`（未启动）、`running`（执行中）、`waiting_human`（等待人工输入）、`completed`（已完成，此时才携带 `result`）、`failed_execution`（执行异常：超时、工具不可用、中断或纠错后仍非法输出）、`cancelled`（已中止）、`invalidated`（因代码版本或固定验收条件变更导致旧结果失效）。
+- **业务结论（节点 `result`）**：`pass`（通过）、`fail`（未通过，立即停止链路）、`inconclusive`（待定，必须附带 `uncertainty` 依据与解除条件）。等待人工与执行异常均不得冒充待定或业务失败。计划中未启用的可选角色记录理由，不产生“通过”结果；配置为必需的阶段不能因环境欠缺被静默移除。
 
-全部必需阶段对当前有效候选版本通过、原始依据可追溯、无未解决失败或待定、无执行异常或未完成阶段，才能写入验证完成。当前服务的 `completed` 仅表示本轮结束，需要独立验证状态和 UI 说明，历史任务无验证记录时显示未验证。分析、问答任务的普通结果不自动触发修复验证。后续交付只消费版本化的验证结果引用，仍独立检查权限、目标和实际回执；验证完成不等于 MR 创建、合并或 BUG 关闭。
+全部必需阶段对当前有效候选版本通过、**所有已通过阶段有效覆盖的验收项并集 `⊇` 全部固定 `acceptance_criteria`**、原始依据可追溯、无未解决失败或待定、无执行异常或未完成阶段，才能写入验证完成。当前服务的 `completed` 仅表示本轮结束，需要独立验证状态和 UI 说明，历史任务无验证记录时显示未验证。分析、问答任务的普通结果不自动触发修复验证。后续交付只消费版本化的验证结果引用，仍独立检查权限、目标和实际回执；验证完成不等于 MR 创建、合并或 BUG 关闭。
 
 ## 实施与验证
 
-能力级顺序见 [实施进度](../tasks.md#verification-plan)，正式行为场景见 [既有 OpenSpec 规格](../specs/task-verification/spec.md)。规格与进度是支持材料，不另维护一份同内容的产品/架构/技术叙述。
+### 1. 仓库 `test_paths` 配置（复用 `.sa/repositories.toml`）
 
-先用本地测试仓核验顺序、失败阻断、人工等待、角色隔离、权限、证据、commit 变化与重启，再使用独立 SA Codex 会话和 Docker 验证真实链路。测试角色 Prompt、项目测试文件范围、Skill 配置与 API 细节尚待具体实现；不把示例值当成真实配置或验收结果。
+在现有 `.sa/repositories.toml` 的每个 `[projects.<project>.repositories.<repo_id>]` 段落新增可选字段 `test_paths`（glob 白名单数组）：
+
+```toml
+[projects.castloop.repositories.castloop-app]
+# 仅首位「编码测试」节点允许写入的测试文件范围；省略或 [] 表示只读（仅可运行已有测试）
+test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts", "src/**/*.test.tsx"]
+```
+
+首位 `coding_test` 读取该配置并由 `test_write_tool` 归一化校验路径（防 `../` 越界）；后续所有节点忽略该字段，固定为 `[]`（只读）。
+
+### 2. 测试角色 Prompt 基座与 Skill 配置格式
+
+- **平台内置基座 Prompt**：存放于 `sa/verification/prompts/{coding_test,real_test,custom_agent}.md`，与用户补充指令拼接；用户指令与 Skill 均不得覆盖输出协议、只读限制与实测举证要求。
+  - `coding_test.md`：独立编码测试身份；禁改业务源码，仅在授权 `write_paths` 补充测试并经受控 Git 提交后执行；代码无法覆盖的项如实填入 `uncovered`；每条 `evidence` 须引用本阶段工具回执。
+  - `real_test.md`：独立真机/场景测试身份；代码只读，通过受控设备工具实测并留截图/日志证据；禁止借用前序回执；需求冲突按 `inconclusive` 上报。
+  - `custom_agent.md`：受控自定义检查身份；加载指定 Skill 方法论，代码只读，遵守统一 JSON 契约与本步举证约束。
+- **Skill 配置格式**：沿用标准 Markdown + YAML Frontmatter，存放于 `.sa/verification-skills/<skill-id>/SKILL.md`：
+
+```markdown
+---
+id: mumu-app-verification
+name: MuMu 真机交互验证
+roles: [real_test, custom]
+requires_device: true
+device_type: android_mumu
+tools: [device_status, device_screenshot, device_ui_tree, device_action, device_logs]
+---
+# 检查步骤说明（注入到节点会话）
+```
+
+最终可用工具集 = `Skill 申请 tools ∩ SA 宿主机白名单`，Skill 不能自行扩权或开放代码写入。
+
+### 3. 正式 HTTP 接口路由（沿用 `sa/web.py` 风格）
+
+| 路由 | 用途 | 关键约束 |
+| --- | --- | --- |
+| `GET /api/tasks/{id}/verification` | 获取任务验收清单、计划、运行记录与各步状态 | 工作台测试页主数据入口 |
+| `POST /api/tasks/{id}/acceptance-criteria` | 保存/确认固定验收清单 | 运行中拒绝；SA 自动递增分配 `AC-N`，删项不复用旧号 |
+| `POST /api/tasks/{id}/verification/plan` | 保存/修改测试计划 `steps[]` | **运行中返回 409/400 拒绝**（严格锁定） |
+| `POST /api/tasks/{id}/verification/start` | 启动一次新的验证运行 | 核对清单已确认与开发 commit，加编码写锁并唤醒 `scheduler` |
+| `POST /api/tasks/{id}/verification/cancel` | 中止当前运行（Cancel） | 标 `cancelled` 并释放编码写锁 |
+| `POST /api/tasks/{id}/verification/steps/{stepId}/retry` | 原地重试异常或已澄清待定节点（Retry） | 保留已完成前置步，重置该步并唤醒 `scheduler` |
+| `POST /api/tasks/{id}/verification/steps/{stepId}/human-submit` | 提交人工验收结论与依据 | 必填非空依据，按 `attemptId` 幂等 |
+| `GET /api/tasks/{id}/verification/artifacts/{artifactId}` | 读取完整报告原文或真机截图 | 校验归属当前任务，防跨任务读取 |
+| `GET /api/verification/skills` | 获取本地已配置的测试 Skill 清单 | 供工作台节点编辑面板下拉选择 |
+
+### 4. SQLite 表结构（拼入现有 `tasks.sqlite3`，5 张表）
+
+沿用 `sa/db/store.py` 命名约定（`snake_case`、`TEXT PRIMARY KEY`、ISO UTC 时间戳、JSON 文本列、`PRAGMA user_version` 递增迁移）：
+
+1. **`task_acceptance_criteria`**：`(task_id, id)` 联合主键、`description`、`status`（`draft/confirmed/deleted`）、`revision`、`confirmed_at`。
+2. **`verification_plans`**：`task_id` 主键、`steps_json`、`revision`、`updated_at`。
+3. **`verification_runs`**：`id` 主键、`task_id`、`plan_revision`、`criteria_revision`、`plan_snapshot_json`、`repo_commits_json`、`status`（`running/verified/failed/inconclusive/blocked_uncovered/cancelled/failed_execution`）、`error`、`started_at`、`finished_at`。
+4. **`verification_steps`**：`id`（即 `attempt_id`）主键、`run_id`、`step_id`、`step_index`、`role`、`attempt_no`、`status`（7 种执行状态）、`result`（`pass/fail/inconclusive/NULL`）、`input_json`、`output_json`、`covered_ac_json`、`native_session`、`started_at`、`finished_at`、`error`。
+5. **`verification_artifacts`**：`id` 主键、`task_id`、`run_id`、`attempt_id`、`commit_id`、`kind`（`coding_patch/report/screenshot/tool_call`）、`mime_type`、`content_path`、`summary`、`summary_error`、`exposed_to_downstream`（`0/1` 控制下游原文白名单）、`created_at`。
+
+### 5. 验证计划与当前边界
+
+能力级顺序见 [实施进度](../tasks.md#verification-plan)，正式行为场景见 [既有 OpenSpec 规格](../specs/task-verification/spec.md)。上述配置格式、接口路由、表结构与固定验收条件录入确认交互（已同步至 Mock [verification.html](../../../../public/mock/verification.html)）均已确认定稿；真实后端模块接入时先用本地测试仓核验顺序、失败阻断、人工等待、角色隔离、权限、证据、commit 变化与重启，再使用独立 SA Codex 会话、Docker 与 MuMu 设备工具验证真实链路。

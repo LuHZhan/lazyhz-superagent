@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LazyHz SuperAgent · 人类总览（Human Overview）</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-soft: #f1f4f8;
+      --text: #1b2430;
+      --text-muted: #5a6778;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --warn-border: #fde68a;
+      --purple: #6d28d9;
+      --purple-soft: #f5f3ff;
+      --purple-border: #ddd6fe;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+      --radius: 14px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f141c;
+      --surface: #171e29;
+      --surface-soft: #1f2937;
+      --text: #e6edf6;
+      --text-muted: #9aa7ba;
+      --border: #2a3547;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --accent-border: rgba(96, 165, 250, 0.3);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --ok-border: rgba(74, 222, 128, 0.3);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.3);
+      --purple: #c4b5fd;
+      --purple-soft: rgba(196, 181, 253, 0.12);
+      --purple-border: rgba(196, 181, 253, 0.3);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      padding: 26px 16px 64px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .meta-tags {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+    .badge-neutral { background: var(--surface); color: var(--text-muted); border: 1px solid var(--border); }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 12px;
+      font-size: 13px;
+      transition: all 0.15s ease;
+    }
+
+    button:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 26px 28px 22px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+    }
+
+    .hero-desc {
+      margin: 0 0 18px;
+      color: var(--text-muted);
+      font-size: 15px;
+    }
+
+    .quick-nav {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .quick-nav a {
+      text-decoration: none;
+      color: var(--text);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      padding: 5px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .quick-nav a:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow);
+    }
+
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 19px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .sec-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .sec-intro {
+      margin: 0 0 16px;
+      font-size: 14.5px;
+      color: var(--text-muted);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .item-box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+    }
+
+    .item-box h3 {
+      margin: 0 0 7px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .item-box p, .item-box ul {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--text-muted);
+    }
+
+    .item-box ul {
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .item-box strong {
+      color: var(--text);
+    }
+
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .pipe-step {
+      position: relative;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      font-size: 13px;
+    }
+
+    .pipe-step .pipe-tag {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 3px;
+      display: block;
+    }
+
+    .pipe-step .pipe-title {
+      font-weight: 700;
+      display: block;
+      margin-bottom: 2px;
+      font-size: 13.5px;
+    }
+
+    .pipe-step .pipe-sub {
+      color: var(--text-muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .pipe-step.is-gate {
+      background: var(--ok-soft);
+      border-color: var(--ok-border);
+    }
+
+    .pipe-step.is-gate .pipe-tag {
+      color: var(--ok);
+    }
+
+    .callout {
+      border-radius: 11px;
+      padding: 14px 16px;
+      margin-top: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+    }
+
+    .callout p {
+      margin: 0;
+      font-size: 14px;
+    }
+
+    .link-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+
+    .link-btn:hover {
+      background: var(--accent);
+      color: #ffffff;
+    }
+
+    .redlines {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .redline {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+    }
+
+    .redline-dot {
+      color: var(--accent);
+      font-weight: 800;
+      line-height: 1.5;
+    }
+
+    .doc-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    .doc-link {
+      text-decoration: none;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 8px;
+      transition: all 0.15s ease;
+    }
+
+    .doc-link:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .notice-bar {
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13.5px;
+      margin-bottom: 14px;
+    }
+
+    .footer {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 12px;
+    }
+
+    @media (max-width: 820px) {
+      .grid-2, .grid-4, .pipeline, .redlines {
+        grid-template-columns: 1fr;
+      }
+      section.card, .hero {
+        padding: 20px 18px;
+      }
+    }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .actions, .quick-nav { display: none; }
+      section.card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="topbar">
+      <div class="meta-tags">
+        <span class="badge badge-accent">人类总览 · HTML 视图</span>
+        <span class="badge badge-neutral">synced_from: c81242f + workspace diff @ 2026-12-17</span>
+      </div>
+      <div class="actions">
+        <button type="button" id="themeBtn">切换深色</button>
+        <button type="button" onclick="window.print()">打印 / 存为 PDF</button>
+      </div>
+    </div>
+
+    <!-- 顶部概览与目录 -->
+    <header class="hero">
+      <h1>LazyHz SuperAgent · 项目与变更总览</h1>
+      <p class="hero-desc">
+        本页面向人类快速阅读与拍板，仅在需求目标、核心交互或架构边界发生实质变动时按区块增量更新。AI 执行与接口契约以仓库内 Markdown 真相源为准。
+      </p>
+      <nav class="quick-nav" aria-label="快捷导航">
+        <a href="#sec-workspace-updates">① 近期工作区更新</a>
+        <a href="#sec-verification">② 串行测试架构定稿</a>
+        <a href="#sec-system-map">③ 系统分工与边界</a>
+        <a href="#sec-open-items">④ 待定事项与入口</a>
+      </nav>
+    </header>
+
+    <!-- ==================== 区块 1：工作区近期更新 ==================== -->
+    <section class="card" id="sec-workspace-updates">
+      <div class="sec-head">
+        <h2><span class="sec-num">1</span>工作台与 Trace 近期更新</h2>
+        <span class="badge badge-warn">本地工作区待提交 · 尚未跑统一回归</span>
+      </div>
+      <p class="sec-intro">
+        汇总当前本地工作区中已完成代码改动的用户可见能力（涉及后端服务、工作台前端与独立 Trace 扩展）：
+      </p>
+
+      <div class="grid-2">
+        <div class="item-box">
+          <h3>Router 深度思考开关 <span class="badge badge-ok">后端 + UI</span></h3>
+          <ul>
+            <li>真实接入模式下，可在「接入状态」切换 DeepSeek 路由的深度思考，<strong>默认开启</strong>。</li>
+            <li>偏好保存在当前 SA 数据目录，<strong>后台重启后保留</strong>，下一次路由请求即生效。</li>
+            <li>开启时放宽输出上限，可能增加路由延迟与用量。</li>
+          </ul>
+        </div>
+
+        <div class="item-box">
+          <h3>任务对话支持传图与粘贴截图 <span class="badge badge-ok">后端 + UI</span></h3>
+          <ul>
+            <li>在原任务的回复框可直接选图或粘贴截图（PNG / JPEG / GIF / WebP），<strong>支持只发图片续办原会话</strong>。</li>
+            <li>沿用单张 8 MB、每任务最多 8 张且总计 32 MB 的上限。</li>
+            <li>图片无效或超限时保留草稿与原待答状态，重复提交不重复入库。</li>
+          </ul>
+        </div>
+
+        <div class="item-box">
+          <h3>工作台导航、仓库明细与批量审批 <span class="badge badge-ok">前端</span></h3>
+          <ul>
+            <li>侧栏新增「<strong>当前任务</strong>」快捷入口，一键回到当前/上次查看的任务对话；顶部切换器可在对话与「轨迹」间切换。</li>
+            <li>右侧任务仓库默认显示仓库名和状态，点开单项看授权、工作区类型、分支和完整路径，<strong>自动刷新保留已展开项</strong>。</li>
+            <li>新增「<strong>批量审批 CODING 缺陷</strong>」弹窗，统一选工作区模式并发批准，失败项可单独重试。消息支持复制与预填续办。</li>
+          </ul>
+        </div>
+
+        <div class="item-box">
+          <h3>Trace 筛选与请求关联优化 <span class="badge badge-ok">独立扩展</span></h3>
+          <ul>
+            <li>新增事件类别筛选条、关键词搜索、工具结果筛选、折叠状态图标与「任务列表」返回入口。</li>
+            <li>修正同一路由轮次内 Router 请求与响应的连线关联，以及 Rollout 推理 ID 匹配。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 区块 2：串行测试与完成判定 ==================== -->
+    <section class="card" id="sec-verification">
+      <div class="sec-head">
+        <h2><span class="sec-num">2</span>串行测试与完成判定</h2>
+        <span class="badge badge-ok">架构已定稿 · 尚未接入真实执行</span>
+      </div>
+      <p class="sec-intro">
+        核心目标：不能仅凭编码 Agent 一句“修好了”就判定完成，需要在修复后串行经过受控验证，并留下可核对的实测依据。
+      </p>
+
+      <div class="pipeline" aria-label="串行测试流程">
+        <div class="pipe-step">
+          <span class="pipe-tag">前置交接</span>
+          <span class="pipe-title">开发提交版本</span>
+          <span class="pipe-sub">开发收尾提交候选版本，移交测试并锁定编码写入</span>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-tag">必选 · 首位固定</span>
+          <span class="pipe-title">编码测试</span>
+          <span class="pipe-sub">唯一可写授权测试文件并提交新版本的测试角色</span>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-tag">可选 · 只读</span>
+          <span class="pipe-title">真实 / 自定义检查</span>
+          <span class="pipe-sub">按计划串行执行，源码只读；真机走受控桥接工具</span>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-tag">可选 · 人工把关</span>
+          <span class="pipe-title">人工验收</span>
+          <span class="pipe-sub">本人核对材料，填写真实依据后提交通过或未通过</span>
+        </div>
+        <div class="pipe-step is-gate">
+          <span class="pipe-tag">最后总闸</span>
+          <span class="pipe-title">全链总对账</span>
+          <span class="pipe-sub">必需步骤全通过 + 验收清单合集零漏测，方算完成</span>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="item-box">
+          <h3>计划锁定与控制动作</h3>
+          <ul>
+            <li><strong>运行时禁止修改测试计划</strong>：计划只能在启动前编辑；运行中想改，先点中止（Cancel）再改并重跑（Mock 中的暂停改计划仅用于演示）。</li>
+            <li>支持<strong>中止验证</strong>、<strong>原地重试异常节点</strong>（不重跑已通过前置步），以及输出格式不合规时的有限次自动纠错。</li>
+            <li><strong>待定恢复</strong>：代码未变且仅用户补充澄清时，直接重跑当前待定节点继续。</li>
+          </ul>
+        </div>
+
+        <div class="item-box">
+          <h3>代码权限与外部测试环境</h3>
+          <ul>
+            <li><strong>仅首位编码测试可写测试代码</strong>并推进受测版本，后续所有节点对仓库只读，杜绝中途改码导致前面白测。</li>
+            <li>验证结束（通过/失败/中止）即释放编码写入限制；失败交回修复时，<strong>保留已提交的测试代码</strong>供复现与回归，并可附带失败依据。</li>
+            <li>真机/模拟器等外部环境通过 <strong>SA 受控测试工具</strong>桥接，不给禁网代码容器开网；共享设备/账号按环境串行排队。</li>
+          </ul>
+        </div>
+
+        <div class="item-box">
+          <h3>多步交接与防抄作业</h3>
+          <ul>
+            <li>每步独立会话，固定携带<strong>开发交接说明</strong> + <strong>已完成前置步骤的轻量摘要和已查验收项</strong>，避免多步传话失真。</li>
+            <li>长报告先存原文再摘要；原文按需读取仅限开发交接和显式交接产物（限长，不开放前序过程日志）。</li>
+            <li>下游必须拿出<strong>本阶段自己产生的实测记录</strong>作为依据，借用上一步回执充数会被直接拒绝。</li>
+          </ul>
+        </div>
+
+        <div class="item-box">
+          <h3>全链防漏测（单步分工查、最后总对账）</h3>
+          <ul>
+            <li>允许单个步骤把超出自身能力的验收项标为“未覆盖”并通过本步（比如代码测试碰不到手机屏幕）。</li>
+            <li>但流程结束前，SA 必须核对：<strong>所有已通过步骤拿出证据覆盖的验收项合起来，必须涵盖全部固定验收清单</strong>。</li>
+            <li>配置零成本，既不过度设计派单表，也彻底堵住“人人通过却漏测一项”的漏洞。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout">
+        <p><strong>延伸阅读：</strong>测试环节已按「产品需求 / 架构设计 / 技术实现」整理为三 Tab 人类视图，并附带独立防漏测决策页。</p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a class="link-btn" href="task-verification/overview.human.html">打开测试环节三层视图 →</a>
+          <a class="link-btn" href="task-verification/decision-ac-coverage.html">防漏测决策页 →</a>
+          <a class="link-btn" href="../../../public/mock/verification.html">测试工作台 Mock →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 区块 3：系统分工与核心边界 ==================== -->
+    <section class="card" id="sec-system-map">
+      <div class="sec-head">
+        <h2><span class="sec-num">3</span>SA 整体分工与核心红线</h2>
+        <span class="badge badge-neutral">既有稳定架构</span>
+      </div>
+      <p class="sec-intro">
+        LazyHz SuperAgent（SA）运行在个人本地，打通 CODING 缺陷单与本地对话。四大组件职责明确分离：
+      </p>
+
+      <div class="grid-4">
+        <div class="item-box">
+          <h3>本地工作台</h3>
+          <p>审批 CODING 缺陷、对话续办、传图、查看仓库权限与测试进度；页面操作本身不越权产生授权或结论。</p>
+        </div>
+        <div class="item-box">
+          <h3>SA 主体</h3>
+          <p>唯一业务账本（SQLite）：管理任务、权限核验、独立工作区/容器、进度恢复与验收总闸，不依赖 Trace。</p>
+        </div>
+        <div class="item-box">
+          <h3>Router（DeepSeek）</h3>
+          <p>只做上层分发与必要的重新分派，不审批任务内权限，不参与测试结论裁决。</p>
+        </div>
+        <div class="item-box">
+          <h3>Worker（Codex）</h3>
+          <p>独立执行会话：选仓排查、申请读写、修复代码或执行测试节点，工具权限每次由 SA 实时拦截校验。</p>
+        </div>
+      </div>
+
+      <div class="redlines">
+        <div class="redline">
+          <span class="redline-dot">●</span>
+          <div><strong>独立副本并发：</strong>不同任务各有独立代码副本（独立 clone 或 worktree），互不阻塞；共享外部设备按环境排队。</div>
+        </div>
+        <div class="redline">
+          <span class="redline-dot">●</span>
+          <div><strong>验证 ≠ 交付：</strong>本轮结束、验证完成、创建 MR 严格区分；本地提交绝不等于自动推送、合并或关闭缺陷单。</div>
+        </div>
+        <div class="redline">
+          <span class="redline-dot">●</span>
+          <div><strong>凭据与沙箱隔离：</strong>SA 使用独立登录授权与禁网只读根 Docker 容器，不触碰桌面 Codex 配置，凭据不进模型上下文。</div>
+        </div>
+        <div class="redline">
+          <span class="redline-dot">●</span>
+          <div><strong>Trace 可插拔：</strong>执行轨迹为独立扩展包，关闭或卸载不影响任务执行、恢复与业务证据查询。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 区块 4：待定事项与文档入口 ==================== -->
+    <section class="card" id="sec-open-items">
+      <div class="sec-head">
+        <h2><span class="sec-num">4</span>当前待定事项与真相源入口</h2>
+        <span class="badge badge-neutral">只记录真实状态</span>
+      </div>
+
+      <div class="notice-bar">
+        <strong>提醒：</strong>设计确认不等于实现完成，代码完成不等于验证通过。以下事项仍待后续推进或验证：
+      </div>
+
+      <div class="grid-2">
+        <div class="item-box">
+          <h3>待验证与待提交（当前工作区）</h3>
+          <ul>
+            <li>本轮工作区 5 组改动尚未在本次会话运行 Python / 前端自动化回归与 Ruff 静态检查。</li>
+            <li>未跟踪的 <a href="../../../public/mock/chat/index.html" style="color:var(--accent);">Chat Mock</a> 需确认是否随本次改动入库。</li>
+          </ul>
+        </div>
+        <div class="item-box">
+          <h3>后续接入与联调项</h3>
+          <ul>
+            <li>串行测试的产品、架构、技术实现（含配置、路由、表结构与固定验收条件录入确认交互）均已定稿并在 Mock 验证，待接入真实后端模块 <code>sa/verification/</code>。</li>
+            <li>真实业务仓的客户端工具链镜像与远端推送/MR 交付策略另行联调。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="doc-links" aria-label="相关真相源与参考入口">
+        <a class="doc-link" href="design.md">技术设计总入口（design.md）</a>
+        <a class="doc-link" href="tasks.md">实施进度（tasks.md）</a>
+        <a class="doc-link" href="task-verification/architecture.ai.md">测试架构真相源（AI）</a>
+        <a class="doc-link" href="task-verification/implementation.ai.md">测试契约真相源（AI）</a>
+        <a class="doc-link" href="overview.md">历史完整概览归档（overview.md）</a>
+        <a class="doc-link" href="../../../public/mock/chat/index.html">Chat 界面 Mock</a>
+        <a class="doc-link" href="../../../public/mock/verification.html">测试工作台 Mock</a>
+      </div>
+    </section>
+
+    <div class="footer">
+      LazyHz SuperAgent · 本页遵循 AGENTS.md「Markdown 真相源 + 按需增量 HTML 人类视图」规范维护
+    </div>
+  </div>
+
+  <script>
+    const themeBtn = document.getElementById("themeBtn");
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+      themeBtn.textContent = isDark ? "切换深色" : "切换浅色";
+    });
+  </script>
+</body>
+</html>

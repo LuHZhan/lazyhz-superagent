@@ -5,11 +5,11 @@
 
 2026-12-15 更新。VERIFY-09 已确认[测试工作台交互](task-verification/product.ai.md#测试工作台交互verify-09)。[独立 Mock](../../../public/mock/verification.html) 使用模拟数据，真实验证接入仍待实施。
 
-| 层次 | AI 文档 | Human 文档 |
+| 层次 | AI 真相源 | 人类视图（三 Tab HTML） |
 | --- | --- | --- |
-| 产品需求 | [用户交互与完成定义](task-verification/product.ai.md) | [产品讨论](task-verification/product.human.md) |
-| 架构设计 | [系统职责与关键决定](task-verification/architecture.ai.md) | [架构讨论](task-verification/architecture.human.md) |
-| 技术实现 | [模块方案与输入输出 JSON](task-verification/implementation.ai.md) | [技术讨论](task-verification/implementation.human.md) |
+| 产品需求 | [用户交互与完成定义](task-verification/product.ai.md) | [产品需求视图](task-verification/overview.human.html#product) |
+| 架构设计 | [系统职责与关键决定](task-verification/architecture.ai.md) | [架构设计视图](task-verification/overview.human.html#architecture) |
+| 技术实现 | [模块方案与输入输出 JSON](task-verification/implementation.ai.md) | [技术实现视图](task-verification/overview.human.html#implementation) |
 
 <a id="输入与输出契约"></a>
 输入输出字段定义已迁至 [技术实现](task-verification/implementation.ai.md#输入与输出契约)，此处仅保留入口，不重复维护。既有 [OpenSpec 规格](specs/task-verification/spec.md) 与 [实施进度](tasks.md#verification-plan) 保留为支持材料。
