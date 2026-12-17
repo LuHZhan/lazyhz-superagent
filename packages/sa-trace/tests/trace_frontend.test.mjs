@@ -254,7 +254,9 @@ test('Trace labels observed LLM interactions separately from orchestration, tool
   ].map((event, index) => ({ ...base, sessionId: 'session-1', turnId: 'turn-1', id: index + 1, ...event }));
   const page = await tracePage(observations);
   const timeline = page.get('timeline');
-  const badges = () => timeline.querySelectorAll('[data-event]')
+  const events = () => timeline.querySelectorAll('[data-event]');
+  const ids = () => events().map(row => Number(row.dataset.event));
+  const badges = () => events()
     .filter(row => row.querySelectorAll('.event-llm')[0]?.textContent === 'LLM')
     .map(row => Number(row.dataset.event));
 
@@ -262,8 +264,71 @@ test('Trace labels observed LLM interactions separately from orchestration, tool
   const failure = timeline.querySelectorAll('[data-event="4"]')[0];
   assert.match(failure.getAttribute('aria-label'), /LLM/);
   assert.equal(failure.querySelectorAll('.error').length, 1);
+  const filter = page.query('[data-kind="llm"]');
+  assert.ok(filter, 'LLM filter is available');
+  filter.click();
+  assert.deepEqual(ids(), [2, 3, 4, 5, 9, 11, 12]);
   page.get('raw-toggle').click();
-  assert.deepEqual(badges(), [2, 3, 4, 5, 9, 10, 11, 12]);
+  assert.deepEqual(ids(), [2, 3, 4, 5, 9, 10, 11, 12]);
+  assert.deepEqual(badges(), ids());
+  page.get('clear-filters').click();
+  assert.equal(ids().length, observations.length);
+});
+
+test('Router request details and arrow link the response recorded in the same routing run', async () => {
+  const route = { ...base, component: 'router', source: 'sa', sessionId: null };
+  const model = { ...route, source: 'deepseek_api', runId: null };
+  const observed = [
+    { ...route, id: 1, kind: 'router.started' },
+    { ...model, id: 2, kind: 'model.request', data: { request: { messages: ['router input'] } } },
+  ];
+  const page = await tracePage(observed);
+  const select = id => page.get('timeline').querySelectorAll(`[data-event="${id}"]`)[0].click();
+  const detail = page.get('detail-content');
+  const links = () => page.get('timeline').querySelectorAll('[data-model-request]');
+  select(2);
+  page.get('detail-tab-io').click();
+  assert.equal(links().length, 0);
+  observed.push(
+    { ...model, id: 3, kind: 'model.response', data: { message: { content: 'router output' } } },
+    { ...route, id: 4, kind: 'router.completed' },
+    { ...model, id: 5, kind: 'model.response', data: { message: { content: 'unpaired response' } } },
+  );
+  await page.tick();
+  assert.match(detail.textContent, /router input.*router output/s);
+  assert.doesNotMatch(detail.textContent, /unpaired response/);
+  assert.deepEqual(links().map(link => [link.dataset.modelRequest, link.dataset.modelResponse]), [['2', '3']]);
+  const [line, head] = links()[0].children;
+  assert.match(line.getAttribute('d'), /^M 288 85 H .* Q .* H 288$/);
+  assert.equal(head.getAttribute('d'), 'M 292 115 L 288 119 L 292 123');
+  assert.equal(head.getAttribute('class'), 'trace-model-arrowhead');
+  select(3);
+  assert.match(detail.textContent, /router input.*router output/s);
+  page.get('detail-tab-json').click();
+  assert.doesNotMatch(detail.textContent, /router input/);
+  const search = page.get('event-search');
+  search.value = '模型请求';
+  search.handlers.input[0]();
+  assert.equal(links().length, 0);
+});
+
+test('Rollout request details match by inference call ID within an execution', async () => {
+  const codex = { ...base, source: 'codex_rollout', turnId: 'turn-1' };
+  const page = await tracePage([
+    { ...codex, id: 1, kind: 'model.request', data: { inferenceCallId: 'a', request: { input: 'first input' } } },
+    { ...codex, id: 2, kind: 'model.request', data: { inferenceCallId: 'b', request: { input: 'second input' } } },
+    { ...codex, id: 3, kind: 'model.response', data: { inferenceCallId: 'b', response: { output_items: ['second output'] } } },
+    { ...codex, id: 4, kind: 'model.cancelled', data: { inferenceCallId: 'a', status: 'cancelled' } },
+    { ...codex, id: 5, runId: 'other-run', kind: 'model.response', data: { inferenceCallId: 'a', response: { output_items: ['other output'] } } },
+  ]);
+  const select = id => page.get('timeline').querySelectorAll(`[data-event="${id}"]`)[0].click();
+  const detail = page.get('detail-content');
+  select(2);
+  page.get('detail-tab-io').click();
+  assert.match(detail.textContent, /second input.*second output/s);
+  select(1);
+  assert.match(detail.textContent, /first input.*cancelled/s);
+  assert.doesNotMatch(detail.textContent, /second output|other output/);
 });
 
 test('canonical task page preserves alias history and deduplicates pagination overlap', async () => {
@@ -827,23 +892,38 @@ async function tracePage(observed, { hash = '', responseStatus = 200, writeClipb
   };
   class Element {
     constructor(tag = 'div') {
-      Object.assign(this, { tag, children: [], dataset: {}, attributes: {}, handlers: {}, style: {}, value: '', className: '', scrollTop: 0, scrollHeight: 100, clientWidth: 600, replacements: 0, hidden: false, disabled: false, content: '' });
+      Object.assign(this, { tag, children: [], dataset: {}, attributes: {}, handlers: {}, style: {}, value: '', className: '', scrollTop: 0, scrollLeft: 0, scrollHeight: 100, clientLeft: 0, clientTop: 0, clientWidth: 600, replacements: 0, hidden: false, disabled: false, content: '' });
       this.classList = { toggle() {} };
     }
     set textContent(value) { this.content = String(value); this.children = []; }
     get textContent() { return this.content + this.children.map(child => child.textContent).join(''); }
+    get childNodes() { return this.children; }
     setAttribute(name, value) {
       this.attributes[name] = String(value);
       if (name === 'id') this.id = value;
       if (name === 'class') this.className = value;
-      if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+      if (name.startsWith('data-')) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
     }
     getAttribute(name) { return this.attributes[name] ?? null; }
     addEventListener(name, callback) { (this.handlers[name] ??= []).push(callback); }
     click() { for (const callback of this.handlers.click || []) callback({ target: this }); }
     focus() {}
     scrollIntoView() {}
-    append(...children) { this.children.push(...children.flatMap(child => child.tag === 'fragment' ? child.children : [child])); }
+    getBoundingClientRect() {
+      if (this.className === 'event-llm') {
+        const row = this.parentElement.parentElement.getBoundingClientRect();
+        return { top: row.top + 10, height: 14, right: 280 };
+      }
+      const top = Number(this.dataset.event || 0) * 34;
+      const height = this.dataset.event ? 34 : 345;
+      return { top, height, bottom: top + height, left: 0 };
+    }
+    append(...children) {
+      for (const child of children.flatMap(element => element.tag === 'fragment' ? element.children : [element])) {
+        child.parentElement = this;
+        this.children.push(child);
+      }
+    }
     replaceChildren(...children) { this.children = []; this.content = ''; this.replacements++; this.append(...children); }
     querySelectorAll(selector) { return this.children.flatMap(child => [...(matches(child, selector) ? [child] : []), ...child.querySelectorAll(selector)]); }
   }
@@ -858,6 +938,7 @@ async function tracePage(observed, { hash = '', responseStatus = 200, writeClipb
     documentElement: new Element('html'),
     getElementById: get,
     createElement: tag => new Element(tag),
+    createElementNS: (_namespace, tag) => new Element(tag),
     createDocumentFragment: () => new Element('fragment'),
     querySelector: selector => elements.find(element => matches(element, selector)),
     querySelectorAll: selector => elements.flatMap(element => [...(matches(element, selector) ? [element] : []), ...element.querySelectorAll(selector)]),

@@ -40,6 +40,42 @@ const runtimeBackends = {
   live: ['CodexWorkerRuntime', 'DeepSeekRouter'],
 };
 
+function isLlmEvent(event) {
+  return modelInteractionKinds.has(event.kind) || event.method === 'item/agentMessage/delta' ||
+    event.method.startsWith('item/reasoning/') || (['item/started', 'item/completed'].includes(event.method) &&
+      ['agentMessage', 'reasoning'].includes(event.item.type));
+}
+
+function modelCounterparts(events) {
+  const attempts = new Map(), routes = new Map(), counterparts = new Map();
+  const link = ([request, result, extra]) => {
+    if (request?.kind !== 'model.request' || !result || result.kind === 'model.request' || extra) return;
+    counterparts.set(request.id, result);
+    counterparts.set(result.id, request);
+  };
+  for (const event of events) {
+    const route = routes.get(event.taskId);
+    if (event.kind === 'router.started' && event.taskId && event.runId) {
+      routes.set(event.taskId, { runId: event.runId, events: [], overlapped: Boolean(route) });
+    } else if (route && ['router.completed', 'router.failed'].includes(event.kind) && route.runId === event.runId) {
+      if (!route.overlapped) link(route.events);
+      routes.delete(event.taskId);
+    }
+    if (!modelInteractionKinds.has(event.kind)) continue;
+    const call = text(event.data.inferenceCallId);
+    if (event.source === 'codex_rollout' && call) {
+      const key = JSON.stringify([event.taskId, event.component, event.runId, event.sessionId, event.turnId, call]);
+      if (!attempts.has(key)) attempts.set(key, []);
+      attempts.get(key).push(event);
+    } else if (event.source === 'deepseek_api' && event.component === 'router' && route) {
+      // Historical Router records are only safe to pair within a complete routing run.
+      route.events.push(event);
+    }
+  }
+  for (const attempt of attempts.values()) link(attempt);
+  return counterparts;
+}
+
 function pendingWorkspaceRequest(event) {
   return { ...event, status: 'pending', success: true, failed: false, category: 'permission',
     title: '申请仓库权限 · 等待工作区', sub: short(event.body || [event.tool, event.repository, 'pending'].filter(Boolean).join(' · ')) };
@@ -559,7 +595,7 @@ function layoutPhaseMarks(phases, min, max, width, target) {
 }
 
 // The workbench loads these optional assets only when the user opens Trace.
-export async function mountTrace(container, taskId, signal, onReturnToChat) {
+export async function mountTrace(container, taskId, signal, { onReturnToChat, onBrowseTasks } = {}) {
   const response = await fetch('/trace', { cache: 'no-store', signal });
   if (!response.ok) throw new Error('无法读取 Trace 页面。');
   const markup = await response.text();
@@ -575,9 +611,20 @@ export async function mountTrace(container, taskId, signal, onReturnToChat) {
   css.rel = 'stylesheet';
   css.href = '/trace.css';
   root.append(css, symbols, app, announcer);
+  app.querySelector('.trace-sidebar').hidden = true;
+  root.getElementById('overview').after(root.getElementById('trace-task-context'));
+  if (!taskId) {
+    app.dataset.taskListEmpty = 'true';
+    const empty = root.getElementById('trace-task-empty');
+    empty.textContent = '从任务列表选择一项任务查看 Trace。';
+    empty.hidden = false;
+  }
+  const browse = root.getElementById('trace-browse-tasks');
+  browse.hidden = !onBrowseTasks;
+  if (onBrowseTasks) browse.addEventListener('click', onBrowseTasks, { signal });
   root.getElementById('appearance').hidden = true;
   const standalone = root.getElementById('standalone-trace');
-  standalone.href = '/trace?task=' + encodeURIComponent(taskId);
+  standalone.href = taskId ? '/trace?task=' + encodeURIComponent(taskId) : '/trace';
   standalone.hidden = false;
   container.replaceChildren(host);
   return startTracePage(root, { initialTaskId: taskId, signal, onReturnToChat });
@@ -598,12 +645,19 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
     return el;
   }
-  function traceIcon(name) {
+  function traceIcon(name, className = 'trace-icon') {
     if (!document.createElementNS) return null;
-    const drawing = svg('svg', { viewBox: '0 0 24 24', class: 'trace-icon', 'aria-hidden': 'true' });
+    const drawing = svg('svg', { viewBox: '0 0 24 24', class: className, 'aria-hidden': 'true' });
     const definition = $('i-' + name);
     if (definition) drawing.append(...Array.from(definition.childNodes, child => child.cloneNode(true)));
     return drawing;
+  }
+  function disclosureSummary(label) {
+    const summary = node('summary');
+    const chevron = traceIcon('chevron', 'trace-icon trace-chevron');
+    if (chevron) summary.append(chevron);
+    summary.append(node('span', label));
+    return summary;
   }
   function marker(event) {
     const type = event.failed ? 'error' : /wait|approval/.test(event.kind) ? 'wait'
@@ -649,6 +703,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
   let category = 'all', detailView = 'summary', activityView = 'files', follow = true;
   let busy = false, manualRefreshPending = false, lastStateRead = 0, evicted = 0, taskMissing = false;
   let timelineSignature, detailSignature, activitySignature, lanesSignature;
+  let redrawModelLinks = () => {};
   let lastTimelineEventId = null, detailIdentity = null, detailJson = null;
   const jsonActions = $('detail-json-actions');
   const copyJsonButton = $('detail-copy-json');
@@ -881,7 +936,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const results = toolResult && new Set(projection.activities.calls
       .filter(call => toolResult === 'failure' ? call.failed : call.success === true)
       .map(call => call.id));
-    return mapped.filter(event => (category === 'all' || event.category === category || category === 'tool' && isToolCall(event)) &&
+    return mapped.filter(event => (category === 'all' || event.category === category ||
+      category === 'tool' && isToolCall(event) || category === 'llm' && isLlmEvent(event)) &&
       (!results || results.has(event.id)) &&
       (!$('source-filter').value || event.source === $('source-filter').value) &&
       (!$('session-filter').value || event.sessionId === $('session-filter').value) &&
@@ -959,7 +1015,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
 
   function render() {
     const task = tasks.find(value => value.id === taskId);
-    renderTaskList();
+    if (!embedded) renderTaskList();
     $('trace-task-context').hidden = !task;
     if (projection?.events !== events) {
       const raw = events.map(normalizeEvent);
@@ -967,7 +1023,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       const activities = collectMappedActivities(mapped);
       const callsByKey = new Map(activities.calls.filter(event => event.callId).map(event => [toolCallKey(event), event]));
       const repositoryChanges = observedRepositoryChanges(mapped, activities.files);
-      projection = { events, raw, mapped, grouped: groupMessages(mapped), activities, callsByKey, repositoryChanges, usage: tokenSummary(events) };
+      projection = { events, raw, mapped, grouped: groupMessages(mapped), activities, callsByKey,
+        modelCounterparts: modelCounterparts(mapped), repositoryChanges, usage: tokenSummary(events) };
     }
     const { mapped, activities, usage } = projection;
     const title = task?.title || (taskMissing ? '找不到任务' : '执行轨迹');
@@ -1199,6 +1256,41 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       phaseButton(p, 'phase-group-item', phaseClock(p.actualStart ?? p.start) + ' · ' + phaseSummary(p))));
   }
 
+  function drawModelLinks(timeline, artwork, pairs) {
+    const bounds = timeline.getBoundingClientRect();
+    const originX = bounds.left + timeline.clientLeft - timeline.scrollLeft;
+    const originY = bounds.top + timeline.clientTop - timeline.scrollTop;
+    const intervals = [];
+    for (const { request, response } of pairs) {
+      const from = request.badge.getBoundingClientRect(), to = response.badge.getBoundingClientRect();
+      if (!from.height || !to.height) continue;
+      const start = Math.round(from.top + from.height / 2 - originY);
+      const end = Math.round(to.top + to.height / 2 - originY);
+      const startX = Math.ceil(from.right - originX) + 8;
+      const endX = Math.ceil(to.right - originX) + 8;
+      if (end > start) intervals.push({ start, end, startX, endX, request, response });
+    }
+    const laneEnds = [];
+    for (const interval of intervals.sort((a, b) => a.start - b.start)) {
+      const free = laneEnds.findIndex(end => end < interval.start);
+      interval.lane = free === -1 ? laneEnds.length : free;
+      laneEnds[interval.lane] = interval.end;
+    }
+    const spacing = Math.min(4, 12 / Math.max(1, laneEnds.length - 1));
+    const links = intervals.map(({ start, end, startX, endX, request, response, lane }) => {
+      const x = Math.max(startX, endX) + 11 + lane * spacing;
+      const link = svg('g', { 'data-model-request': request.id, 'data-model-response': response.id,
+        'data-selected': String(request.id === selectedId || response.id === selectedId) });
+      link.append(
+        svg('path', { d: `M ${startX} ${start} H ${x - 4} Q ${x} ${start} ${x} ${start + 4} V ${end - 4} Q ${x} ${end} ${x - 4} ${end} H ${endX}` }),
+        svg('path', { d: `M ${endX + 4} ${end - 4} L ${endX} ${end} L ${endX + 4} ${end + 4}`, class: 'trace-model-arrowhead' }),
+      );
+      return link;
+    });
+    artwork.setAttribute('height', intervals.length ? Math.max(...intervals.map(({ end }) => end)) + 5 : 0);
+    artwork.replaceChildren(...links);
+  }
+
   function renderTimeline(mapped) {
     $('tool-result-controls').hidden = category !== 'tool';
     $('fold-diagnostics').disabled = rawView;
@@ -1241,7 +1333,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
         const group = node('details', '', 'diagnostic-group');
         group.dataset.diagnosticGroup = key;
         group.open = openGroups.has(key) || diagnostics.some(step => step.dataset.diagnosticEvent === focusedId);
-        const summary = node('summary', `${diagnostics.length} 条连续请求与诊断`);
+        const summary = disclosureSummary(`${diagnostics.length} 条连续请求与诊断`);
         summary.dataset.diagnosticSummary = key;
         group.append(summary, ...diagnostics);
         fragment.append(group);
@@ -1253,6 +1345,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const index = visible.findIndex(row => row.id === selectedId);
     const offset = index < 0 ? Math.max(0, visible.length - 600) : Math.max(0, Math.min(index - 300, visible.length - 600));
     const windowed = visible.slice(offset, offset + 600);
+    const modelRows = new Map();
     const firstObserved = projection.mapped.reduce((first, row) => Number.isFinite(row.timestamp) ? Math.min(first, row.timestamp) : first, Infinity);
     if (visible.length > windowed.length) fragment.append(node('p', `列表显示第 ${offset + 1}–${offset + windowed.length} 条匹配记录。可用搜索或会话筛选定位较早记录。`, 'filter-summary'));
     for (const event of windowed) {
@@ -1271,9 +1364,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       const state = event.failed ? 'error' : event.kind === 'task.waiting' || event.status === 'pending' ? 'wait'
         : event.kind === 'worker.completed' ? 'done' : '';
       const diagnostic = ['model.request', 'model.response', 'diagnostic.status'].includes(event.kind);
-      const llm = modelInteractionKinds.has(event.kind) || event.method === 'item/agentMessage/delta' ||
-        event.method.startsWith('item/reasoning/') || (['item/started', 'item/completed'].includes(event.method) &&
-          ['agentMessage', 'reasoning'].includes(event.item.type));
+      const llm = isLlmEvent(event);
       if (llm) step.dataset.llm = 'true';
       step.dataset.state = state;
       const statusLabel = { error: '失败', wait: '等待', done: '完成' }[state];
@@ -1290,7 +1381,11 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       const heading = node('span', '', 'event-name');
       heading.append(node('strong', event.title));
       if (!event.title.includes(event.role)) heading.append(node('span', event.role, 'event-role'));
-      if (llm) heading.append(node('span', 'LLM', 'event-llm'));
+      if (llm) {
+        const badge = node('span', 'LLM', 'event-llm');
+        heading.append(badge);
+        if (event.kind === 'model.request' || event.kind === 'model.response') modelRows.set(event.id, { id: event.id, badge });
+      }
       const metric = [typeof event.exitCode === 'number' ? 'exit ' + event.exitCode : '',
         preview.truncated ? '已截断' : event.members ? `${event.members.length} 条` : event.source === 'codex_rollout' ? '诊断' : ''].filter(Boolean).join(' · ');
       const absoluteTime = time(event.at);
@@ -1321,9 +1416,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
         toggle.setAttribute('aria-label', `${expanded ? '收起' : '展开'}事件 ${eventNumber} 的行内内容`);
         toggle.setAttribute('aria-expanded', String(expanded));
         toggle.setAttribute('aria-controls', previewId);
-        const chevron = node('span', '›', 'trace-chevron');
-        chevron.setAttribute('aria-hidden', 'true');
-        toggle.append(chevron);
+        const chevron = traceIcon('chevron', 'trace-icon trace-chevron');
+        if (chevron) toggle.append(chevron);
         toggle.addEventListener('click', () => selectEvent(event.id, expanded ? null : event.id));
         header.append(toggle);
         const body = node('div', '', 'trace-line-body');
@@ -1350,6 +1444,23 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     }
     flushDiagnostics();
     if (!windowed.length) fragment.append(node('p', taskMissing ? '此任务不存在。' : !taskId ? '请选择任务。' : mapped.length ? '没有匹配的事件，可调整筛选条件。' : '尚无 Trace 记录。只展示采集启用后观察到的事件。', 'empty'));
+    const pairs = [];
+    for (const [id, request] of modelRows) {
+      const counterpart = projection.modelCounterparts.get(id);
+      if (counterpart?.kind !== 'model.response') continue;
+      const response = modelRows.get(counterpart.id);
+      if (response) pairs.push({ request, response });
+    }
+    redrawModelLinks = () => {};
+    if (pairs.length && document.createElementNS) {
+      for (const { request, response } of pairs) {
+        request.badge.parentElement.dataset.modelLink = 'true';
+        response.badge.parentElement.dataset.modelLink = 'true';
+      }
+      const artwork = svg('svg', { class: 'trace-model-links', height: 0, 'aria-hidden': 'true' });
+      fragment.append(artwork);
+      redrawModelLinks = () => drawModelLinks(timeline, artwork, pairs);
+    }
     timeline.replaceChildren(fragment);
     if (follow) {
       const active = Array.from(timeline.querySelectorAll('[data-event]')).find(el => el.dataset.event === String(selectedId));
@@ -1363,6 +1474,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     if (focusedId) Array.from(timeline.querySelectorAll('[data-event]')).find(element => element.dataset.event === focusedId)?.focus({ preventScroll: true });
     if (focusedToggle) Array.from(timeline.querySelectorAll('[data-event-toggle]')).find(element => element.dataset.eventToggle === focusedToggle)?.focus({ preventScroll: true });
     if (focusedGroup) Array.from(timeline.querySelectorAll('[data-diagnostic-summary]')).find(element => element.dataset.diagnosticSummary === focusedGroup)?.focus({ preventScroll: true });
+    redrawModelLinks();
   }
 
   function selectEvent(id, openId = null) {
@@ -1376,7 +1488,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
 
   function renderDetail(mapped) {
     const event = mapped.find(value => value.id === selectedId);
-    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), event?.status, event?.success, detailView, rawView]);
+    const counterpart = detailView === 'io' ? projection.modelCounterparts.get(event?.id) : null;
+    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), event?.status, event?.success, detailView, rawView, counterpart?.id]);
     if (signature === detailSignature) return;
     detailSignature = signature;
     detailJson = null;
@@ -1393,8 +1506,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     if (!event) fragment.append(node('p', '选择一个事件，查看实际参数与结果。', 'empty'));
     else {
       const pendingRequest = !rawView && event.tool === 'workspace_request' && event.status === 'pending' && event.success === true;
-      if (event.retention?.truncated || event.data.truncated) fragment.append(node('p', '此记录已按采集预算截断，不能当作完整请求或完整输出。', 'callout'));
-      if (event.retention?.redacted) fragment.append(node('p', '此记录包含已过滤的敏感字段。', 'callout'));
+      if (event.retention?.truncated || event.data.truncated || counterpart?.retention?.truncated || counterpart?.data.truncated) fragment.append(node('p', '此记录已按采集预算截断，不能当作完整请求或完整输出。', 'callout'));
+      if (event.retention?.redacted || counterpart?.retention?.redacted) fragment.append(node('p', '此记录包含已过滤的敏感字段。', 'callout'));
       const diagnosticNote = event.source === 'codex_rollout'
         ? 'Codex 客户端请求诊断。可能包含逻辑请求或续传引用，不代表服务端完整内部 Prompt；不提供精确的 system/tools/skills Token 分账。' : '';
       if (diagnosticNote && detailView !== 'json') fragment.append(node('p', diagnosticNote, 'callout'));
@@ -1409,7 +1522,17 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
         fragment.append(heading, codebox);
         if (diagnosticNote) fragment.append(node('p', diagnosticNote, 'detail-json-note'));
       }
-      else if (detailView === 'io') {
+      else if (detailView === 'io' && modelInteractionKinds.has(event.kind)) {
+        const request = event.kind === 'model.request' ? event : counterpart;
+        const result = event.kind === 'model.request' ? counterpart : event;
+        const output = result?.data.response ?? (result?.source === 'deepseek_api' ? result.data
+          : result?.data.status ? { status: result.data.status } : null);
+        for (const [label, observation, value] of [['输入', request, request?.data.request], ['输出', result, output]]) {
+          const caption = observation ? `${label} · #${observation.id}` : label;
+          const empty = observation ? '此事件未记录内容。' : '尚无可关联的事件。';
+          fragment.append(node('h3', caption, 'content-label'), node('pre', value == null ? empty : stringify(value), 'codebox'));
+        }
+      } else if (detailView === 'io') {
         const input = event.members ? null : event.data.request ?? (event.kind === 'protocol.send' ? event.params : Object.keys(event.args).length ? event.args : null);
         const output = pendingRequest ? { status: event.status, success: event.success }
           : event.members ? event.body : event.data.response ?? event.result ?? (event.kind === 'protocol.receive' ? event.params : event.data.output ?? null);
@@ -1442,7 +1565,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
           cell.append(node('dt', label), node('dd', value || '—'));
           extra.append(cell);
         }
-        identifiers.append(node('summary', '关联标识'), extra);
+        identifiers.append(disclosureSummary('关联标识'), extra);
         const content = event.command || event.body || event.data.request || event.data.response || event.result || event.data;
         if (!pendingRequest && !event.members && (!event.body || event.command)) fragment.append(node('h3', event.command ? '实际命令' : event.source === 'codex_rollout' ? '诊断内容' : '事件内容', 'content-label'), node('pre', stringify(content), 'codebox'));
         if (event.args.old_text !== undefined || event.args.new_text !== undefined) {
@@ -1566,8 +1689,13 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
   });
   compactSidebar?.addEventListener('change', updateSidebar, { signal });
   coarsePointer?.addEventListener('change', render, { signal });
-  const timelineObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(render) : null;
+  $('timeline').addEventListener('toggle', () => redrawModelLinks(), { capture: true, signal });
+  const timelineObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+    render();
+    redrawModelLinks();
+  }) : null;
   timelineObserver?.observe($('scale-ticks'));
+  timelineObserver?.observe($('timeline'));
   signal?.addEventListener('abort', () => timelineObserver?.disconnect(), { once: true });
   updateSidebar();
   $('timing-mode').addEventListener('change', () => {
@@ -1621,7 +1749,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     renderTaskList(true);
   });
   $('trace-task-search').addEventListener('input', () => renderTaskList(true));
-  if (onReturnToChat) {
+  if (onReturnToChat && taskId) {
     const button = $('return-to-chat');
     button.hidden = false;
     button.addEventListener('click', () => onReturnToChat(taskId), { signal });
