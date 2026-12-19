@@ -25,3 +25,21 @@ class ConversationDAO:
                    SELECT ?,source_instance,thread_id FROM threads WHERE task_id=?""", (target, draft))
         db.execute("DELETE FROM threads WHERE task_id=?", (draft,))
         db.execute("UPDATE messages SET task_id=? WHERE task_id=?", (target, draft))
+
+    @staticmethod
+    def get_message_time(db: sqlite3.Connection, task_id: str, question_id: str | None, *,
+                         role: str | None = None) -> str | None:
+        """按任务和问题查询消息时间。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            question_id: 问题消息 ID。
+            role: 指定时仅匹配该角色发送的消息。
+
+        Returns:
+            消息时间，未找到匹配的消息时为 None。
+        """
+        row = db.execute("""SELECT at FROM messages WHERE task_id=? AND id=?
+                         AND (? IS NULL OR role=?)""", (task_id, question_id, role, role)).fetchone()
+        return row["at"] if row else None

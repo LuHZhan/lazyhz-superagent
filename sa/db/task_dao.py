@@ -146,3 +146,80 @@ class TaskDAO:
         """写入执行结果，并替换或清除待答问题。"""
         db.execute("UPDATE tasks SET status=?,error=?,question_id=?,run_id=NULL WHERE id=?",
                    (status, error, question_id, task_id))
+
+    @staticmethod
+    def queue_workspace_input(db: sqlite3.Connection, task_id: str) -> None:
+        """切回工作阶段并释放运行占用，已有暂停原因时继续暂停。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+        """
+        db.execute("""UPDATE tasks SET status=CASE WHEN hold_reason IS NULL THEN 'queued' ELSE 'paused' END,
+                   stage='work',question_id=NULL,run_id=NULL,error=hold_reason WHERE id=?""", (task_id,))
+
+    @staticmethod
+    def resume_waiting(db: sqlite3.Connection, task_id: str, question_id: str) -> None:
+        """重复申请时继续等待原问题，保留已有错误。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            question_id: 问题消息 ID。
+        """
+        db.execute("UPDATE tasks SET status='waiting',question_id=?,run_id=NULL WHERE id=?",
+                   (question_id, task_id))
+
+    @staticmethod
+    def defer_preparation(db: sqlite3.Connection, task_id: str) -> None:
+        """释放工作区准备占用，仅将运行中的任务重新排队。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+        """
+        db.execute("""UPDATE tasks SET run_id=NULL,
+                   status=CASE WHEN status='running' THEN 'queued' ELSE status END WHERE id=?""", (task_id,))
+
+    @staticmethod
+    def fail_preparation(db: sqlite3.Connection, task_id: str, run_id: str, error: str) -> None:
+        """仅记录当前运行的准备失败，保留暂停原因。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            run_id: 本次运行 ID。
+            error: 失败原因。
+        """
+        db.execute("""UPDATE tasks SET status=CASE WHEN hold_reason IS NULL THEN 'failed' ELSE 'paused' END,
+                   error=COALESCE(hold_reason,?),run_id=NULL WHERE id=? AND run_id=?""", (error, task_id, run_id))
+
+    @staticmethod
+    def list_issue_ids(db: sqlite3.Connection, source_instance: str, issue: str) -> list[str]:
+        """查询指定信源工单关联的全部任务 ID。
+
+        Args:
+            db: 当前事务的连接。
+            source_instance: 信源实例标识。
+            issue: 工单编号。
+
+        Returns:
+            该工单关联的任务 ID 列表。
+        """
+        rows = db.execute("SELECT id FROM tasks WHERE source_instance=? AND issue=?", (source_instance, issue))
+        return [row["id"] for row in rows]
+
+    @staticmethod
+    def get_canonical_id(db: sqlite3.Connection, task_id: str) -> str | None:
+        """解析合并前的草稿别名并核对目标任务是否存在。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 原任务或合并前的草稿 ID。
+
+        Returns:
+            当前任务 ID，找不到时为 None。
+        """
+        row = db.execute("""SELECT id FROM tasks WHERE id=COALESCE(
+                         (SELECT task_id FROM task_aliases WHERE draft_id=?), ?)""", (task_id, task_id)).fetchone()
+        return row["id"] if row else None

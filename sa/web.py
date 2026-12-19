@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .db.task_dao import TaskDAO
 from .errors import BackendError
 from .sources.trigger import Trigger
 from .tasks.materials import MAX_UPLOAD_BODY, decode_local_images
@@ -92,6 +93,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         return data
 
     def _handle(self) -> None:
+        """处理工作台请求，查询 Trace 前先将草稿别名解析为当前任务。"""
         if self.headers.get("Host") != self.server.origin.removeprefix("http://"):
             self._json(403, {"error": "需要本地访问"})
             return
@@ -161,13 +163,11 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             if after < 0 or not 1 <= limit <= 500:
                 raise ValueError("after 需非负，limit 需为 1 至 500")
             with app.store.transaction() as db:
-                alias = db.execute("SELECT task_id FROM task_aliases WHERE draft_id=?", (task_id,)).fetchone()
-                task_id = alias["task_id"] if alias else task_id
-                if not db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+                task_id = TaskDAO.get_canonical_id(db, task_id)
+                if task_id is None:
                     self._json(404, {"error": "找不到这张任务"})
                     return
-                aliases = [row["draft_id"] for row in db.execute(
-                    "SELECT draft_id FROM task_aliases WHERE task_id=?", (task_id,))]
+                aliases = TaskDAO.list_aliases(db, task_id)
             result = app.trace.query(task_id, after=after, limit=limit, related_task_ids=aliases)
             self._json(200, {**result, "taskId": task_id})
             return

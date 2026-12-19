@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 
+from ..db.event_dao import EventDAO
 from ..db.permission_dao import PermissionDAO
 from ..db.store import Store, identifier
+from ..db.workspace_dao import WorkspaceDAO
 from ..workers.permissions import permission_context, validate_interpretation
 
 
@@ -18,26 +20,44 @@ class TaskPermissions:
         self.store = store
         self.repositories = repositories
 
-    @staticmethod
-    def messages(db, task, after=0):
-        # These events have passed the source/localhost identity checks. Worker
-        # outputs, BUG bodies and system-generated preparation events are absent.
-        return db.execute("""SELECT rowid AS cursor,* FROM events WHERE task_id=? AND rowid>?
-            AND ((source_instance=? AND json_extract(data,'$.source')=?)
-                 OR json_extract(data,'$.source')='localhost') ORDER BY rowid""",
-            (task["id"], after, task["source_instance"], task["source"])).fetchall()
-
     def head(self, db, task) -> int:
-        rows = self.messages(db, task)
+        """查询最近一条用户指令的位置，忽略内部事件。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+
+        Returns:
+            最新指令游标，尚无指令时为 0。
+        """
+        rows = EventDAO.list_owner_messages(db, task)
         return rows[-1]["cursor"] if rows else 0
 
     def pending(self, db, task) -> bool:
+        """检查已配置仓库的任务是否还有待解析指令。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+
+        Returns:
+            仍有未处理的用户指令时为 True。
+        """
         if not self.repositories(task):
             return False
-        progress = db.execute("SELECT cursor FROM permission_progress WHERE task_id=?", (task["id"],)).fetchone()
-        return self.head(db, task) > (progress["cursor"] if progress else 0)
+        return self.head(db, task) > PermissionDAO.get_progress(db, task["id"])
 
     def effects(self, db, task, repo) -> dict:
+        """计算读写权限，旧授权仅对相同仓库配置有效。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+            repo: 已登记的仓库配置。
+
+        Returns:
+            读和写各自的权限决定。
+        """
         item = PermissionDAO.get_by_repository(db, task["id"], repo.id)
         if item:
             if item["config"] != config_identity(repo):
@@ -45,36 +65,44 @@ class TaskPermissions:
             return {"read": item["read_effect"], "write": item["write_effect"]}
         # An explicit old approval survives migration; automatic write decisions
         # require interpretation of the original owner instruction first.
-        old = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                         (task["id"], repo.id)).fetchone()
+        old = WorkspaceDAO.get_request(db, task["id"], repo.id)
         approved = old and old["config"] == config_identity(repo) and old["granted_decision"] == "approve"
         return {"read": "allow" if repo.auto_read or repo.auto_repair or approved else "ask",
                 "write": "allow" if approved and old["granted_access"] == "write" else "ask"}
 
     def begin(self, db, task, run_id):
-        progress = db.execute("SELECT cursor FROM permission_progress WHERE task_id=?", (task["id"],)).fetchone()
-        rows = self.messages(db, task, progress["cursor"] if progress else 0)[:64]
+        """按完整消息划分权限批次，保存解析所需的上下文。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+            run_id: 本次运行 ID。
+
+        Returns:
+            新批次，没有待处理指令或可用仓库时为 None。
+
+        Raises:
+            ValueError: 原批次未核对或首条指令无法完整纳入上下文。
+        """
+        cursor = PermissionDAO.get_progress(db, task["id"])
+        rows = EventDAO.list_owner_messages(db, task, cursor)[:64]
         repos = self.repositories(task)
         if not rows or not repos:
             return None
-        if db.execute("SELECT 1 FROM permission_batches WHERE task_id=? AND state IN ('running','uncertain')",
-                      (task["id"],)).fetchone():
+        if PermissionDAO.has_unresolved_batches(db, task["id"]):
             raise ValueError("原权限解析尚未核对，不能重新发送")
         context = {"messages": [],
                    "repositories": [{"id": repo.id, "role": repo.role, "description": repo.description}
                                     for repo in repos.values()],
                    "current": [{"repository_id": repo.id, **self.effects(db, task, repo)} for repo in repos.values()],
                    "clarifications": []}
-        cursor = progress["cursor"] if progress else 0
         for row in rows:
             value = json.loads(row["data"])
             key = f"event:{row['cursor']}"
             message = {"id": key, "text": value["content"]}
             clarification = []
             if value.get("reply_to"):
-                question = db.execute("""SELECT m.text FROM permission_batches b JOIN messages m
-                    ON b.question_id=m.id WHERE b.task_id=? AND b.question_id=?""",
-                    (task["id"], value["reply_to"])).fetchone()
+                question = PermissionDAO.get_question(db, task["id"], value["reply_to"])
                 if question:
                     clarification = [{"message_id": key, "question": question["text"]}]
             candidate = context | {"messages": context["messages"] + [message],
@@ -91,17 +119,26 @@ class TaskPermissions:
                 break
             context, cursor = candidate, row["cursor"]
         context = permission_context(context)
-        batch_id = identifier()
-        db.execute("""INSERT INTO permission_batches(id,task_id,run_id,cursor,context,configs,state)
-            VALUES (?,?,?,?,?,?,'running')""", (batch_id, task["id"], run_id, cursor,
-                json.dumps(context, ensure_ascii=False),
-                json.dumps({key: config_identity(repo) for key, repo in repos.items()})))
-        return dict(db.execute("SELECT * FROM permission_batches WHERE id=?", (batch_id,)).fetchone())
+        configs = {key: config_identity(repo) for key, repo in repos.items()}
+        return PermissionDAO.create_batch(db, identifier(), task["id"], run_id, cursor, context, configs)
 
     def apply(self, db, task, batch, value) -> str | None:
-        current = db.execute("SELECT * FROM permission_batches WHERE id=? AND task_id=?",
-                             (batch["id"], task["id"])).fetchone()
-        if not current or current["state"] not in ("running", "uncertain"):
+        """核对批次归属与仓库配置，按指令先后更新权限。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+            batch: 待核对的解析批次。
+            value: 权限解析器返回的决定。
+
+        Returns:
+            需要用户澄清的问题 ID，无须提问时为 None。
+
+        Raises:
+            ValueError: 批次已失效、仓库配置已变化或解析结果无效。
+        """
+        current = PermissionDAO.get_batch(db, batch["id"])
+        if not current or current["task_id"] != task["id"] or current["state"] not in ("running", "uncertain"):
             raise ValueError("权限解析批次已处理或不属于本任务")
         context = json.loads(current["context"])
         validated = validate_interpretation(context, value)
@@ -117,8 +154,7 @@ class TaskPermissions:
                 repo = repos[change["repository_id"]]
                 effects = self.effects(db, task, repo)
                 revisions = self._revisions(db, task["id"], repo)
-                grant = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                                   (task["id"], repo.id)).fetchone()
+                grant = WorkspaceDAO.get_request(db, task["id"], repo.id)
                 for access in ("read", "write"):
                     # A formal approval is newer evidence than an earlier message.
                     approved_later = (grant and grant["granted_decision"] == "approve"
@@ -135,15 +171,12 @@ class TaskPermissions:
                     # never weaken an explicit write denial to a question.
                     effects["write"] = "ask"
                     revisions["write"] = max(revisions.values())
-                self._save(db, task["id"], repo, effects, revisions)
-        db.execute("""INSERT INTO permission_progress VALUES (?,?) ON CONFLICT(task_id)
-            DO UPDATE SET cursor=MAX(cursor,excluded.cursor)""", (task["id"], current["cursor"]))
-        db.execute("UPDATE permission_batches SET state='applied',result=?,error=NULL WHERE id=?",
-                   (json.dumps(validated, ensure_ascii=False), current["id"]))
+                PermissionDAO.save_effects(db, task["id"], repo.id, config_identity(repo), effects, revisions)
+        PermissionDAO.apply_batch(db, current, validated)
         # A newer accepted instruction takes precedence over asking an older question.
         if question_parts and not self.pending(db, task):
             question_id = self.store.add_message(db, task["id"], "assistant", "\n".join(dict.fromkeys(question_parts)))
-            db.execute("UPDATE permission_batches SET question_id=? WHERE id=?", (question_id, current["id"]))
+            PermissionDAO.link_question(db, current["id"], question_id)
             return question_id
         return None
 
@@ -154,18 +187,16 @@ class TaskPermissions:
             return {access: old[access + "_revision"] for access in ("read", "write")}
         return {"read": 0, "write": 0}
 
-    @staticmethod
-    def _save(db, task_id, repo, effects, revisions):
-        db.execute("""INSERT INTO repository_permissions
-            (task_id,repo_id,config,read_effect,write_effect,revision,read_revision,write_revision)
-            VALUES (?,?,?,?,?,?,?,?)
-            ON CONFLICT(task_id,repo_id) DO UPDATE SET config=excluded.config,
-            read_effect=excluded.read_effect,write_effect=excluded.write_effect,revision=excluded.revision,
-            read_revision=excluded.read_revision,write_revision=excluded.write_revision""",
-            (task_id, repo.id, config_identity(repo), effects["read"], effects["write"],
-             max(revisions.values()), revisions["read"], revisions["write"]))
-
     def decide(self, db, task, repo, access, approved):
+        """按当前指令游标记录用户对仓库申请的决定。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+            repo: 已登记的仓库配置。
+            access: 申请的访问权限。
+            approved: 允许本次申请时为 True，拒绝时为 False。
+        """
         effects = self.effects(db, task, repo)
         revisions = self._revisions(db, task["id"], repo)
         cursor = self.head(db, task)
@@ -181,4 +212,4 @@ class TaskPermissions:
             if access == "read":
                 effects["write"] = "deny"
                 revisions["write"] = cursor
-        self._save(db, task["id"], repo, effects, revisions)
+        PermissionDAO.save_effects(db, task["id"], repo.id, config_identity(repo), effects, revisions)

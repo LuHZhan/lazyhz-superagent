@@ -114,14 +114,20 @@ class ServiceTest(unittest.TestCase):
         self.router.route.assert_called_once()
 
     def test_accept_rolls_back_task_and_conversation_if_event_insert_fails(self):
+        """事件写入失败时，任务、附件和对话必须一起回滚。"""
+        trigger = replace(command(), attachments=[{"name": "截图", "sourceUrl": "/image/1"}])
         with patch.object(EventDAO, "append_ready", side_effect=RuntimeError("写入事件失败")), \
                 self.assertRaisesRegex(RuntimeError, "写入事件失败"):
-            self.service.accept(command())
+            self.service.accept(trigger)
         with self.store.transaction() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM tasks").fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM task_attachments").fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM threads").fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM messages").fetchone())
-        self.assertEqual(self.service.accept(command()), self.store.tasks()[0]["id"])
+        task_id = self.service.accept(trigger)
+        task = self.store.tasks()[0]
+        self.assertEqual(task_id, task["id"])
+        self.assertEqual([item["name"] for item in task["attachments"]], ["截图"])
 
     def test_claim_rolls_back_task_if_event_cannot_start(self):
         task_id = self.route(command())
@@ -133,9 +139,11 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNone(self.service.claim(True))
 
     def test_merge_rolls_back_transferred_history_if_alias_write_fails(self):
+        """别名写入失败时保留草稿附件，重试成功后仅目标任务持有该附件。"""
         target = self.route(command("1"))
         self.router.route.return_value = RoutingDecision("existing", target, "继续原任务")
-        draft = self.service.accept(command("2", text="新的线索"))
+        draft = self.service.accept(replace(command("2", text="新的线索"),
+                                            attachments=[{"name": "日志", "sourceUrl": "/log/1"}]))
         before = self.store.tasks()
         with patch.object(TaskDAO, "replace_draft_with_alias", side_effect=RuntimeError("写入别名失败")), \
                 self.assertRaisesRegex(RuntimeError, "写入别名失败"):
@@ -143,6 +151,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.store.tasks(), before)
         self.assertTrue(self.service.route_next())
         self.assertIn(draft, self.store.tasks()[0]["mergedTaskIds"])
+        self.assertEqual(self.store.tasks()[0]["attachments"], before[1]["attachments"])
 
     def test_distinct_assignments_on_one_thread_and_targeted_merge(self):
         a = self.route(command("1"))

@@ -64,10 +64,22 @@ class WorkspaceTools:
         self.workspaces.prepare_environment = self.prepare_environment
 
     def prepare_environment(self, task_id, run_id, repo, workspace, access):
+        """在启动环境前后核对任务和仓库权限。
+
+        Args:
+            task_id: 任务 ID。
+            run_id: 本次运行 ID。
+            repo: 已登记的仓库配置。
+            workspace: 待挂载的工作区。
+            access: 申请的访问权限。
+
+        Raises:
+            ValueError: 任务、授权或挂载路径已失效。
+        """
         task = {"id": task_id, "runId": run_id}
         with self.store.transaction() as db:
             row = self._active(db, task)
-            request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?", (task_id, repo.id)).fetchone()
+            request = WorkspaceDAO.get_request(db, task_id, repo.id)
             if not request or not self.workspaces._permitted(db, row, repo, request):
                 raise ValueError("准备期间任务权限已改变，请重新核对")
             mounts = [m for m in self._mounts(db, row, repo.environment) if m.repository_id != repo.id]
@@ -125,9 +137,22 @@ class WorkspaceTools:
         return row
 
     def _mounts(self, db, row, environment):
+        """按当前有效权限组装挂载，写入受限时独立核对读取权限。
+
+        Args:
+            db: 当前事务的连接。
+            row: 当前任务记录。
+            environment: 工作区所属执行环境。
+
+        Returns:
+            本环境可以访问的挂载列表。
+
+        Raises:
+            ValueError: 仓库配置或工作区路径已发生不允许的变化。
+        """
         catalog = self.workspaces._repositories(row)
         mounts = []
-        for request in db.execute("SELECT * FROM repository_requests WHERE task_id=?", (row["id"],)):
+        for request in WorkspaceDAO.list_requests(db, row["id"]):
             repo = catalog.get(request["repo_id"])
             if not repo or repo.environment != environment or not request["granted_access"]:
                 continue
@@ -150,6 +175,18 @@ class WorkspaceTools:
         return mounts
 
     def _context(self, task, repository_id):
+        """在同一事务内核对工具调用的任务和仓库范围。
+
+        Args:
+            task: 当前任务。
+            repository_id: 仓库 ID。
+
+        Returns:
+            目标仓库、当前挂载、可用挂载列表和申请详情。
+
+        Raises:
+            ValueError: 任务不能继续执行或仓库未登记。
+        """
         with self.store.transaction() as db:
             row = self._active(db, task)
             repo = self.workspaces._repositories(row).get(repository_id)
@@ -157,8 +194,7 @@ class WorkspaceTools:
                 raise ValueError("仓库未登记在当前项目中；请使用 workspace_list 中的 ID")
             mounts = self._mounts(db, row, repo.environment)
             mount = next((m for m in mounts if m.repository_id == repository_id), None)
-            request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                                 (task["id"], repository_id)).fetchone()
+            request = WorkspaceDAO.get_request(db, task["id"], repository_id)
             value = dict(request) if request else None
             if value is not None:
                 value["newInstruction"] = self.workspaces.instruction_cursor(db, row) > value["request_cursor"]
@@ -188,6 +224,21 @@ class WorkspaceTools:
         return result
 
     def _call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+        """校验并执行工具，按调用 ID 复用结果并记录中断状态。
+
+        Args:
+            task: 当前任务。
+            name: 工具名称。
+            arguments: 工具调用参数。
+            call_id: 当前回合内的工具调用 ID。
+
+        Returns:
+            工具结果或已有操作的状态。
+
+        Raises:
+            ValueError: 参数无效、权限不足或调用 ID 冲突。
+            WorkerToolDeferred: 仓库申请需要转交任务服务处理。
+        """
         definition = next((d for d in TOOLS if d["name"] == name), None)
         if not definition or not isinstance(arguments, dict):
             raise ValueError("未知工作区工具或参数格式错误")
@@ -225,8 +276,7 @@ class WorkspaceTools:
             if arguments["action"] == "stop":
                 return self.stop_task(task["id"])
             with self.store.transaction() as db:
-                operation = db.execute("SELECT * FROM workspace_operations WHERE task_id=? AND id=?",
-                                       (task["id"], arguments.get("operation_id", ""))).fetchone()
+                operation = WorkspaceDAO.get_task_operation(db, task["id"], arguments.get("operation_id", ""))
                 if not operation:
                     raise ValueError("找不到本 Task 的操作记录")
                 return {"operationId": operation["id"], "status": operation["state"],
@@ -253,12 +303,10 @@ class WorkspaceTools:
             result = {"kind": output.kind, "text": reason, "repository_id": repo_id, "access": access}
             with self.store.transaction() as db:
                 self._active(db, task)
-                previous = db.execute("SELECT * FROM workspace_operations WHERE id=?", (op_id,)).fetchone()
+                previous = WorkspaceDAO.get_operation(db, op_id)
                 if previous and (previous["tool"] != name or previous["arguments"] != raw):
                     raise ValueError("同一工具调用 ID 对应了不同操作")
-                db.execute("""INSERT OR IGNORE INTO workspace_operations
-                              (id,task_id,run_id,tool,arguments,state,result,started_at) VALUES (?,?,?,?,?,'pending',?,?)""",
-                           (op_id, task["id"], task["runId"], name, raw, json.dumps(result, ensure_ascii=False), now()))
+                WorkspaceDAO.defer_request(db, op_id, task["id"], task["runId"], name, raw, result, now())
             raise WorkerToolDeferred(output)
         if mount is None:
             raise ValueError("仓库尚未获得有效权限，请先调用 workspace_request")
@@ -269,14 +317,13 @@ class WorkspaceTools:
             raise ValueError("单次工具参数超过 256 KiB 限制，请拆分操作")
         with self.store.transaction() as db:
             self._active(db, task)
-            previous = db.execute("SELECT * FROM workspace_operations WHERE id=?", (op_id,)).fetchone()
+            previous = WorkspaceDAO.get_operation(db, op_id)
             if previous:
                 if previous["tool"] != name or previous["arguments"] != raw:
                     raise ValueError("同一工具调用 ID 对应了不同操作，拒绝重复执行")
                 return {"operationId": op_id, "status": previous["state"],
                         "result": json.loads(previous["result"]) if previous["result"] else None}
-            db.execute("INSERT INTO workspace_operations(id,task_id,run_id,tool,arguments,state,started_at) VALUES (?,?,?,?,?,'running',?)",
-                       (op_id, task["id"], task["runId"], name, raw, now()))
+            WorkspaceDAO.start_operation(db, op_id, task["id"], task["runId"], name, raw, now())
         # State changes invalidate an in-flight operation too, not just the next tool call.
         done = threading.Event()
         def monitor():
@@ -317,27 +364,32 @@ class WorkspaceTools:
             result, state = {"error": str(exc)}, "failed"
         except BaseException:
             with self.store.transaction() as db:
-                db.execute("UPDATE workspace_operations SET state='uncertain',finished_at=? WHERE id=?", (now(), op_id))
+                WorkspaceDAO.mark_operation_uncertain(db, op_id, now())
             raise
         finally:
             done.set()
             watcher.join(timeout=15)
         with self.store.transaction() as db:
-            db.execute("UPDATE workspace_operations SET state=?,result=?,finished_at=? WHERE id=?",
-                       (state, json.dumps(result, ensure_ascii=False), now(), op_id))
+            WorkspaceDAO.finish_operation(db, op_id, state, result, now())
         return {"operationId": op_id, "status": state, "result": result}
 
     def stop_task(self, task_id: str) -> dict:
         return self.executor.stop_task(task_id)
 
     def recover_deferred(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None:
+        """在原生回合确认结束后核对待处理的仓库申请。
+
+        Args:
+            task: 当前任务。
+            session_id: 原生会话 ID。
+            turn_id: 原生回合 ID。
+
+        Returns:
+            唯一匹配的申请，无法唯一确定时为 None。
+        """
         # Called only after the runtime confirms this exact native Turn is terminal.
         with self.store.transaction() as db:
-            rows = db.execute("""SELECT o.result FROM workspace_operations o JOIN events e
-                               ON o.task_id=e.task_id AND o.run_id=e.run_id
-                               WHERE o.task_id=? AND o.tool='workspace_request' AND o.state='pending'
-                               AND e.native_session=? AND e.native_turn=?""",
-                              (task["id"], session_id, turn_id)).fetchall()
+            rows = WorkspaceDAO.list_deferred_results(db, task["id"], session_id, turn_id)
         if len(rows) != 1:
             return None
         value = json.loads(rows[0]["result"])

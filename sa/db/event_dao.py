@@ -159,3 +159,47 @@ class EventDAO:
         else:
             db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=? AND state=?",
                        (state, task_id, run_id, expected))
+
+    @staticmethod
+    def get_task_cursor(db: sqlite3.Connection, task_id: str) -> int:
+        """查询任务的最新事件位置，包含内部事件。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+
+        Returns:
+            最新事件的 rowid，没有事件时为 0。
+        """
+        return db.execute("SELECT COALESCE(MAX(rowid),0) FROM events WHERE task_id=?", (task_id,)).fetchone()[0]
+
+    @staticmethod
+    def list_owner_messages(db: sqlite3.Connection, task: sqlite3.Row, after: int = 0) -> list[sqlite3.Row]:
+        """按入库顺序读取原信源和本地用户的指令，排除内部事件。
+
+        Args:
+            db: 当前事务的连接。
+            task: 任务及所属信源。
+            after: 跳过此游标及之前的事件。
+
+        Returns:
+            带事件游标的指令记录。
+        """
+        return db.execute("""SELECT rowid AS cursor,* FROM events WHERE task_id=? AND rowid>?
+            AND ((source_instance=? AND json_extract(data,'$.source')=?)
+                 OR json_extract(data,'$.source')='localhost') ORDER BY rowid""",
+            (task["id"], after, task["source_instance"], task["source"])).fetchall()
+
+    @staticmethod
+    def get_ready_key(db: sqlite3.Connection, task_id: str) -> sqlite3.Row | None:
+        """查询任务队首事件的标识。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+
+        Returns:
+            信源实例和事件 ID，队列为空时为 None。
+        """
+        return db.execute("""SELECT source_instance,event_id FROM events WHERE task_id=? AND state='ready'
+                          ORDER BY priority DESC,rowid LIMIT 1""", (task_id,)).fetchone()

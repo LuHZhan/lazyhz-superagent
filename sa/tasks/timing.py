@@ -8,7 +8,11 @@ import threading
 import uuid
 from datetime import datetime
 
+from ..db.conversation_dao import ConversationDAO
+from ..db.event_dao import EventDAO
+from ..db.permission_dao import PermissionDAO
 from ..db.task_dao import TaskDAO
+from ..db.workspace_dao import WorkspaceDAO
 from ..observability import safe_emit
 
 
@@ -53,6 +57,14 @@ class TaskTiming:
         self._questions: dict[str, str] = {}
 
     def observe(self, store, trace, task_id: str, *, reason: str) -> None:
+        """在同一事务内读取任务、问题和队列状态，事务结束后再记录变化。
+
+        Args:
+            store: 任务存储。
+            trace: 接收计时事件的观察器。
+            task_id: 任务 ID。
+            reason: 触发观察的业务动作。
+        """
         try:
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
@@ -63,17 +75,19 @@ class TaskTiming:
                 data = {"status": row["status"], "stage": row["stage"],
                         "questionId": row["question_id"], "reason": reason}
                 session_id, run_id = row["session_id"], row["run_id"]
-                question = db.execute("SELECT at FROM messages WHERE id=? AND task_id=?",
-                                      (row["question_id"], task_id)).fetchone()
-                if question:
-                    data["questionAt"] = question["at"]
-                    data["questionKind"] = ("router" if row["stage"] == "clarify" else
-                        "repository" if db.execute("SELECT 1 FROM repository_requests WHERE task_id=? AND question_id=?",
-                                                   (task_id, row["question_id"])).fetchone() else
-                        "permission" if db.execute("SELECT 1 FROM permission_batches WHERE task_id=? AND question_id=?",
-                                                   (task_id, row["question_id"])).fetchone() else "worker")
-                pending = db.execute("""SELECT source_instance,event_id FROM events WHERE task_id=? AND state='ready'
-                                        ORDER BY priority DESC,rowid LIMIT 1""", (task_id,)).fetchone()
+                question_id = row["question_id"]
+                question_at = ConversationDAO.get_message_time(db, task_id, question_id)
+                if question_at is not None:
+                    data["questionAt"] = question_at
+                    if row["stage"] == "clarify":
+                        data["questionKind"] = "router"
+                    elif WorkspaceDAO.get_question_request(db, task_id, question_id):
+                        data["questionKind"] = "repository"
+                    elif PermissionDAO.has_question(db, task_id, question_id):
+                        data["questionKind"] = "permission"
+                    else:
+                        data["questionKind"] = "worker"
+                pending = EventDAO.get_ready_key(db, task_id)
             # 全部业务读取结束后才调用观察者，记录失败不能回滚业务事务。
             with self._guard:
                 state = (data["status"], data["stage"], data["questionId"], run_id)
@@ -81,10 +95,10 @@ class TaskTiming:
                     safe_emit(trace, "task.state", task_id=task_id, run_id=run_id,
                               session_id=session_id, data=data)
                     self._states[task_id] = state
-                if question and self._questions.get(task_id) != data["questionId"]:
+                if question_at is not None and self._questions.get(task_id) != data["questionId"]:
                     safe_emit(trace, "task.waiting", task_id=task_id, session_id=session_id, data=data)
                     self._questions[task_id] = data["questionId"]
-                elif not question:
+                elif question_at is None:
                     self._questions.pop(task_id, None)
                 if data["status"] == "queued" and pending:
                     signature = json.dumps([data["stage"], pending["source_instance"], pending["event_id"]])
@@ -115,37 +129,53 @@ class TaskTiming:
             return
 
     def observe_issue(self, store, trace, source_instance: str, issue: str) -> None:
+        """逐个观察指定工单关联的任务。
+
+        Args:
+            store: 任务存储。
+            trace: 接收计时事件的观察器。
+            source_instance: 信源实例标识。
+            issue: 工单编号。
+        """
         try:
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with store.transaction() as db:
-                ids = [row["id"] for row in db.execute(
-                    "SELECT id FROM tasks WHERE source_instance=? AND issue=?", (source_instance, issue))]
+                ids = TaskDAO.list_issue_ids(db, source_instance, issue)
             for task_id in ids:
                 self.observe(store, trace, task_id, reason="issue_changed")
         except Exception:
             return
 
     def reply(self, store, trace, task_id: str, question_id: str, value: object, received_at: str) -> None:
+        """以已提交的助手问题为起点记录用户答复和编辑区间。
+
+        Args:
+            store: 任务存储。
+            trace: 接收计时事件的观察器。
+            task_id: 任务 ID。
+            question_id: 问题消息 ID。
+            value: 浏览器提供的编辑时间区间。
+            received_at: 收到用户答复的时间。
+        """
         try:
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with store.transaction() as db:
-                question = db.execute("SELECT at FROM messages WHERE task_id=? AND id=? AND role='assistant'",
-                                      (task_id, question_id)).fetchone()
-            if not question:
+                question_at = ConversationDAO.get_message_time(db, task_id, question_id, role="assistant")
+            if question_at is None:
                 return
             with self._guard:
                 if self._questions.get(task_id) != question_id:
                     # 快速回复或跨进程恢复时，起点仍来自已提交的问题记录。
                     safe_emit(trace, "task.waiting", task_id=task_id,
-                              data={"questionId": question_id, "questionAt": question["at"],
+                              data={"questionId": question_id, "questionAt": question_at,
                                     "reason": "reply_observed", "status": "answered"})
                     self._questions[task_id] = question_id
-            intervals = editing_intervals(value, question["at"], received_at)
+            intervals = editing_intervals(value, question_at, received_at)
             if intervals is not None:
                 safe_emit(trace, "task.editing", task_id=task_id,
-                          data={"questionId": question_id, "questionAt": question["at"],
+                          data={"questionId": question_id, "questionAt": question_at,
                                 "receivedAt": received_at, "intervals": intervals,
                                 "durationMs": round(sum(i["endAt"] - i["startAt"] for i in intervals)),
                                 "measurement": "browser_reported", "estimated": True})

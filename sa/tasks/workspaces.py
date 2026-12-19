@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import deque
-from dataclasses import asdict
 from pathlib import Path
 from threading import Condition, Event
 from typing import TYPE_CHECKING
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING
 from ..db.event_dao import EventDAO
 from ..db.store import Store, identifier
 from ..db.task_dao import TaskDAO
+from ..db.workspace_dao import WorkspaceDAO
 from ..repositories import Repository, RepositoryCatalog, Worktree, prepare_worktree
 from ..repositories.git import WorktreeLockBusy
 from ..sources.trigger import Trigger
@@ -91,27 +91,48 @@ class TaskWorkspaces:
 
     @staticmethod
     def _enqueue(db, task, source: str, text: str) -> None:
+        """将工作区事件加入队列并释放当前运行，保留已有暂停。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+            source: 准备或反馈事件的内部来源。
+            text: 待准备的仓库 ID 或面向 Worker 的反馈。
+        """
         trigger = Trigger(source, source, identifier(), "task:" + task["id"], task["issue"],
                           task["title"], "sa", text, task_id=task["id"])
-        db.execute("""INSERT INTO events(source_instance,event_id,task_id,data,priority,state,worker_input)
-                      VALUES (?,?,?,?,1,'ready',?)""", (source, trigger.event_id, task["id"],
-                      json.dumps(asdict(trigger), ensure_ascii=False), text))
-        db.execute("""UPDATE tasks SET status=CASE WHEN hold_reason IS NULL THEN 'queued' ELSE 'paused' END,
-                      stage='work',question_id=NULL,run_id=NULL,error=hold_reason WHERE id=?""", (task["id"],))
+        EventDAO.append_ready(db, task["id"], trigger, priority=1, worker_input=text)
+        TaskDAO.queue_workspace_input(db, task["id"])
 
     def _ask(self, db, task, repo_id: str, reason: str) -> None:
-        request = db.execute("SELECT access FROM repository_requests WHERE task_id=? AND repo_id=?",
-                             (task["id"], repo_id)).fetchone()
+        """为仓库申请创建授权问题并让任务等待答复。
+
+        Args:
+            db: 当前事务的连接。
+            task: 当前任务。
+            repo_id: 仓库 ID。
+            reason: 申请原因。
+        """
+        request = WorkspaceDAO.get_request(db, task["id"], repo_id)
         verb = "读取" if request["access"] == "read" else "修改"
         question = self.store.add_message(db, task["id"], "assistant",
             f"需要{verb}仓库 {repo_id}。原因：{reason}。是否允许这张任务{verb}该仓库？")
-        db.execute("""UPDATE repository_requests SET status='pending',question_id=?,decision=NULL,
-                      decision_cursor=NULL,error=NULL WHERE task_id=? AND repo_id=?""",
-                   (question, task["id"], repo_id))
-        db.execute("""UPDATE tasks SET status='waiting',run_id=NULL,question_id=?,error=NULL WHERE id=?""",
-                   (question, task["id"]))
+        WorkspaceDAO.ask_permission(db, task["id"], repo_id, question)
+        TaskDAO.apply_run_result(db, task["id"], status="waiting", question_id=question)
 
     def request(self, db, task_id: str, repo_id: str, reason: str, access: str = "write") -> None:
+        """登记仓库申请，按当前授权决定准备工作区或等待答复。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            repo_id: 仓库 ID。
+            reason: 申请原因。
+            access: 申请的访问权限。
+
+        Raises:
+            ValueError: 申请范围不是 read 或 write。
+        """
         if access not in ("read", "write"):
             raise ValueError("仓库权限只能是 read 或 write")
         task = TaskDAO.get_by_id(db, task_id)
@@ -120,45 +141,49 @@ class TaskWorkspaces:
             # Paths are resolved exclusively through the installed catalog.
             question = self.store.add_message(db, task_id, "assistant",
                 f"本项目没有登记仓库 {repo_id}。这张任务应使用哪个已登记的仓库？")
-            db.execute("UPDATE tasks SET status='waiting',question_id=?,error=NULL,run_id=NULL WHERE id=?",
-                       (question, task_id))
+            TaskDAO.apply_run_result(db, task_id, status="waiting", question_id=question)
             return
-        existing = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                              (task_id, repo_id)).fetchone()
+        existing = WorkspaceDAO.get_request(db, task_id, repo_id)
         cursor = self.instruction_cursor(db, task)
         upgrade = existing and existing["status"] == "ready" and existing["access"] == "read" and access == "write"
         renewed = existing and existing["status"] in ("ready", "denied") and cursor > existing["request_cursor"]
         if existing and not (upgrade or renewed):
             if existing["status"] == "pending":
-                db.execute("UPDATE tasks SET status='waiting',question_id=?,run_id=NULL WHERE id=?",
-                           (existing["question_id"], task_id))
+                TaskDAO.resume_waiting(db, task_id, existing["question_id"])
             else:
                 # A repeated model request is not a new approval or a new Git job.
                 message = f"仓库 {repo_id} 已处理，状态为 {existing['status']}。"
                 self.store.add_message(db, task_id, "system", message)
                 more = EventDAO.has_ready_events(db, task_id)
-                db.execute("UPDATE tasks SET status=?,run_id=NULL,error=NULL WHERE id=?",
-                           ("queued" if more else "completed", task_id))
+                TaskDAO.end_run(db, task_id, status="queued" if more else "completed")
             return
         if existing:
-            db.execute("""UPDATE repository_requests SET access=?,reason=?,decision=NULL,decision_cursor=NULL,
-                          question_id=NULL,status='preparing',request_cursor=? WHERE task_id=? AND repo_id=?""",
-                       (access, reason, cursor, task_id, repo_id))
+            WorkspaceDAO.renew_request(db, task_id, repo_id, access, reason, cursor)
         else:
-            db.execute("""INSERT INTO repository_requests(task_id,repo_id,reason,status,config,access,workspace_kind,request_cursor)
-                          VALUES (?,?,?,'preparing',?,?,?,?)""", (task_id, repo_id, reason, _config_identity(repo),
-                          access, task["workspace_kind"] or ("clone" if self.clone_root else "worktree"), cursor))
-        current = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?", (task_id, repo_id)).fetchone()
+            kind = task["workspace_kind"] or ("clone" if self.clone_root else "worktree")
+            WorkspaceDAO.create_request(db, task_id, repo_id, reason=reason, config=_config_identity(repo),
+                                        access=access, workspace_kind=kind, cursor=cursor)
+        current = WorkspaceDAO.get_request(db, task_id, repo_id)
         if self._permitted(db, task, repo, current):
             self._enqueue(db, task, PREPARE, repo_id)
         else:
             self._ask(db, task, repo_id, reason)
 
     def decide(self, db, task_id: str, question: str, decision: str) -> None:
+        """处理仓库授权答复，重复提交相同决定不重复调度。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            question: 仓库申请关联的问题 ID。
+            decision: 用户选择的 approve 或 deny。
+
+        Raises:
+            ValueError: 答复无效、问题已变更或仓库配置不匹配。
+        """
         if decision not in ("approve", "deny"):
             raise ValueError("请选择允许或拒绝")
-        request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND question_id=?",
-                             (task_id, question)).fetchone()
+        request = WorkspaceDAO.get_question_request(db, task_id, question)
         if not request:
             raise ValueError("找不到这张任务的仓库授权问题")
         if request["decision"] == decision:
@@ -174,25 +199,44 @@ class TaskWorkspaces:
         verb = "读取" if request["access"] == "read" else "修改"
         message = ("允许" if approved else "拒绝") + f"这张任务{verb}仓库 {repo_id}"
         self.store.add_message(db, task_id, "user", message)
-        cursor = db.execute("SELECT COALESCE(MAX(rowid),0) FROM events WHERE task_id=?", (task_id,)).fetchone()[0]
-        db.execute("""UPDATE repository_requests SET decision=?,decision_cursor=?,status=?
-                      WHERE task_id=? AND repo_id=?""",
-                   (decision, cursor, "preparing" if approved else "denied", task_id, repo_id))
+        cursor = EventDAO.get_task_cursor(db, task_id)
+        WorkspaceDAO.record_decision(db, task_id, repo_id, decision, cursor, "preparing" if approved else "denied")
         self.permissions.decide(db, task, repo, request["access"], approved)
         self._enqueue(db, task, PREPARE if approved else FEEDBACK, repo_id if approved else message)
 
     def _active_preparation(self, db: sqlite3.Connection, run: Run) -> sqlite3.Row | None:
+        """核对准备任务的运行占用，暂停或停止时退回事件。
+
+        Args:
+            db: 当前事务的连接。
+            run: 工作区准备任务。
+
+        Returns:
+            仍可准备的任务记录，本次运行已失效或应停止时为 None。
+        """
         task = TaskDAO.get_by_id(db, run.task["id"])
         if task is None or task["run_id"] != run.id:
             return None
         if task["status"] == "running" and not self._stopping.is_set():
             return task
-        db.execute("UPDATE events SET state='ready' WHERE run_id=?", (run.id,))
-        db.execute("""UPDATE tasks SET run_id=NULL,
-                      status=CASE WHEN status='running' THEN 'queued' ELSE status END WHERE id=?""", (task["id"],))
+        EventDAO.set_run_state(db, task["id"], run.id, "ready")
+        TaskDAO.defer_preparation(db, task["id"])
         return None
 
     def _queued_worktree(self, run: Run, repo: Repository, issue: str) -> Worktree:
+        """按本地仓库排队创建 worktree，获得文件锁后再次核对授权。
+
+        Args:
+            run: 工作区准备任务。
+            repo: 已登记的仓库配置。
+            issue: 工单编号。
+
+        Returns:
+            该任务的工作区。
+
+        Raises:
+            _PreparationDeferred: 任务暂停、停止或需要重新授权。
+        """
         task_id, repo_id = run.task["id"], repo.id
         clone = repo.clone_path.resolve()
         changed = self._preparation_changed
@@ -202,13 +246,11 @@ class TaskWorkspaces:
             with self.store.transaction() as db:
                 task = self._active_preparation(db, run)
                 if task is not None:
-                    request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                                         (task_id, repo_id)).fetchone()
+                    request = WorkspaceDAO.get_request(db, task_id, repo_id)
                     if self._permitted(db, task, repo, request):
-                        db.execute("""UPDATE repository_requests SET status='preparing',error=NULL
-                                      WHERE task_id=? AND repo_id=?""", (task_id, repo_id))
+                        WorkspaceDAO.set_preparation_status(db, task_id, repo_id, "preparing")
                         return
-                    db.execute("UPDATE events SET state='done' WHERE run_id=?", (run.id,))
+                    EventDAO.set_run_state(db, task_id, run.id, "done")
                     self._ask(db, task, repo_id, request["reason"])
             raise _PreparationDeferred
 
@@ -230,8 +272,7 @@ class TaskWorkspaces:
                     if self._active_preparation(db, run) is None:
                         break
                     if not waiting:
-                        db.execute("""UPDATE repository_requests SET status='waiting_workspace',error=NULL
-                                      WHERE task_id=? AND repo_id=?""", (task_id, repo_id))
+                        WorkspaceDAO.set_preparation_status(db, task_id, repo_id, "waiting_workspace")
                         waiting = True
                 with changed:
                     if not self._stopping.is_set() and (first or queue[0] != run.id):
@@ -245,21 +286,24 @@ class TaskWorkspaces:
                 changed.notify_all()
 
     def prepare(self, run: Run) -> None:
+        """在事务外准备 Git 工作区，再记录授权结果或可重试的失败。
+
+        Args:
+            run: 工作区准备任务。
+        """
         task_id, repo_id = run.task["id"], run.text
         with self.store.transaction() as db:
             task = self._active_preparation(db, run)
             if task is None:
                 return
-            request = db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                                 (task_id, repo_id)).fetchone()
+            request = WorkspaceDAO.get_request(db, task_id, repo_id)
             repo = self._repositories(task).get(repo_id)
             valid = repo and request and _config_identity(repo) == request["config"]
             if valid and not self._permitted(db, task, repo, request):
-                db.execute("UPDATE events SET state='done' WHERE run_id=?", (run.id,))
+                EventDAO.set_run_state(db, task_id, run.id, "done")
                 self._ask(db, task, repo_id, request["reason"])
                 return
-            db.execute("""UPDATE repository_requests SET status='preparing',error=NULL
-                          WHERE task_id=? AND repo_id=?""", (task_id, repo_id))
+            WorkspaceDAO.set_preparation_status(db, task_id, repo_id, "preparing")
         # Git may fetch a remote; never hold the task database lock across that operation.
         try:
             if not valid:
@@ -277,19 +321,14 @@ class TaskWorkspaces:
             return
         except (ValueError, OSError, RuntimeError) as exc:
             with self.store.transaction() as db:
-                db.execute("UPDATE repository_requests SET status='failed',error=? WHERE task_id=? AND repo_id=?",
-                           (str(exc), task_id, repo_id))
-                db.execute("UPDATE events SET state='ready' WHERE run_id=?", (run.id,))
-                db.execute("""UPDATE tasks SET status=CASE WHEN hold_reason IS NULL THEN 'failed' ELSE 'paused' END,
-                           error=COALESCE(hold_reason,?),run_id=NULL WHERE id=? AND run_id=?""",
-                           (str(exc), task_id, run.id))
+                WorkspaceDAO.set_preparation_status(db, task_id, repo_id, "failed", str(exc))
+                EventDAO.set_run_state(db, task_id, run.id, "ready")
+                TaskDAO.fail_preparation(db, task_id, run.id, str(exc))
             return
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
-            db.execute("""UPDATE repository_requests SET status='ready',branch=?,base_sha=?,worktree_path=?,error=NULL,
-                       granted_access=access,granted_decision=decision,granted_cursor=decision_cursor
-                       WHERE task_id=? AND repo_id=?""",
-                       (workspace.branch, workspace.base_sha, str(workspace.path), task_id, repo_id))
-            db.execute("UPDATE events SET state='done' WHERE run_id=?", (run.id,))
+            WorkspaceDAO.finish_preparation(db, task_id, repo_id, workspace.branch, workspace.base_sha,
+                                            str(workspace.path))
+            EventDAO.set_run_state(db, task_id, run.id, "done")
             self._enqueue(db, task, FEEDBACK,
                           f"仓库 {repo_id} 的工作区已准备，已批准 {request['access']} 权限。基线 {workspace.base_sha}。")

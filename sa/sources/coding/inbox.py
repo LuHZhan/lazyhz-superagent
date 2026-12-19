@@ -1,10 +1,10 @@
 """Reviewable CODING defects and optional instructions from owner comments."""
 
 import json
-from dataclasses import asdict
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from ...db.coding_inbox_dao import CodingInboxDAO
 from ..trigger import Trigger
 
 if TYPE_CHECKING:
@@ -20,45 +20,58 @@ class DefectInbox:
         self.store = store
 
     def sync(self, instance: str, defects: list[dict]) -> None:
+        """用本轮同步结果更新可见缺陷。
+
+        Args:
+            instance: 信源实例标识。
+            defects: 信源当前返回的全部缺陷。
+        """
         with self.store.transaction() as db:
-            db.execute("UPDATE coding_inbox SET visible=0 WHERE source_instance=?", (instance,))
-            db.executemany("""INSERT INTO coding_inbox(source_instance,issue,data,visible)
-                              VALUES (?,?,?,1) ON CONFLICT(source_instance,issue)
-                              DO UPDATE SET data=excluded.data,visible=1""",
-                           [(instance, row["issue"], json.dumps(row, ensure_ascii=False)) for row in defects])
+            CodingInboxDAO.sync_defects(db, instance, defects)
 
     def suggest(self, trigger: Trigger, created: float) -> None:
+        """将本人较新的评论保存为可选指令。
+
+        Args:
+            trigger: 本人评论对应的事件。
+            created: 评论创建时间戳。
+        """
         with self.store.transaction() as db:
-            db.execute("""UPDATE coding_inbox SET draft=?,draft_at=?,draft_id=?
-                          WHERE source_instance=? AND issue=? AND visible=1
-                          AND (draft_at IS NULL OR draft_at < ?)
-                          AND (draft_id IS NULL OR draft_id != ?)""",
-                       (json.dumps(asdict(trigger), ensure_ascii=False), created, trigger.event_id,
-                        trigger.source_instance, trigger.issue, created, trigger.event_id))
+            CodingInboxDAO.save_suggestion(db, trigger, created)
 
     def snapshot(self, instance: str, issue: str | None = None) -> list[dict]:
+        """组合工作台所需的缺陷、受理状态和指令建议。
+
+        Args:
+            instance: 信源实例标识。
+            issue: 仅查看该工单，传入 None 时列出全部可见缺陷。
+
+        Returns:
+            按工单编号倒序排列的可见缺陷。
+        """
         with self.store.transaction() as db:
-            rows = db.execute("""SELECT c.data,c.draft,c.draft_id,i.closed,
-                           COALESCE(e.task_id, (
-                               SELECT t.id FROM tasks t WHERE t.source='coding'
-                               AND t.source_instance=c.source_instance AND t.issue=c.issue
-                               AND t.stage!='skipped' ORDER BY t.rowid DESC LIMIT 1
-                           )) AS task_id
-                           FROM coding_inbox c JOIN issues i USING(source_instance,issue)
-                           LEFT JOIN events e ON e.source_instance=c.source_instance
-                           AND e.event_id=? || c.issue
-                           WHERE c.source_instance=? AND c.visible=1 AND i.in_scope=1
-                           AND (? IS NULL OR c.issue=?)
-                           ORDER BY length(c.issue) DESC,c.issue DESC""", (approval_event(""), instance, issue, issue))
+            rows = CodingInboxDAO.list_visible(db, instance, issue, approval_event(""))
             return [{**json.loads(row["data"]), "closed": bool(row["closed"]),
                      "taskId": row["task_id"], "draftId": row["draft_id"],
                      "suggestedInstruction": json.loads(row["draft"])["content"] if row["draft"] else ""}
                     for row in rows]
 
     def draft(self, instance: str, issue: str, draft_id: str | None) -> Trigger | None:
+        """核对工作台提交的草稿版本并还原原始事件。
+
+        Args:
+            instance: 信源实例标识。
+            issue: 工单编号。
+            draft_id: 工作台展示的评论 ID，无建议时为 None。
+
+        Returns:
+            建议指令的事件，没有草稿时为 None。
+
+        Raises:
+            ValueError: 缺陷已不可见或建议指令已更新。
+        """
         with self.store.transaction() as db:
-            row = db.execute("""SELECT draft,draft_id FROM coding_inbox
-                                WHERE source_instance=? AND issue=? AND visible=1""", (instance, issue)).fetchone()
+            row = CodingInboxDAO.get_draft(db, instance, issue)
         if row is None or row["draft_id"] != draft_id:
             raise ValueError("缺陷指令已更新，请刷新后重新核对")
         return Trigger(**json.loads(row["draft"])) if row["draft"] else None

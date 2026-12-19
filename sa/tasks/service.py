@@ -10,6 +10,7 @@ import traceback
 from dataclasses import asdict, dataclass, replace
 from time import monotonic
 
+from ..db.attachment_dao import AttachmentDAO
 from ..db.conversation_dao import ConversationDAO
 from ..db.event_dao import EventDAO
 from ..db.issue_dao import IssueDAO
@@ -285,7 +286,14 @@ class TaskService:
 
     @staticmethod
     def _merge_input(db: sqlite3.Connection, draft: str, target: str) -> None:
-        TaskMaterials.merge(db, draft, target)
+        """在同一事务内合并附件、对话和事件，再按阻塞状态恢复目标任务。
+
+        Args:
+            db: 当前事务的连接。
+            draft: 待合并的草稿任务 ID。
+            target: 目标任务 ID。
+        """
+        AttachmentDAO.merge(db, draft, target)
         task = TaskDAO.get_by_id(db, target)
         if task["status"] in ("paused", "failed"):
             # Keep undelivered context together with the instruction that resumes this task.

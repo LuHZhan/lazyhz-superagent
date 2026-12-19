@@ -6,10 +6,10 @@ import base64
 import binascii
 import hashlib
 import json
-import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ..db.attachment_dao import AttachmentDAO
 from ..errors import BackendError
 
 if TYPE_CHECKING:
@@ -25,15 +25,6 @@ IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 # Each file's Base64 padding can add up to three bytes beyond the combined budget.
 MAX_UPLOAD_BODY = 4 * ((MAX_TASK_BYTES + 2) // 3) + 100_000
 LocalImage = tuple[str, str, bytes]
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS task_attachments (
-    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
-    source_instance TEXT NOT NULL, reference_key TEXT NOT NULL, reference TEXT NOT NULL,
-    name TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
-    mime_type TEXT, content BLOB, error TEXT
-);
-CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
-"""
 
 
 def raster_mime(data: bytes) -> str | None:
@@ -90,8 +81,18 @@ class TaskMaterials:
 
     @staticmethod
     def add_uploads(db: sqlite3.Connection, task_id: str, refs: list[dict], uploads: list[LocalImage]) -> None:
-        rows = db.execute("SELECT reference_key,length(content) AS size FROM task_attachments WHERE task_id=? "
-                          "AND reference_key!='overflow'", (task_id,)).fetchall()
+        """去重并保存本地图片，已存在的图片不重复占用配额。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            refs: 与上传图片逐一对应的引用。
+            uploads: 已校验的文件名、类型和图片内容。
+
+        Raises:
+            ValueError: 引用数量不匹配或新增图片会超出任务配额。
+        """
+        rows = AttachmentDAO.list_sizes(db, task_id)
         keys = {row["reference_key"] for row in rows}
         total = sum(row["size"] or 0 for row in rows)
         for reference, (name, mime, content) in zip(refs, uploads, strict=True):
@@ -101,15 +102,26 @@ class TaskMaterials:
                 continue
             if len(keys) >= MAX_ATTACHMENTS or total + len(content) > MAX_TASK_BYTES:
                 raise ValueError("任务材料已达 8 个附件或 32 MB 上限")
-            db.execute("""INSERT INTO task_attachments(id,task_id,source_instance,reference_key,reference,name,kind,
-                       status,mime_type,content) VALUES (?,?,'localhost',?,?,?,'image','ready',?,?)""",
-                       (str(uuid.uuid4()), task_id, key, ref, name, mime, content))
+            AttachmentDAO.insert_upload(db, task_id, key, ref, name, mime, content)
             keys.add(key)
             total += len(content)
 
     @staticmethod
     def add(db: sqlite3.Connection, task_id: str, instance: str, references: list[dict]) -> None:
-        count = db.execute("SELECT count(*) FROM task_attachments WHERE task_id=?", (task_id,)).fetchone()[0]
+        """登记信源附件，对重复引用仅重试之前失败的读取。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+            instance: 信源实例标识。
+            references: 由已配置信源提供的附件引用。
+
+        Raises:
+            TypeError: 附件引用不是对象。
+        """
+        existing = AttachmentDAO.list_keys(db, task_id)
+        count = len(existing)
+        keys = set(existing)
         for reference in references:
             # 输入只来自已配置的信源，不接受浏览器指定下载地址。
             if not isinstance(reference, dict):
@@ -119,51 +131,49 @@ class TaskMaterials:
             if reference.get("origin") == "comment":
                 identity.append(reference.get("commentId"))
             key = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
-            if db.execute("SELECT 1 FROM task_attachments WHERE task_id=? AND reference_key=?", (task_id, key)).fetchone():
+            if key in keys:
                 # 新指令可重试之前未成功的读取；已保存内容保持原快照。
-                db.execute("UPDATE task_attachments SET status='pending',error=NULL,reference=? WHERE task_id=? "
-                           "AND reference_key=? AND status='failed'", (serialized, task_id, key))
+                AttachmentDAO.retry_failed(db, task_id, key, serialized)
                 continue
             if count >= MAX_ATTACHMENTS:
-                if not db.execute("SELECT 1 FROM task_attachments WHERE task_id=? AND reference_key='overflow'", (task_id,)).fetchone():
-                    db.execute("INSERT INTO task_attachments(id,task_id,source_instance,reference_key,reference,name,kind,status,error) "
-                               "VALUES (?,?,?,?,?,?,?,?,?)", (str(uuid.uuid4()), task_id, instance, "overflow", "{}",
-                               "其余附件", "file", "unsupported", "单个任务最多自动读取 8 个附件，其余材料尚未读取"))
+                if "overflow" not in keys:
+                    AttachmentDAO.insert_reference(
+                        db, task_id, instance, "overflow", "{}", "其余附件", "file", "unsupported",
+                        "单个任务最多自动读取 8 个附件，其余材料尚未读取",
+                    )
                 break
             name = str(reference.get("name") or "附件")[:240]
             kind = "image" if reference.get("kind") == "image" else "file"
-            db.execute("INSERT INTO task_attachments(id,task_id,source_instance,reference_key,reference,name,kind,status) "
-                       "VALUES (?,?,?,?,?,?,?,?)", (str(uuid.uuid4()), task_id, instance, key, serialized, name, kind, "pending"))
+            AttachmentDAO.insert_reference(db, task_id, instance, key, serialized, name, kind, "pending")
+            keys.add(key)
             count += 1
 
     @staticmethod
-    def merge(db: sqlite3.Connection, draft: str, target: str) -> None:
-        db.execute("UPDATE task_attachments AS current SET status='pending',error=NULL,reference="
-                   "(SELECT fresh.reference FROM task_attachments fresh WHERE fresh.task_id=? "
-                   "AND fresh.reference_key=current.reference_key LIMIT 1) "
-                   "WHERE task_id=? AND status='failed' AND reference_key IN "
-                   "(SELECT reference_key FROM task_attachments WHERE task_id=?)", (draft, target, draft))
-        db.execute("DELETE FROM task_attachments WHERE task_id=? AND reference_key IN "
-                   "(SELECT reference_key FROM task_attachments WHERE task_id=?)", (draft, target))
-        db.execute("UPDATE task_attachments SET task_id=? WHERE task_id=?", (target, draft))
-
-    @staticmethod
     def view(db: sqlite3.Connection, task_id: str) -> list[dict]:
-        rows = db.execute("SELECT id,name,kind,status,mime_type,length(content) AS size,error "
-                          "FROM task_attachments WHERE task_id=? ORDER BY rowid", (task_id,))
+        """组装不含原始地址和文件内容的公开附件列表。
+
+        Args:
+            db: 当前事务的连接。
+            task_id: 任务 ID。
+
+        Returns:
+            附件元数据，就绪的附件带本地访问地址。
+        """
+        rows = AttachmentDAO.list_metadata(db, task_id)
         return [{"id": row["id"], "name": row["name"], "kind": row["kind"], "status": row["status"],
                  "mimeType": row["mime_type"], "size": row["size"], "error": row["error"],
                  "url": f"/api/tasks/{task_id}/attachments/{row['id']}" if row["status"] == "ready" else None}
                 for row in rows]
 
     def prepare(self, task_id: str) -> None:
-        """Worker 启动前读取有限材料；网络操作不持有业务事务。"""
+        """在事务外读取信源图片，按附件分别保存结果和错误。
+
+        Args:
+            task_id: 任务 ID。
+        """
         with self.store.transaction() as db:
-            pending = [dict(row) for row in db.execute(
-                "SELECT id,source_instance,reference,kind FROM task_attachments WHERE task_id=? AND status='pending'",
-                (task_id,))]
-            total = db.execute("SELECT COALESCE(sum(length(content)),0) FROM task_attachments WHERE task_id=?",
-                               (task_id,)).fetchone()[0]
+            pending = AttachmentDAO.list_pending(db, task_id)
+            total = AttachmentDAO.get_total_size(db, task_id)
         for row in pending:
             content, mime, error, status = None, None, None, "failed"
             loader = self.loaders.get(row["source_instance"])
@@ -172,8 +182,7 @@ class TaskMaterials:
                     status = "unsupported"
                     raise BackendError("当前仅将图片作为 Worker 材料；其他附件尚未读取")
                 with self.store.transaction() as db:
-                    earlier = db.execute("SELECT count(*) FROM task_attachments WHERE task_id=? AND rowid < "
-                                         "(SELECT rowid FROM task_attachments WHERE id=?)", (task_id, row["id"])).fetchone()[0]
+                    earlier = AttachmentDAO.count_earlier(db, task_id, row["id"])
                 if earlier >= MAX_ATTACHMENTS:
                     status = "unsupported"
                     raise BackendError("单个任务最多自动读取 8 个附件，此材料尚未读取")
@@ -192,20 +201,34 @@ class TaskMaterials:
                 # 远端错误正文可能带签名地址或凭据，不直接入库/回传。
                 error, content, mime = "附件读取失败，请检查信源权限或稍后发新指令重试", None, None
             with self.store.transaction() as db:
-                db.execute("UPDATE task_attachments SET status=?,mime_type=?,content=?,error=? "
-                           "WHERE task_id=? AND id=? AND status='pending'", (status, mime, content, error, task_id, row["id"]))
+                AttachmentDAO.finish_pending(db, task_id, row["id"], status=status, mime=mime,
+                                             content=content, error=error)
 
     def worker_input(self, task_id: str) -> tuple[list[dict], list[dict]]:
+        """为 Worker 组装材料清单与已就绪图片。
+
+        Args:
+            task_id: 任务 ID。
+
+        Returns:
+            不含本地 URL 的清单和图片数据列表。
+        """
         with self.store.transaction() as db:
             manifest = [{key: value for key, value in item.items() if key != "url"}
                         for item in self.view(db, task_id)]
             images = [{"id": row["id"], "mimeType": row["mime_type"], "data": row["content"]}
-                      for row in db.execute("SELECT id,mime_type,content FROM task_attachments "
-                                            "WHERE task_id=? AND status='ready' AND kind='image' ORDER BY rowid", (task_id,))]
+                      for row in AttachmentDAO.list_images(db, task_id)]
         return manifest, images
 
     def read(self, task_id: str, attachment_id: str) -> tuple[str, bytes] | None:
+        """仅返回该任务已就绪的附件。
+
+        Args:
+            task_id: 任务 ID。
+            attachment_id: 附件 ID。
+
+        Returns:
+            MIME 类型和字节内容，附件不可用时为 None。
+        """
         with self.store.transaction() as db:
-            row = db.execute("SELECT mime_type,content FROM task_attachments WHERE task_id=? AND id=? AND status='ready'",
-                             (task_id, attachment_id)).fetchone()
-            return (row["mime_type"], row["content"]) if row else None
+            return AttachmentDAO.get_content(db, task_id, attachment_id)

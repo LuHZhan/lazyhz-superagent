@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..tasks.materials import SCHEMA as MATERIALS_SCHEMA
 from .conversation_dao import ConversationDAO
 from .event_dao import EventDAO
 from .issue_dao import IssueDAO
@@ -104,7 +103,14 @@ CREATE TABLE IF NOT EXISTS permission_batches (
     question_id TEXT, error TEXT
 );
 CREATE INDEX IF NOT EXISTS permission_batches_by_task ON permission_batches(task_id,state);
-""" + MATERIALS_SCHEMA
+CREATE TABLE IF NOT EXISTS task_attachments (
+    id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
+    source_instance TEXT NOT NULL, reference_key TEXT NOT NULL, reference TEXT NOT NULL,
+    name TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+    mime_type TEXT, content BLOB, error TEXT
+);
+CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
+"""
 
 
 class Store:
