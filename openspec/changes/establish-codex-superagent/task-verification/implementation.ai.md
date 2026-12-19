@@ -1,6 +1,6 @@
 # 测试环节 · 技术实现 · AI
 
-2026-12-17 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。独立 Mock 已实现，验证模块尚未接入产品。
+2026-12-18 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
 
 ## 模块接入
 
@@ -27,7 +27,7 @@
 
 输入分两层：SA 提供不可被前序角色改写的原始需求、用户补充、附件引用、验收条件、仓库及有效权限、候选版本；前序交接固定包含**开发交接（`coding_handoff`）**与**已完成前置节点轻量列表（`prior_steps[]`）**，避免多步流转导致上游信息衰减。开发交接不表示测试通过。各角色独立会话，不默认继承编码或其他角色的完整对话。
 
-输出字段为 `result`（`pass / fail / inconclusive`）、`description`、`evidence`、`artifacts`、`summary`、`uncovered` 和 `uncertainty`。交接摘要统一命名为 `summary`，替代此前讨论的 `handoff_summary`；尚未实现，不新增兼容分支。SA 绑定 Task、验证运行、阶段、尝试次数、角色、各仓库受测 commit 与时间，不接受角色自行指定其他任务的证据归属。验收条件来自任务需求及用户确认，由 SA 保存；测试节点只能设计测试方法、报告结果和提出歧义，不得自行新增、删减或降低验收标准。
+输出字段为 `result`（`pass / fail / inconclusive`）、`description`、`evidence`、`artifacts`、`summary`、`uncovered` 和 `uncertainty`。交接摘要统一命名为 `summary`，替代此前讨论的 `handoff_summary`，不新增兼容分支。SA 绑定 Task、验证运行、阶段、尝试次数、角色、各仓库受测 commit 与时间，不接受角色自行指定其他任务的证据归属。验收条件来自任务需求及用户确认，由 SA 保存；测试节点只能设计测试方法、报告结果和提出歧义，不得自行新增、删减或降低验收标准。
 
 #### 阶段输入（SA → 当前角色）
 
@@ -195,7 +195,8 @@ def run_agent_step(step, step_input):
         artifact_read_tool(whitelist_only=True, max_len=...), # 只开放开发补丁与成品报告
     ]
     if step.role == "coding_test":
-        tools.append(test_write_tool(step.write_paths))       # 仅首位可写授权测试文件
+        if step.write_paths:
+            tools.append(test_write_tool(step.write_paths))
         tools.append(docker_exec_tool(network=False))         # 禁网容器执行单测
     elif step.role == "real_test" or step.requires_device:
         tools.append(host_device_tool(step.device_id))        # 宿主机受控设备工具（如 MuMu/ADB）
@@ -249,7 +250,7 @@ def retry_step(run, step_id):
 
 ## 版本、存储与恢复
 
-沿用主体 SQLite 保存验证运行、节点顺序、当前进度、阶段尝试、结果、人工输入和产物索引，完整产物存放在 SA 管理的数据目录（沿用当前材料存储能力时可保存于数据库）。表名与路径是实现选择，尚未创建。一个验证运行绑定 Task、输入修订、角色计划 / Prompt / Skill 版本和各仓库的 `commit_id`；每个阶段保存实际输入输出、受测 commit、原生 Session/Turn、开始结束时间及证据引用。
+沿用主体 SQLite 保存验证运行、节点顺序、当前进度、阶段尝试、结果、人工输入和产物索引，完整产物存放在 SA 管理的数据目录（沿用当前材料存储能力时可保存于数据库）。当前使用 SQLite 版本 6，完整原文以 BLOB 存储。一个验证运行绑定 Task、输入修订、角色计划 / Prompt / Skill 版本和各仓库的 `commit_id`；每个阶段保存实际输入输出、受测 commit、原生 Session/Turn、开始结束时间及证据引用。
 
 **开发交接前提**：提交任务相关源码和测试改动是开发过程的最后一步，由开发环节负责完成并交接各仓库完整 `commit_id`。测试节点消费交接的代码和版本信息，不负责执行或复查开发提交步骤；本测试方案不新增开发提交检查节点，也不另设代码快照。
 
@@ -272,6 +273,8 @@ def retry_step(run, step_id):
 ## 实施与验证
 
 ### 1. 仓库 `test_paths` 配置（复用 `.sa/repositories.toml`）
+
+工作台在已授权的任务仓库根目录检查 `__tests__/`、`tests/` 和 `test/` 是否存在。已有目录仅供查看。对通过读取校验的仓库，若 `TaskPermissions.effects()["write"] == "deny"`，则清空该仓库的可写范围。其余仓库由编码测试的 `write` 开关决定是否下发 `test_paths`，无需开发挂载为可写。执行工具写入前重新核对授权、路径和受测提交。
 
 在现有 `.sa/repositories.toml` 的每个 `[projects.<project>.repositories.<repo_id>]` 段落新增可选字段 `test_paths`（glob 白名单数组）：
 
@@ -309,7 +312,7 @@ tools: [device_status, device_screenshot, device_ui_tree, device_action, device_
 
 | 路由 | 用途 | 关键约束 |
 | --- | --- | --- |
-| `GET /api/tasks/{id}/verification` | 获取任务验收清单、计划、运行记录与各步状态 | 工作台测试页主数据入口 |
+| `GET /api/tasks/{id}/verification` | 获取验收清单、计划、运行记录、各步状态及节点详情 | 计划预览返回 `prompts` 和 `testPaths`，查看运行时从 `run` 读取启动时保存的同名字段 |
 | `POST /api/tasks/{id}/acceptance-criteria` | 保存/确认固定验收清单 | 运行中拒绝；SA 自动递增分配 `AC-N`，删项不复用旧号 |
 | `POST /api/tasks/{id}/verification/plan` | 保存/修改测试计划 `steps[]` | **运行中返回 409/400 拒绝**（严格锁定） |
 | `POST /api/tasks/{id}/verification/start` | 启动一次新的验证运行 | 核对清单已确认与开发 commit，加编码写锁并唤醒 `scheduler` |
@@ -327,8 +330,8 @@ tools: [device_status, device_screenshot, device_ui_tree, device_action, device_
 2. **`verification_plans`**：`task_id` 主键、`steps_json`、`revision`、`updated_at`。
 3. **`verification_runs`**：`id` 主键、`task_id`、`plan_revision`、`criteria_revision`、`plan_snapshot_json`、`repo_commits_json`、`status`（`running/verified/failed/inconclusive/blocked_uncovered/cancelled/failed_execution`）、`error`、`started_at`、`finished_at`。
 4. **`verification_steps`**：`id`（即 `attempt_id`）主键、`run_id`、`step_id`、`step_index`、`role`、`attempt_no`、`status`（7 种执行状态）、`result`（`pass/fail/inconclusive/NULL`）、`input_json`、`output_json`、`covered_ac_json`、`native_session`、`started_at`、`finished_at`、`error`。
-5. **`verification_artifacts`**：`id` 主键、`task_id`、`run_id`、`attempt_id`、`commit_id`、`kind`（`coding_patch/report/screenshot/tool_call`）、`mime_type`、`content_path`、`summary`、`summary_error`、`exposed_to_downstream`（`0/1` 控制下游原文白名单）、`created_at`。
+5. **`verification_artifacts`**：`id` 主键、`task_id`、`run_id`、`attempt_id`、`commit_id`、`kind`（`coding_patch/report/screenshot/tool_call`）、`mime_type`、`content`（BLOB）、`digest`、`summary`、`summary_error`、`exposed_to_downstream`（`0/1` 控制下游原文白名单）、`created_at`。
 
 ### 5. 验证计划与当前边界
 
-能力级顺序见 [实施进度](../tasks.md#verification-plan)，正式行为场景见 [既有 OpenSpec 规格](../specs/task-verification/spec.md)。上述配置格式、接口路由、表结构与固定验收条件录入确认交互（已同步至 Mock [verification.html](../../../../public/mock/verification.html)）均已确认定稿；真实后端模块接入时先用本地测试仓核验顺序、失败阻断、人工等待、角色隔离、权限、证据、commit 变化与重启，再使用独立 SA Codex 会话、Docker 与 MuMu 设备工具验证真实链路。
+能力级顺序见 [实施进度](../tasks.md#verification-plan)，正式行为场景见 [既有 OpenSpec 规格](../specs/task-verification/spec.md)。上述配置格式、接口路由、表结构与固定验收条件录入确认交互（已同步至 Mock [verification.html](../../../../public/mock/verification.html)）均已确认定稿；先用本地测试仓核验顺序、失败阻断、人工等待、角色隔离、权限、证据、commit 变化与重启，再使用独立 SA Codex 会话、Docker 与 MuMu 设备工具验证真实链路。

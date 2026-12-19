@@ -46,7 +46,7 @@ Trace 是单独安装和卸载的扩展包，SA 本体不声明它为依赖。�
 python -m pip install ./packages/sa-trace
 ```
 
-把 `SA_TRACE_ENABLED=1` 写入项目 `.env.local` 后重启 SA，或在 PowerShell 设置 `$env:SA_TRACE_ENABLED = '1'`。在工作台打开任务，用顶部的 Chat / Trace 标签切换对话和真实采集记录。Trace 可以独立打开，同一端口的 `/trace?task=<Task ID>` 无需本地访问密钥。原 `public/mock/trace.html` 用于界面演示。 [Trace 预期模板与试验田](public/mock/trace-4729-comparison.html) 整合了 #4729 快照、任务状态筛选和布局配色对照，可直接在浏览器离线打开。停掉 SA 后，可用 `python -m pip uninstall lazyhz-superagent-trace` 单独卸载扩展，再正常启动 SA；即使开关仍为 1，本体也继续工作，隐藏 Trace 标签，Trace 路由返回未安装。卸载不删除业务数据或已有诊断文件。
+把 `SA_TRACE_ENABLED=1` 写入项目 `.env.local` 后重启 SA，或在 PowerShell 设置 `$env:SA_TRACE_ENABLED = '1'`。在工作台打开任务，点击顶部的「轨迹」查看真实采集记录。Trace 可以独立打开，同一端口的 `/trace?task=<Task ID>` 无需本地访问密钥。原 `public/mock/trace.html` 用于界面演示。 [Trace 预期模板与试验田](public/mock/trace-4729-comparison.html) 整合了 #4729 快照、任务状态筛选和布局配色对照，可直接在浏览器离线打开。停掉 SA 后，可用 `python -m pip uninstall lazyhz-superagent-trace` 单独卸载扩展，再正常启动 SA；即使开关仍为 1，本体也继续工作，隐藏 Trace 标签，Trace 路由返回未安装。卸载不删除业务数据或已有诊断文件。
 
 Trace 按 Task 展示分派、Worker 消息、工具参数与结果、权限解释、答复和 Session/Turn 关系。页面约每秒增量读取；筛选、刷新和暂停跟随不会请求模型或继续任务。未采集的旧历史不会自动补造。Token 只使用后端实际上报值，未知显示“—”，不把 Turn 数当成模型调用次数。
 
@@ -222,6 +222,15 @@ python -m unittest discover -s tests -p "test_*.py" -v
 | 启动或恢复 Codex 会话，接入另一种 Worker 实现 | [WorkerRuntime 接口与执行适配器](sa/workers/) |
 | 工作区工具授权、独立 clone、执行结果持久化 | [工作区工具](sa/tasks/workspace_tools.py)、[工作区管理](sa/tasks/workspaces.py) |
 | Docker 生命周期、容器读写与资源限制 | [执行器](sa/execution/docker.py)、[环境配置](sa/execution/environments.py) |
+
+## 串行测试验证
+
+安装项目依赖后启动 Python 工作台。点击任务顶部的「测试」标签，在右侧逐条编辑验收条件。AI 起草会调用独立模型会话，生成后仍需人工确认。开发结束后不会自动切页或执行测试。配置好节点和顺序后，点击「确认清单并开始测试」。
+
+- **开发交接**　使用任务分支上已提交的候选改动。开发工作区存在未提交文件时，先由开发环节处理。验证不会代为提交业务代码，也不会推送或创建 MR。
+- **编码测试**　默认只读。任务已获仓库读取权限时，配置 [`test_paths`](examples/repositories.toml) 并在编码测试节点开启写入，即可独立补充指定范围内的测试，无需给开发 Worker 增加写权限。用户明确禁写时仍为只读。测试文件由 SA 工具单独提交，测试命令在只读、禁网的 Docker 中运行，临时文件写入 `/tmp`。
+- **真实测试**　默认排在编码测试之后，可调整或移除。若显示「待配置」，请在节点中选择项目 Skill。Skill 放在 `.sa/verification-skills/<id>/SKILL.md`，格式见[技术实现](openspec/changes/establish-codex-superagent/task-verification/implementation.ai.md)。设备工具仅用于专用测试设备，在启动环境配置 `SA_VERIFY_ADB_SERIAL` 并准备好 `adb`。未配置时不自动选择设备。
+- **结果**　人工节点需勾选实际验收项并填写依据。执行异常可重试本步，待定须先补充澄清。通过节点的证据共同覆盖全部确认项后，才显示「验证完成」。历史记录和原文可在验证页查看，无需启用 Trace。
 
 ## TypeScript 原型
 

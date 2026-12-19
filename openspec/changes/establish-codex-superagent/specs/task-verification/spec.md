@@ -2,9 +2,9 @@
 
 本文定义修复任务的验证阶段。现有 `completed` 仍是本轮结束，不自动满足本规格。产品说明见 [overview](../../overview.md)，实现约束见 [design](../../design.md#task-verification)。
 
-2026-12-11 补充确认有序节点列表、SA 串行执行器、受测 commit 及输入输出契约；仍未实现产品代码。
+2026-12-11 补充确认有序节点列表、SA 串行执行器、受测 commit 及输入输出契约。
 
-2026-12-15 新增 VERIFY-09，确认[工作台交互](../../task-verification/product.ai.md#测试工作台交互verify-09)。独立 Mock 已完成，正式服务接入与验收待执行。
+2026-12-15 新增 VERIFY-09，确认[工作台交互](../../task-verification/product.ai.md#测试工作台交互verify-09)。2026-12-17 工作台与本地验证服务已接入，真实模型、设备联调待完成。
 
 ## ADDED Requirements
 
@@ -12,7 +12,9 @@
 
 SA SHALL 在编码 Worker 提交候选修改后执行已固定的验证计划，包含必选编码测试角色，以及按计划配置的场景验证、自定义 Skill 和人工角色。SA SHALL 逐阶段核验后串行触发下游。角色对等，任何 Agent SHALL NOT 单独覆盖其他角色的失败或扩大权限。首版 SHALL NOT 引入消息总线、任意流程分支或自动返工循环。
 
-验证计划 SHALL 使用有序 `steps[]`，节点声明 `id / role` 和按需使用的 `skill`。SA 串行执行器 SHALL 统一决定下一节点；节点 SHALL NOT 持有 `next`、互相调度或自行修改顺序。可选角色在执行前按计划加入列表；Agent 角色复用执行逻辑，以 Prompt、Skill、权限区分，人工角色通过工作台提交同样结构的结果。
+验证计划 SHALL 使用有序 `steps[]`，节点声明 `id / role` 和按需使用的 `skill`。尚未保存计划时，SA SHALL 默认提供编码测试和真实测试两个节点，编码测试固定在首位。用户可调整或移除真实测试。保留的真实测试节点 SHALL 在启动前选定有效的项目 Skill。默认值不得覆盖用户保存的计划或历史记录。
+
+SA 串行执行器 SHALL 统一决定下一节点。节点 SHALL NOT 持有 `next`、互相调度或自行修改顺序。Agent 角色复用执行逻辑，以 Prompt、Skill、权限区分，人工角色通过工作台提交同样结构的结果。
 
 #### Scenario: 顺序通过
 - GIVEN 计划为编码测试、场景验证、人工验收
@@ -28,7 +30,7 @@ SA SHALL 在编码 Worker 提交候选修改后执行已固定的验证计划，
 
 SA SHALL 为各 Agent 阶段创建独立会话，提供原始需求、用户补充、附件、验收条件、候选代码和有效权限，以及上一步结果、依据、产物索引和摘要。前序角色 SHALL NOT 改写固定验收目标。首阶段读取编码交接；编码结束不表示验证成功。
 
-验收条件 SHALL 来源于任务需求及用户确认，并由 SA 保存，测试节点 SHALL NOT 自行决定、增加、删除或降低标准。输入 SHALL 包含 `task_id / role / requirement / supplements / attachments / acceptance_criteria / repositories / previous`；验收项使用 `{id, description}`，仓库使用 `{id, commit_id, workspace, permissions}`，权限使用 `{read, write_paths, execute}`。`previous` 沿用输出字段，首次编码交接的 `result` 为 null；后续前序结论必须已被 SA 接受。具体 JSONC 定义见 [技术实现 · AI](../../task-verification/implementation.ai.md#输入与输出契约)。
+验收条件 SHALL 来源于任务需求及用户确认，并由 SA 保存，测试节点 SHALL NOT 自行决定、增加、删除或降低标准。输入 SHALL 包含 `task_id / role / requirement / supplements / attachments / acceptance_criteria / repositories / coding_handoff / prior_steps`；验收项使用 `{id, description}`，仓库使用 `{id, commit_id, workspace, permissions}`，权限使用 `{read, write_paths, execute}`。`coding_handoff` 固定保留开发交接，`prior_steps` 只包含已接受的前序结论、覆盖项、摘要和明确交接的产物引用。具体 JSONC 定义见 [技术实现 · AI](../../task-verification/implementation.ai.md#输入与输出契约)。
 
 #### Scenario: 交接与目标不一致
 - GIVEN 前序摘要遗漏原始验收条件
@@ -39,7 +41,7 @@ SA SHALL 为各 Agent 阶段创建独立会话，提供原始需求、用户补�
 
 每个角色 SHALL 输出成功 / 失败 / 待定之一、描述、依据、产物引用和交接摘要。依据 SHALL 关联验收项、预期与实际观察及真实执行或人工证据；未覆盖项 SHALL 单独结构化保留。最后一个角色同样 SHALL 为自身 result 提供论据。SA SHALL 核验结构、证据归属和可读取性、角色及候选版本，而非信任一句成功声明。
 
-输出 SHALL 使用 `result / description / evidence / artifacts / summary / uncovered / uncertainty`，`result` 为 `pass / fail / inconclusive`。每条依据为 `{criterion_id, expected, observed, references}`；`expected` SHALL 解释固定验收要求而非重新定义标准。材料引用 SHALL 指向可解析的真实记录；`uncovered` SHALL 列出未覆盖验收项 ID，本阶段必需项未覆盖时不能接受 pass。待定的 `uncertainty` SHALL 包含 `reason / references / resume_condition`，通过或失败时为 null；等待人工和执行异常 SHALL 独立记录，不作为角色结论。
+输出 SHALL 使用 `result / description / evidence / artifacts / summary / uncovered / uncertainty`，`result` 为 `pass / fail / inconclusive`。每条依据为 `{criterion_id, expected, observed, references}`；`expected` SHALL 解释固定验收要求而非重新定义标准。材料引用 SHALL 指向可解析的真实记录；`uncovered` SHALL 列出未覆盖验收项 ID，SA 在末尾核对所有通过节点的有效证据是否共同覆盖全部已确认验收项。待定的 `uncertainty` SHALL 包含 `reason / references / resume_condition`，通过或失败时为 null；等待人工和执行异常 SHALL 独立记录，不作为角色结论。
 
 #### Scenario: 只有成功描述
 - WHEN Agent 返回成功但没有所需依据，或引用其他 Task 的证据
@@ -48,6 +50,12 @@ SA SHALL 为各 Agent 阶段创建独立会话，提供原始需求、用户补�
 ### Requirement: VERIFY-04 角色权限与 Skill 扩展
 
 编码测试角色 SHALL 使用平台 test prompt，可追加用户 Prompt；允许补充和修改授权测试文件及执行测试，业务修复 SHALL 交回编码 Worker。场景验证默认 SHALL NOT 修改源码。新增角色 SHALL 以 Skill 描述方法并声明顺序、协议及能力需求；能力由 SA 配置授予。Prompt 和 Skill SHALL NOT 覆盖必需检查、输出协议和工具权限。
+
+#### Scenario: 编码测试独立补充回归用例
+- GIVEN 任务对仓库有有效读取授权，开发 Worker 仅申请了读取，用户未明确禁止写入
+- WHEN 仓库配置了 `test_paths` 且用户开启首位编码测试节点的写入开关
+- THEN SA SHALL 仅允许该节点通过受控工具写入匹配路径，保持开发 Worker 的权限和容器的只读挂载不变。
+- AND 用户明确禁写、节点关闭写入或白名单为空时，SA SHALL NOT 允许写入该仓库。
 
 #### Scenario: 测试角色试图修改业务代码
 - WHEN 编码测试角色发起业务文件写入或通过命令绕过文件限制
@@ -93,7 +101,7 @@ SA SHALL 完整保存产物，以内联或 LLM 摘要加索引交接大内容，
 
 ### Requirement: VERIFY-08 完成与交付边界
 
-只有当前有效候选版本的全部必需阶段通过、依据可追溯、无未解决失败或待定、无执行异常和未完成阶段时，SA SHALL 标记验证完成。验证事实及原始证据 SHALL 属于 SA 主体，Trace 卸载 SHALL NOT 影响验证。历史本轮完成记录 SHALL NOT 自动转为已验证。后续 push/MR SHALL 独立消费受测 commit 与验证引用并核验权限和回执，不将验证完成解释为合并或关闭 BUG；验证后再次修改代码并提交 SHALL 按 VERIFY-07 重验受影响阶段。
+只有当前有效候选版本的全部必需阶段通过、证据合计覆盖全部固定验收项、依据可追溯、无未解决失败或待定、无执行异常和未完成阶段时，SA SHALL 标记验证完成。验证事实及原始证据 SHALL 属于 SA 主体，Trace 卸载 SHALL NOT 影响验证。历史本轮完成记录 SHALL NOT 自动转为已验证。后续 push/MR SHALL 独立消费受测 commit 与验证引用并核验权限和回执，不将验证完成解释为合并或关闭 BUG；验证后再次修改代码并提交 SHALL 按 VERIFY-07 重验受影响阶段。
 
 #### Scenario: Trace 不可用
 - GIVEN Trace 未安装或采集失败

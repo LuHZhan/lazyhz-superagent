@@ -513,8 +513,8 @@
     <div class="topbar">
       <div class="meta-tags">
         <a class="top-link" href="../overview.human.html">← 返回项目总览</a>
-        <span class="badge badge-ok">架构已定稿 · 真实验证待接入</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-17</span>
+        <span class="badge badge-ok">本地验证已接入 · 真实模型与设备待联调</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-18</span>
       </div>
       <div class="actions">
         <a class="top-link" href="decision-ac-coverage.html">防漏测决策页</a>
@@ -557,7 +557,7 @@
             <h3>内置角色（卡片显示灰色立方体）</h3>
             <ul>
               <li><strong>编码测试（带锁，固定首位）</strong>：必选，使用平台基础测试指令，可追加用户指令。</li>
-              <li><strong>真实测试</strong>：按需启用，通过 Skill 提供真机/场景操作方法和补充指令。</li>
+              <li><strong>真实测试</strong>默认排在第二步。启动前选择项目 Skill，或在本次无需验证实际场景时移除该节点。</li>
               <li><strong>人工验收</strong>：按计划启用，由本人核对材料后填写依据并提交结论。</li>
             </ul>
           </div>
@@ -573,7 +573,8 @@
 
       <section class="card" id="sec-product-workbench">
         <h2><span class="num">2</span>在工作台查看与调整节点（VERIFY-09）</h2>
-        <p class="muted">沿用 Trace 布局：左侧查找任务，顶部核对仓库、分支与受测提交，中间为横向流程主操作区（例如下方五步配置）：</p>
+        <p>在任务顶部点击「测试」即可查看当前任务的验证计划。关闭「轨迹」后仍可使用。开发结束后保留当前标签，由你确认验收清单并启动测试。</p>
+        <p class="muted">左侧可切换任务，顶部可核对仓库、分支和受测提交。下方是一个五步验证计划的示例。</p>
         <div class="flow-strip">编码测试（🔒） → 组件回归 → 真机测试 → 视觉比对 → 人工验收</div>
         <div class="callout">
           <strong>查看与执行分离：</strong>蓝色高亮和移动光点指向正在执行的步骤，卡片下方小三角表示你正在查看的步骤。运行中可自由点击已完成步骤看报告，点「跟随执行」回到当前步。
@@ -583,7 +584,8 @@
             <tr><th style="width:20%;">操作</th><th>工作台行为（仅启动前可编辑）</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>插入节点</strong></td><td>悬停两节点间连线点「＋」，或点「添加节点」（默认插在所选节点后，可在面板调整位置）。</td></tr>
+            <tr><td><strong>插入节点</strong></td><td>点页头右上角「添加节点」插在所选节点后，也可悬停两节点间的连线点「＋」。展开流程时，「添加节点」随画布显示。</td></tr>
+            <tr><td><strong>节点信息</strong></td><td>选中 Agent 可展开完整 Prompt，人工节点显示验收说明。编码测试按仓库列出已有测试目录、写入规则和可写状态。历史运行显示启动时的配置。</td></tr>
             <tr><td><strong>查看与编辑</strong></td><td>「节点信息」分「可修改」和「只读」；双击卡片或点「编辑配置」打开右侧滑出面板。</td></tr>
             <tr><td><strong>排序与删除</strong></td><td>拖拽卡片或在面板选「节点位置」调整顺序；删除须二次确认；编码测试不可删不可移出首位。</td></tr>
             <tr><td><strong>保存与放弃</strong></td><td>名称在同一任务内非空且唯一；取消、关闭、Esc 或点遮罩均放弃未保存草稿。</td></tr>
@@ -595,7 +597,7 @@
             <tr><th style="width:18%;">角色</th><th style="width:42%;">可调整项</th><th>固定项或限制</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>编码测试</strong></td><td>名称、补充指令、执行命令、授权范围内测试文件写入</td><td>首位、类型和平台基础指令固定，不可删除</td></tr>
+            <tr><td><strong>编码测试</strong></td><td>名称、补充指令、执行命令、允许写入指定测试文件（默认关闭，独立于开发写权限）</td><td>首位、类型和平台基础指令固定，不可删除</td></tr>
             <tr><td><strong>真实测试</strong></td><td>名称、Skill、补充指令、执行命令</td><td>只读仓库（面板禁用文件写入）</td></tr>
             <tr><td><strong>自定义 Agent</strong></td><td>名称、Skill、补充指令、执行命令</td><td>只读仓库（仅首位编码测试可写测试），不可靠 Skill 扩权</td></tr>
             <tr><td><strong>人工验收</strong></td><td>名称、验收说明</td><td>无 Skill 和执行权限，由本人填写真实依据提交结论</td></tr>
@@ -644,7 +646,7 @@
         <div class="callout" style="margin-top:0; margin-bottom:16px;">
           <p style="margin-bottom:8px;"><strong>核心思路（你会怎么设计这个测试环节？）：</strong>一句话概括为<strong>「有序串行 + SA 统一把关 + 权限分层 + 末尾总对账」</strong>，不做重型工作流引擎：</p>
           <ul style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; font-size:13.8px;">
-            <li><strong>流程编排</strong>：开发交接版本后，SA 按固定顺序逐个派活（首位「编码测试」固定，后面按需接真实测试、自定义检查、人工验收），节点互不调度、运行中锁定计划。</li>
+            <li><strong>流程编排</strong>默认从「编码测试 → 真实测试」开始。首位固定，其余节点可在运行前调整。启动后由 SA 按计划依次调度。</li>
             <li><strong>节点隔离</strong>：每个节点独立会话，输入分「固定任务要求 + 前序交接」两层；仅首位编码测试可写授权测试，后续节点一律只读，真机/模拟器走 SA 受控测试工具并按设备排队。</li>
             <li><strong>防作弊与防漏测</strong>：只认本阶段实测记录，不准拿上一步回执充数；单步可跳过能力外的验收项，链尾由 SA 对验收清单总账，零漏测才算验证完成。</li>
             <li><strong>状态与恢复</strong>：节点级 SQLite 事务落盘，<strong>不提供节点内断点续测</strong>——已完成节点保留，中断或异常节点支持从该步开头原地重试。</li>
@@ -812,6 +814,7 @@ SA 核验本步结论与真实依据并落盘
             <h3>代码写权限与版本规则（方案 A）</h3>
             <ul>
               <li>验证期间暂停同任务编码 Worker 写入。</li>
+              <li>任务须有仓库读取权限。测试写入由节点开关和仓库白名单单独控制，用户明确禁写时仍为只读。</li>
               <li><strong>仅首位「编码测试」</strong>可修改授权测试文件并受控提交（<code>commit A → B</code>）；后续所有节点对仓库一律只读并统一绑定 <code>commit B</code>，杜绝中段改码作废前置结果。</li>
               <li>验证结束（通过/失败/中止）立即释放编码写锁；失败交回修复时<strong>保留已提交的测试代码</strong>供复现与回归。</li>
             </ul>
@@ -982,7 +985,8 @@ def run_pipeline(run):
         artifact_read_tool(whitelist_only=True, max_len=...),# 只开放开发补丁与成品报告，不开放流水账
     ]
     if step.role == "coding_test":
-        tools.append(test_write_tool(step.write_paths))      # 仅首位可写授权测试文件
+        if step.write_paths:
+            tools.append(test_write_tool(step.write_paths))
         tools.append(docker_exec_tool(network=False))        # 禁网 Docker 容器跑单测
     elif step.role == "real_test" or step.requires_device:
         tools.append(host_device_tool(step.device_id))       # 宿主机受控设备工具（如 MuMu/ADB）
@@ -1199,7 +1203,7 @@ def retry_step(run, step_id):
           <div class="box">
             <h3>仓库 <code>test_paths</code> 与 Prompt / Skill 格式</h3>
             <ul>
-              <li><strong>测试目录授权</strong>：直接复用 <code>.sa/repositories.toml</code>，在仓库段增加可选 <code>test_paths</code>（仅首位 <code>coding_test</code> 生效；省略或 <code>[]</code> 一律只读）。</li>
+              <li>在 <code>.sa/repositories.toml</code> 的仓库配置中用 <code>test_paths</code> 指定可写范围。未配置、列表为空或任务禁写时，SA 不为该仓库下发可写路径。</li>
               <li><strong>平台基座 Prompt</strong>：置于 <code>sa/verification/prompts/{coding_test,real_test,custom_agent}.md</code>，用户指令只追加，不可覆盖输出协议与权限红线。</li>
               <li><strong>Skill 格式</strong>：置于 <code>.sa/verification-skills/&lt;id&gt;/SKILL.md</code>（Markdown + YAML 头部），最终可用工具 = Skill 申请 ∩ SA 白名单。</li>
             </ul>
