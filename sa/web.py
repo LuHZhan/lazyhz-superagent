@@ -14,6 +14,9 @@ from .sources.trigger import Trigger
 from .tasks.materials import MAX_UPLOAD_BODY, decode_local_images
 
 ASSETS = {
+    "/verification": ("verification.html", "text/html; charset=utf-8"),
+    "/verification.js": ("verification.js", "text/javascript; charset=utf-8"),
+    "/verification.css": ("verification.css", "text/css; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/architecture": ("architecture.html", "text/html; charset=utf-8"),
     "/architecture.png": ("architecture.png", "image/png"),
@@ -92,6 +95,41 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             raise InvalidRequestBody("请求正文应为 JSON 对象")
         return data
 
+    def _verification(self, task_id, action):
+        app = self.server.app
+        engine = app.service.verification
+        if self.command == "GET":
+            if action == "verification":
+                query = parse_qs(urlsplit(self.path).query)
+                self._json(200, engine.view(task_id, query.get("run", [None])[0]))
+                return
+            artifact = re.fullmatch(r"verification/artifacts/([\w-]+)", action)
+            if artifact:
+                row = engine.read_artifact(task_id, artifact[1])
+                if row:
+                    self._response(200, row["content"], row["mime_type"])
+                    return
+            self._json(404, {"error": "找不到此任务的验证记录"})
+            return
+        data = self._body()
+        if action == "acceptance-criteria":
+            if data.get("generate"):
+                self._json(200, {"criteria": engine.draft(task_id)})
+                return
+            engine.save_criteria(task_id, data["criteria"], data.get("confirm", False), data.get("revision"))
+        elif action == "verification/plan":
+            engine.save_plan(task_id, data["steps"], data.get("revision"))
+        elif action == "verification/start":
+            engine.start(task_id, data.get("revision"), data.get("planRevision"))
+        elif action == "verification/cancel":
+            engine.cancel(task_id, required(data, "runId"))
+        elif step := re.fullmatch(r"verification/steps/([\w-]+)/(retry|human-submit)", action):
+            engine.step_action(task_id, step[1], step[2], data)
+        else:
+            raise ValueError("未知验证操作")
+        app.scheduler.wake()
+        self._json(200, engine.view(task_id))
+
     def _handle(self) -> None:
         """处理工作台请求，查询 Trace 前先将草稿别名解析为当前任务。"""
         if self.headers.get("Host") != self.server.origin.removeprefix("http://"):
@@ -113,6 +151,13 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             return
         if self.headers.get("Origin", self.server.origin) != self.server.origin:
             self._json(403, {"error": "仅允许从本地工作台访问"})
+            return
+        if self.command == "GET" and path == "/api/verification/skills":
+            self._json(200, {"skills": app.service.verification.list_skills()})
+            return
+        inspection = re.fullmatch(r"/api/tasks/([\w-]+)/(acceptance-criteria|verification(?:/.*)?)", path)
+        if inspection:
+            self._verification(*inspection.groups())
             return
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
@@ -137,7 +182,8 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             if merge == "auto":
                 raise ValueError("当前 CODING 接入尚未核验自动合并条件，请选择人工 Review")
             task_id = app.source.approve(approval[1], draft_id, required(data, "instruction"),
-                                         workspace_kind=workspace, merge_mode=merge)
+                                         workspace_kind=workspace, merge_mode=merge,
+                                         **({"criteria_draft": required(data, "criteria")} if data.get("criteria") else {}))
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})
             return
@@ -179,7 +225,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             task_id = app.create_local_task(
                 event_id=required(data, "eventId", 100), project=required(data, "project", 200),
                 title=required(data, "title", 200), instruction=required(data, "instruction"),
-                description=description)
+                description=description, criteria_draft=data.get("criteria", ""))
             self._json(200, {"taskId": task_id})
             return
         if self.command == "POST" and path == "/api/demo" and app.mode == "demo":
@@ -192,6 +238,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 source="demo", source_instance="demo", event_id=required(data, "eventId", 100),
                 thread_id=f"demo:{issue}", issue=issue, title=required(data, "title", 200),
                 actor_id="owner", content=required(data, "instruction"), description=description,
+                criteria_draft=data.get("criteria", ""),
             ))
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})

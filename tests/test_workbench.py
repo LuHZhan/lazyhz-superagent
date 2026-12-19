@@ -60,6 +60,31 @@ def await_task(server, status, task_id=None):
 
 
 class WorkbenchTest(unittest.TestCase):
+    def test_verification_draft(self):
+        """验收项和计划按任务隔离，浏览清单不会启动测试或补造验证结论。"""
+        with tempfile.TemporaryDirectory() as directory, workbench(Path(directory)) as server:
+            status, task = request(server, "/api/demo", {
+                "issue": "10", "title": "界面检查", "instruction": "排查", "eventId": "verify-draft",
+                "criteria": "标题可见\n\n按钮可点击",
+            })
+            self.assertEqual(status, 200)
+            base = "/api/tasks/" + task["taskId"]
+            for asset in ("/verification", "/verification.css", "/verification.js", "/api/verification/skills"):
+                self.assertEqual(request(server, asset)[0], 200)
+            draft = request(server, base + "/verification")[1]
+            self.assertIsNone(draft["run"])
+            self.assertFalse(draft["confirmed"])
+            self.assertEqual([c["id"] for c in draft["criteria"]], ["AC-1", "AC-2"])
+            self.assertEqual(request(server, base + "/verification/start", {})[0], 400)
+            self.assertEqual(request(server, base + "/verification/plan", {"steps": []})[0], 400)
+            status, data = request(server, base + "/acceptance-criteria",
+                                   {"criteria": draft["criteria"][1:], "confirm": True, "revision": draft["revision"]})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["confirmed"])
+            self.assertEqual(data["criteria"], [{"id": "AC-2", "description": "按钮可点击"}])
+            self.assertEqual(request(server, base + "/verification/start", {})[0], 400)
+            self.assertEqual(request(server, base + "/verification/artifacts/unknown")[0], 404)
+
     def test_image_reply_validates_and_stores_material_with_the_original_question(self):
         with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
             status, created = request(server, "/api/demo", {

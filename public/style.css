@@ -499,7 +499,7 @@ dialog input, dialog textarea { margin-top: 4px; }
 #detail :is(.message.user .message-body, .repository-list) {
   background: var(--workspace-canvas);
 }
-#task-chat-panel, #task-trace-panel { grid-area: 2 / 1; min-width: 0; min-height: 0; }
+#detail > [role=tabpanel] { grid-area: 2 / 1; min-width: 0; min-height: 0; }
 #task-chat-panel {
   position: relative;
   display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--workspace-surface);
@@ -522,10 +522,13 @@ dialog input, dialog textarea { margin-top: 4px; }
 }
 .task-tabs {
   position: relative; isolation: isolate; flex: none;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 120px;
+  --tab-count: 3; --tab-width: 56px;
+  display: grid; grid-template-columns: repeat(var(--tab-count), minmax(0, 1fr));
+  width: calc(var(--tab-width) * var(--tab-count) + 8px);
   margin-inline-start: 18px; padding: 3px;
   border: 1px solid var(--edge); border-radius: 10px; background: var(--workspace-canvas); touch-action: pan-y;
 }
+.task-tabs:has(#task-trace-tab[hidden]) { --tab-count: 2; }
 .task-tabs button {
   min-height: 34px; padding: 4px; border: 0; border-radius: 7px; background: transparent;
   color: var(--secondary); font-size: 12px; font-weight: 550;
@@ -535,27 +538,30 @@ dialog input, dialog textarea { margin-top: 4px; }
 .task-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .task-tabs::before {
   content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px;
-  width: calc((100% - 6px) / 2); border-radius: 7px; background: var(--workspace-surface);
+  width: var(--tab-width); border-radius: 7px; background: var(--workspace-surface);
   box-shadow: 0 1px 4px #243b661a; transition: transform 240ms cubic-bezier(.2,.65,.3,1);
 }
-#detail[data-module=trace] .task-tabs::before { transform: translateX(100%); }
-.task-trace-panel { position: relative; overflow: auto; scrollbar-gutter: stable; background: var(--workspace-canvas); }
+#detail[data-module=trace] .task-tabs::before,
+#detail[data-module=verification] .task-tabs:has(#task-trace-tab[hidden])::before { transform: translateX(100%); }
+#detail[data-module=verification] .task-tabs::before { transform: translateX(200%); }
+.task-trace-panel, #task-verification-panel { position: relative; overflow: auto; scrollbar-gutter: stable; background: var(--workspace-canvas); }
+#task-verification-status, #task-verification-fallback { margin: 16px; }
 #detail[data-module=trace]:has(.task-tabs[hidden]) > .chat-header { display: none; }
 #task-trace-status, #task-trace-fallback { margin: 16px; }
 #task-trace-fallback > :not(:first-child) { margin-left: 12px; }
-#detail:has(.task-tabs:not([hidden])) > :is(#task-chat-panel, #task-trace-panel) {
+#detail:has(.task-tabs:not([hidden])) > [role=tabpanel] {
   transition: opacity 220ms ease-in-out, display 220ms allow-discrete;
 }
-#detail > :is(#task-chat-panel, #task-trace-panel)[hidden] { opacity: 0; }
+#detail > [role=tabpanel][hidden] { opacity: 0; }
 @starting-style {
-  #detail:has(.task-tabs:not([hidden])) > :is(#task-chat-panel, #task-trace-panel):not([hidden]) { opacity: 0; }
+  #detail:has(.task-tabs:not([hidden])) > [role=tabpanel]:not([hidden]) { opacity: 0; }
 }
 @media (max-width: 760px) {
-  .task-tabs { width: 106px; margin-inline-start: 0; }
+  .task-tabs { --tab-width: 49px; margin-inline-start: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .task-tabs::before { transition: none; }
-  #detail:has(.task-tabs:not([hidden])) > :is(#task-chat-panel, #task-trace-panel) { transition: none; }
+  #detail:has(.task-tabs:not([hidden])) > [role=tabpanel] { transition: none; }
 }
 
 /* The workbench and task rail use the palette and component sizing of the Trace template. */
@@ -699,3 +705,4 @@ dialog input, dialog textarea { margin-top: 4px; }
   .inbox-tools .workbench-search { width: 100%; }
   .inbox-tools, .workbench-panel header, .workbench-panel .views, #coding-defects, #recent-tasks { padding-inline: 10px; }
 }
+#start-form details, #create-form details, #coding-review details {margin-block:8px;cursor:pointer}

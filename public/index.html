@@ -86,6 +86,7 @@
           <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-describedby="project-hint" disabled></select></label>
           <p id="project-hint" class="muted project-hint" hidden>Worker 只能使用所选项目中已配置的仓库，额外权限会在任务内询问。</p>
           <textarea id="start-text" aria-label="新任务指令" maxlength="12000" rows="2" placeholder="描述任务、复现步骤或预期结果…" required disabled></textarea>
+          <details><summary>验收条件（可选）</summary><textarea id="start-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
           <div class="input-tools">
             <button type="button" id="start-details" title="填写标题、描述和指令"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>详细任务</button>
             <span id="start-mode"></span><span class="key-hint">Ctrl / ⌘ + Enter</span>
@@ -130,8 +131,9 @@
         <button id="thread-home" type="button" class="icon-btn" aria-label="返回首页" title="返回首页"><svg class="ui-icon" aria-hidden="true"><use href="#i-home"></use></svg></button>
         <div class="chat-heading" id="task-heading" hidden><small id="issue"></small><span id="status" class="badge" hidden></span></div>
         <div id="task-tabs" class="task-tabs" role="tablist" aria-label="任务模块" hidden>
-          <button type="button" id="task-chat-tab" role="tab" aria-selected="true" aria-controls="task-chat-panel" aria-keyshortcuts="ArrowLeft" title="Chat（←）">Chat</button>
-          <button type="button" id="task-trace-tab" role="tab" aria-selected="false" aria-controls="task-trace-panel" aria-keyshortcuts="ArrowRight" title="轨迹（→）" tabindex="-1">轨迹</button>
+          <button type="button" id="task-chat-tab" role="tab" aria-selected="true" aria-controls="task-chat-panel">Chat</button>
+          <button type="button" id="task-trace-tab" role="tab" aria-selected="false" aria-controls="task-trace-panel" tabindex="-1">轨迹</button>
+          <button type="button" id="task-verification-tab" role="tab" aria-selected="false" aria-controls="task-verification-panel" tabindex="-1">测试</button>
         </div>
         <div class="chat-header-actions">
           <button type="button" id="show-materials" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg><span id="material-label">任务材料</span></button>
@@ -212,6 +214,11 @@
           <button id="task-trace-back" type="button">返回 Chat</button>
         </div>
       </section>
+      <section id="task-verification-panel" role="tabpanel" aria-labelledby="task-verification-tab" tabindex="-1" hidden>
+        <div id="task-verification-content"></div>
+        <p id="task-verification-status" role="status" hidden></p>
+        <a id="task-verification-fallback" href="/verification" hidden>独立打开测试验证</a>
+      </section>
     </section>
   </main>
   <dialog id="create" aria-labelledby="create-title">
@@ -225,6 +232,7 @@
       <label>任务描述（选填）<textarea name="description" rows="2" maxlength="12000"></textarea></label>
       <label for="task-instruction">指令</label>
       <textarea id="task-instruction" name="instruction" required>排查读档后角色位置错误，先确认复现步骤。</textarea>
+      <details><summary>验收条件（可选）</summary><textarea id="task-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
       <div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit">创建任务</button></div>
     </form>
   </dialog>
@@ -236,6 +244,7 @@
       <a id="coding-review-link" target="_blank" rel="noopener noreferrer">在 CODING 查看原单 ↗</a>
       <div id="coding-review-input">
         <label>任务指令<textarea id="coding-instruction" maxlength="12000" rows="4" required></textarea></label>
+        <details><summary>验收条件（可选）</summary><textarea id="coding-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
         <label>工作区模式
           <select id="coding-workspace-mode" aria-describedby="coding-workspace-hint">
             <option id="coding-worktree-option" value="worktree" disabled>基础仓库 worktree</option>

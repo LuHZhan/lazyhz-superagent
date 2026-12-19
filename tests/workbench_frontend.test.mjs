@@ -130,12 +130,12 @@ test('returning from Trace opens the selected task conversation', async () => {
   assert.equal(storage.get('sa-selected-task'), 'task-b');
 });
 
-test('task view arrows select a fixed view and respect editors and local controls', () => {
+test('task arrows move across Chat, Trace and verification without swallowing editor keys', () => {
   const { get, handlers, run } = workbench();
   const tabs = get('task-tabs');
   tabs.getClientRects = () => [{}];
   run(`traceAvailable = true; displayedTask = 'task-a';
-    loadTaskTrace = () => {}; window.getSelection = () => ({isCollapsed: true});`);
+    loadTaskTrace = loadTaskVerification = () => {}; window.getSelection = () => ({isCollapsed: true});`);
 
   const press = (key, path = [], options = {}) => {
     let prevented = false;
@@ -151,12 +151,36 @@ test('task view arrows select a fixed view and respect editors and local control
   assert.equal(press('ArrowRight'), true);
   assert.equal(run('taskModule'), 'trace');
   press('ArrowRight', [tabs]);
-  assert.equal(run('taskModule'), 'trace');
+  assert.equal(run('taskModule'), 'verification');
+  assert.equal(press('ArrowRight'), false);
   assert.equal(press('ArrowLeft', [localTabs]), false);
   assert.equal(press('ArrowLeft', [tabs]), true);
+  assert.equal(run('taskModule'), 'trace');
+  press('End', [tabs]);
+  assert.equal(run('taskModule'), 'verification');
+  press('Home', [tabs]);
   assert.equal(run('taskModule'), 'chat');
   run("displayedTask = undefined;");
   assert.equal(press('ArrowRight'), false);
+});
+
+test('verification opens the selected task without Trace and never starts work on tab entry', () => {
+  const { get, run } = workbench();
+  run(`const opened = [], requests = [];
+    api = async (url, body) => requests.push([url,body]);
+    loadTaskVerification = id => opened.push(id);
+    displayedTask = 'task-a'; showTaskModule('chat');`);
+  get('task-verification-tab').onclick({ detail: 0 });
+  assert.equal(run('opened[0]'), 'task-a');
+  assert.equal(get('task-verification-tab')['aria-selected'], 'true');
+  assert.equal(get('task-verification-panel').inert, false);
+  assert.equal(get('task-chat-panel').hidden, true);
+  assert.equal(run('adjacentTaskTab(-1)'), 'chat');
+  run("displayedTask = 'task-b'; showTaskModule(taskModule)");
+  assert.equal(run('opened[1]'), 'task-b');
+  get('task-chat-tab').onclick({ detail: 0 });
+  assert.equal(get('task-verification-panel').hidden, true);
+  assert.equal(run('requests.length'), 0);
 });
 
 test('CODING defects are listed without starting work until the approval form is submitted', async () => {

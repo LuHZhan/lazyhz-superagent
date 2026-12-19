@@ -69,6 +69,47 @@ let savingRouterThinking = false;
 const pending = new Set();
 let taskModule = 'chat';
 let traceMount;
+let verificationMount;
+const taskModules = ['chat', 'trace', 'verification'];
+
+function visibleTaskModules() {
+  if (preview || !displayedTask) return ['chat'];
+  return traceAvailable ? taskModules : ['chat', 'verification'];
+}
+
+function clearVerificationMount() {
+  verificationMount?.controller.abort();
+  verificationMount = null;
+  $('task-verification-content').replaceChildren();
+}
+
+async function loadTaskVerification(taskId) {
+  if (verificationMount?.taskId === taskId) {
+    verificationMount.page?.refresh();
+    return;
+  }
+  clearVerificationMount();
+  const mount = { taskId, controller: new AbortController() };
+  verificationMount = mount;
+  const status = $('task-verification-status');
+  const fallback = $('task-verification-fallback');
+  fallback.hidden = true;
+  status.textContent = '正在加载测试计划…';
+  status.hidden = false;
+  try {
+    const { mountVerification } = await import('/verification.js');
+    if (mount.controller.signal.aborted) return;
+    const task = tasks.find(item => item.id === taskId);
+    mount.page = await mountVerification($('task-verification-content'), task, mount.controller.signal);
+    if (verificationMount === mount) status.hidden = true;
+  } catch {
+    if (verificationMount !== mount) return;
+    clearVerificationMount();
+    status.textContent = '暂时无法加载测试计划，请重新切换到「测试」或独立打开。';
+    fallback.href = '/verification?task=' + encodeURIComponent(taskId);
+    fallback.hidden = false;
+  }
+}
 
 function clearTraceMount() {
   traceMount?.controller.abort();
@@ -102,15 +143,15 @@ async function loadTaskTrace(taskId) {
   }
 }
 
-function showTaskModule(module, { focusTracePanel = true } = {}) {
-  taskModule = module === 'trace' && !preview && traceAvailable ? 'trace' : 'chat';
+function showTaskModule(module, { focusPanel = true } = {}) {
+  taskModule = visibleTaskModules().includes(module) ? module : 'chat';
   const traceOpen = taskModule === 'trace';
   const detail = $('detail');
   detail.dataset.module = taskModule;
   detail.hidden = !traceOpen && !displayedTask;
   $('start-page').hidden = traceOpen || Boolean(displayedTask);
   updateRailNavigation();
-  for (const name of ['chat', 'trace']) {
+  for (const name of taskModules) {
     const active = taskModule === name;
     const panel = $('task-' + name + '-panel');
     panel.inert = !active;
@@ -119,10 +160,9 @@ function showTaskModule(module, { focusTracePanel = true } = {}) {
     tab.setAttribute('aria-selected', String(active));
     tab.tabIndex = active ? 0 : -1;
   }
-  if (traceOpen) {
-    if (focusTracePanel) $('task-trace-panel').focus({ preventScroll: true });
-    void loadTaskTrace(displayedTask ?? '');
-  }
+  if (focusPanel && taskModule !== 'chat') $(`task-${taskModule}-panel`).focus({ preventScroll: true });
+  if (traceOpen) void loadTaskTrace(displayedTask);
+  if (taskModule === 'verification') void loadTaskVerification(displayedTask);
 }
 
 function updateRailNavigation() {
@@ -153,8 +193,13 @@ const taskTabs = $('task-tabs');
 let tabSwipeStart;
 let tabSwipeHandled = false;
 function selectTaskTab(module) {
-  if (module !== taskModule) showTaskModule(module, { focusTracePanel: false });
+  if (module !== taskModule) showTaskModule(module, { focusPanel: false });
   $(`task-${taskModule}-tab`).focus({ preventScroll: true });
+}
+
+function adjacentTaskTab(direction) {
+  const visible = visibleTaskModules();
+  return visible[visible.indexOf(taskModule) + direction] ?? taskModule;
 }
 
 taskTabs.onpointerdown = event => {
@@ -168,11 +213,11 @@ taskTabs.onpointerup = event => {
   tabSwipeStart = null;
   if (Math.abs(distance) < 24 || Math.abs(distance) <= Math.abs(verticalDistance)) return;
   tabSwipeHandled = true;
-  selectTaskTab(distance > 0 ? 'trace' : 'chat');
+  selectTaskTab(adjacentTaskTab(distance > 0 ? 1 : -1));
 };
 taskTabs.onpointercancel = () => { tabSwipeStart = null; };
 
-for (const name of ['chat', 'trace']) {
+for (const name of taskModules) {
   const tab = $('task-' + name + '-tab');
   tab.onclick = event => {
     if (!tabSwipeHandled || event.detail === 0) selectTaskTab(name);
@@ -191,7 +236,8 @@ document.addEventListener('keydown', event => {
     const localControl = 'input, textarea, select, dialog, [role="textbox"], [role="combobox"], [role="listbox"], [role="slider"], [role="spinbutton"], [role="menu"], [role="menubar"], [role="tree"], [role="radiogroup"], [role="grid"], [role="tablist"]';
     if (path.some(target => target.isContentEditable || target.matches?.(localControl))) return;
   }
-  const next = event.key === 'ArrowLeft' || event.key === 'Home' ? 'chat' : 'trace';
+  const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? visibleTaskModules().at(-1)
+    : adjacentTaskTab(event.key === 'ArrowLeft' ? -1 : 1);
   if (!inTaskTabs && next === taskModule) return;
   event.preventDefault();
   selectTaskTab(next);
@@ -332,6 +378,8 @@ async function createTask(input, formKey) {
   const body = realWorker
     ? { project: input.project, title: input.title, instruction: input.instruction, description: input.description ?? '' }
     : { title: input.title, instruction: input.instruction, description: input.description ?? '', issue: input.issue };
+  const criteriaBox = $(formKey === 'detail' ? 'task-criteria' : 'start-criteria');
+  if (criteriaBox?.value?.trim()) body.criteria = criteriaBox.value.trim();
   const path = realWorker ? '/api/tasks' : '/api/demo';
   const signature = JSON.stringify([path, body]);
   let attempt = creationAttempts.get(formKey);
@@ -343,6 +391,7 @@ async function createTask(input, formKey) {
   }
   // A connection error does not prove that task creation failed. Reuse its event ID on retry.
   const result = await api(path, attempt.body);
+  if (criteriaBox) criteriaBox.value = '';
   creationAttempts.delete(formKey);
   return result;
 }
@@ -354,7 +403,7 @@ function openTask(id, module = 'chat') {
   sessionStorage.setItem(viewKey, 'thread');
   $('workbench').classList.remove('list-open');
   render();
-  $(taskModule === 'trace' ? 'task-trace-panel' : 'chat-title').focus({ preventScroll: true });
+  $(taskModule === 'chat' ? 'chat-title' : `task-${taskModule}-panel`).focus({ preventScroll: true });
 }
 
 let defectSnapshot;
@@ -375,9 +424,9 @@ function defectInstruction(defect) {
   return defect.suggestedInstruction || '排查此缺陷，核对复现步骤和预期结果。';
 }
 
-async function approveCodingDefect(defect, instruction, workspaceKind, mergeMode) {
+async function approveCodingDefect(defect, instruction, workspaceKind, mergeMode, criteria = '') {
   return api(`/api/coding/defects/${encodeURIComponent(defect.issue)}/approve`,
-    { draftId: defect.draftId, instruction, workspaceKind, mergeMode });
+    { draftId: defect.draftId, instruction, workspaceKind, mergeMode, ...(criteria ? {criteria} : {}) });
 }
 
 function batchSelectionStatus() {
@@ -393,6 +442,8 @@ function reviewDefect(defect) {
   $('coding-review-description').textContent = defect.description || '暂无描述';
   $('coding-review-link').href = defect.url;
   $('coding-instruction').value = defectInstruction(defect);
+  $('coding-criteria').value = '';
+  $('coding-criteria').disabled = !actionable;
   $('coding-worktree-option').disabled = !worktreeAvailable;
   $('coding-workspace-mode').value = worktreeAvailable ? 'worktree' : 'clone';
   $('coding-workspace-hint').textContent = worktreeAvailable
@@ -625,7 +676,8 @@ $('coding-review-form').onsubmit = async event => {
   $('coding-approve').disabled = $('coding-review-close').disabled = $('coding-instruction').disabled = true;
   $('coding-review-error').textContent = '';
   try {
-    const result = await approveCodingDefect(defect, instruction, $('coding-workspace-mode').value, $('coding-merge-mode').value);
+    const result = await approveCodingDefect(defect, instruction, $('coding-workspace-mode').value, $('coding-merge-mode').value,
+      $('coding-criteria').value.trim());
     $('coding-review').close();
     await refresh();
     openTask(result.taskId);
@@ -791,7 +843,7 @@ function renderMaterials(task, switched) {
 }
 
 $('show-materials').onclick = () => {
-  if (taskModule === 'trace') showTaskModule('chat');
+  if (taskModule !== 'chat') showTaskModule('chat');
   $('materials').open = true;
   $('material-count').focus();
   $('materials').scrollIntoView({ block: 'start' });
@@ -1080,6 +1132,8 @@ function render() {
     $('message-action-status').textContent = '';
   }
   displayedTask = task?.id;
+  if (switched && verificationMount) clearVerificationMount();
+  verificationMount?.page?.updateTask(task);
   renderList();
   if (!task) renderRecent();
   $('task-heading').hidden = !task;
@@ -1143,11 +1197,12 @@ function render() {
     : '';
   $('task-trace').href = task ? `/trace?task=${encodeURIComponent(task.id)}` : '/trace';
   const traceEnabled = !preview && traceAvailable;
-  $('task-tabs').hidden = !task || !traceEnabled;
+  $('task-tabs').hidden = !task || preview;
+  $('task-trace-tab').hidden = !traceEnabled;
   if (switched || !traceEnabled) {
     if (traceMount) clearTraceMount();
   }
-  if (!traceEnabled) taskModule = 'chat';
+  if (!visibleTaskModules().includes(taskModule)) taskModule = 'chat';
   if (switched || $('detail').dataset.module !== taskModule) showTaskModule(taskModule);
   if (switched) $('thread-info').open = false;
   renderMaterials(task, switched);
@@ -1362,7 +1417,7 @@ function showTaskList() {
 $('show-list').onclick = showTaskList;
 $('back-chat').onclick = () => {
   $('workbench').classList.remove('list-open');
-  $(taskModule === 'trace' ? 'task-trace-panel' : displayedTask ? 'chat-title' : 'home-list').focus({ preventScroll: true });
+  $(taskModule !== 'chat' ? `task-${taskModule}-panel` : displayedTask ? 'chat-title' : 'home-list').focus({ preventScroll: true });
 };
 function openCreateForm() {
   if (!canCreate) return;

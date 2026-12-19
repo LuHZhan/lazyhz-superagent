@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>测试验证 · LazyHz SuperAgent</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="verification.css">
+  <script type="module" src="/verification.js"></script>
+</head>
+<body id="verification-page">
+  <aside id="sidebar">
+    <div class="brand"><span data-icon="cube"></span><div>LazyHz<small>SUPERAGENT</small></div>
+      <button id="closeMenu" class="icon mobile" aria-label="关闭导航" data-icon="close"></button>
+    </div>
+    <div class="label">WORKSPACE</div>
+    <nav>
+      <a href="/?home=1" target="_blank" rel="noopener"><i data-icon="grid"></i>工作台</a>
+      <a id="trace" href="/trace" target="_blank" rel="noopener"><i data-icon="trace"></i>Trace</a>
+      <a aria-current="page"><i data-icon="flow"></i>测试验证</a>
+      <a href="/architecture" target="_blank" rel="noopener"><i data-icon="map"></i>架构图</a>
+    </nav>
+    <div class="listHead"><b>任务列表</b><span id="count"></span></div>
+    <label class="search"><i data-icon="search"></i><input type="search" id="query" aria-label="搜索任务" placeholder="搜索标题或编号…"></label>
+    <div id="tasks"></div>
+    <div class="local"><i data-icon="monitor"></i>本地验证<span>SA</span></div>
+  </aside>
+  <button id="scrim" aria-label="关闭任务列表" hidden></button>
+  <main>
+    <header>
+      <button class="icon" id="menu" title="切换导航" aria-label="切换导航" aria-controls="sidebar" data-icon="sidebar"></button>
+      <span class="product">LazyHz SuperAgent</span><i class="product" data-icon="arrow"></i>
+      测试验证<i data-icon="arrow"></i><b id="ref"></b>
+      <button class="icon push" id="theme" title="切换外观" aria-label="切换深浅色" data-icon="moon"></button>
+    </header>
+    <section class="heading">
+      <div>
+        <div class="title"><h1 id="title"></h1><span id="status" class="badge" role="status"></span></div>
+        <div class="meta"><i data-icon="repo"></i><code id="repos"></code><span></span><i data-icon="branch"></i><code id="branch"></code><span></span><i data-icon="commit"></i><code id="commit"></code></div>
+      </div>
+      <div class="toolbar">
+        <select id="history" aria-label="历史验证"></select>
+        <button id="abortRun" class="btn danger" hidden><i data-icon="stop"></i>中止验证</button>
+        <button id="retry" class="btn" hidden>重试本步</button>
+        <button class="btn add" id="add" disabled><i data-icon="plus"></i>添加节点</button>
+        <button disabled id="toggle" class="btn primary"></button>
+      </div>
+    </section>
+    <section class="panel diagram" id="diagram" aria-label="测试流程">
+      <div class="head">
+        <h2><i data-icon="flow"></i>测试流程</h2><span class="sub" id="steps"></span>
+        <span class="push duration"><i data-icon="clock"></i><span>总耗时</span><time id="elapsed"></time></span>
+        <button class="icon" id="expand" title="展开流程" aria-label="展开流程" data-icon="expand"></button>
+      </div>
+      <div id="canvas">
+        <div id="track"></div>
+      </div>
+      <div class="bar">
+        <div id="activity" role="status"></div>
+        <button id="follow" aria-pressed="true"><i data-icon="locate"></i><span>跟随执行</span></button>
+      </div>
+    </section>
+    <section class="details">
+      <article class="panel">
+        <div class="head">
+          <h2 id="nodeTitle"></h2><span id="nodeStatus" class="badge"></span>
+          <time id="nodeTime" class="push"></time>
+          <button id="edit" title="配置当前节点"><i data-icon="settings"></i>编辑配置</button>
+        </div>
+        <div class="tabs" aria-label="节点数据">
+          <button data-tab="info" aria-pressed="false">节点信息</button>
+          <button data-tab="logs" aria-pressed="true">执行日志</button>
+          <button data-tab="io" aria-pressed="false">输入与输出</button>
+          <button data-tab="files" aria-pressed="false">测试产物 <span id="amount"></span></button>
+        </div>
+        <div id="content"></div>
+      </article>
+      <article class="panel" id="criteriaPanel">
+        <div class="head">
+          <h2><i data-icon="list"></i>验收条件</h2>
+          <span id="criteriaLock" class="readonly" title="由任务提供，节点不能修改"><i data-icon="lock"></i>已锁定</span>
+          <button id="editCriteria" class="btn-link" hidden><i data-icon="pen"></i>修改清单</button>
+          <span id="coverage" class="push sub"></span>
+        </div>
+        <div id="criteriaDraft" hidden>
+          <div class="draft-context" id="draftContext"></div>
+          <div class="draft-empty" id="criteriaEmpty" hidden>
+            <p>当前尚未设置固定验收清单。可一键由 AI 从任务需求与对话中提炼草稿，再由你增删改确认。</p>
+            <div class="toolbar">
+              <button type="button" id="aiDraft" class="btn primary"><i data-icon="spark"></i>从需求与对话生成清单草稿</button>
+              <button type="button" id="manualDraftAdd" class="btn"><i data-icon="plus"></i>手动添加</button>
+            </div>
+          </div>
+          <div id="draftList"></div>
+          <form id="draftAddForm" class="draft-add" hidden>
+            <input id="draftNewInput" type="text" maxlength="2000" autocomplete="off" placeholder="输入新的验收要求，回车添加…">
+            <button type="submit" class="btn"><i data-icon="plus"></i>添加</button>
+          </form>
+          <div class="draft-footer">
+            <p class="sub" id="draftHint">确认后由 SA 自动分配 <code>AC-N</code> 编号并锁定，运行期间不可修改。</p>
+            <div class="toolbar">
+              <button type="button" id="saveDraft" class="btn">保存草稿</button>
+              <button type="button" id="cancelCriteria" class="btn" hidden>取消</button>
+              <button type="button" id="confirmCriteria" class="btn primary">确认清单并开始测试</button>
+            </div>
+          </div>
+        </div>
+        <div id="checks"></div>
+        <div id="manual" hidden>
+          <label for="reason">人工验收依据</label>
+          <textarea id="reason" placeholder="请记录实际观察到的结果…" maxlength="300"></textarea>
+          <div class="toolbar"><button id="reject" class="btn">未通过</button><button id="approve" class="btn primary">通过验收</button></div>
+        </div>
+      </article>
+    </section>
+    <footer><i data-icon="info"></i>验证计划按任务保存。开发交接后，确认验收清单并启动测试。</footer>
+  </main>
+  <dialog id="editor" aria-labelledby="editorTitle" closedby="any">
+    <form id="nodeForm">
+      <div class="head">
+        <h2 id="editorTitle"></h2><span class="sub" id="scope"></span>
+        <button type="button" class="icon push" aria-label="关闭配置" data-icon="close" id="closeEditor"></button>
+      </div>
+      <div class="fields">
+        <label id="positionField">节点位置<select id="position"></select></label>
+        <fieldset>
+          <legend>节点类型 <span id="typeLabel"></span></legend>
+          <div id="types">
+            <label><input type="radio" name="kind" value="real"><i data-icon="phone"></i>真实测试</label>
+            <label><input type="radio" name="kind" value="custom"><i data-icon="layers"></i>自定义 Agent</label>
+            <label><input type="radio" name="kind" value="human"><i data-icon="user"></i>人工验收</label>
+          </div>
+          <p id="fixed" hidden>编码测试为必选节点，类型、首位顺序及平台 Prompt 固定，不可删除。</p>
+        </fieldset>
+        <label>节点名称<input id="nodeName" type="text" required maxlength="24" autocomplete="off" placeholder="例如，性能测试"></label>
+        <label id="skillField">Skill<select id="skill"></select></label>
+        <label><span id="promptLabel">补充 Prompt</span><textarea id="prompt" maxlength="1200" placeholder="描述本次测试的重点和注意事项（可选）"></textarea></label>
+        <fieldset id="permissions">
+          <legend>执行权限</legend>
+          <label><input type="checkbox" disabled checked>读取受测仓库<span class="readonly"><i data-icon="lock"></i>必需</span></label>
+          <label><input type="checkbox" id="execute">执行测试命令</label>
+          <label><input type="checkbox" id="write">允许写入指定测试文件<span class="readonly" id="writeLock" hidden><i data-icon="lock"></i>禁用</span></label>
+        </fieldset>
+        <div id="impact"></div>
+      </div>
+      <div class="actions">
+        <button type="button" id="remove"><i data-icon="trash"></i>删除节点</button>
+        <button type="button" class="btn push" id="cancel">取消</button>
+        <button type="submit" class="btn primary" id="save">添加节点</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="confirmRemove" aria-labelledby="removeTitle">
+    <div class="head"><h2 id="removeTitle">删除节点？</h2></div>
+    <p id="removeHint"></p>
+    <div class="actions"><button class="btn push" id="keep">取消</button><button class="btn" id="deleteNode">确认删除</button></div>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>
