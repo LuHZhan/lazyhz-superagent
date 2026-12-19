@@ -10,6 +10,7 @@ import traceback
 from dataclasses import asdict, dataclass, replace
 from time import monotonic
 
+from ..db import verification_dao as verification_records
 from ..db.attachment_dao import AttachmentDAO
 from ..db.conversation_dao import ConversationDAO
 from ..db.event_dao import EventDAO
@@ -18,6 +19,7 @@ from ..db.permission_dao import PermissionDAO
 from ..db.store import Store, identifier, now
 from ..db.task_dao import TaskDAO
 from ..db.task_views import build_task_view, iter_task_views
+from ..db.verification_schema import locked
 from ..db.workspace_dao import WorkspaceDAO
 from ..errors import BackendError
 from ..observability import safe_emit
@@ -69,6 +71,7 @@ class TaskService:
         self.router = router
         self.workers = workers
         self.workspaces = TaskWorkspaces(store, repositories)
+        self.verification = None
         self.materials = TaskMaterials(store)
         # The routing thread owns dispatch order; producers only persist inputs and signal it.
         self.route_ready = threading.Event()
@@ -156,6 +159,11 @@ class TaskService:
                         raise ValueError(blocked or "缺陷已离开当前监听范围，请刷新后查看")
                 TaskDAO.create(db, task_id, trigger, stage="skipped" if blocked else "route",
                                status="paused" if blocked else "queued", error=blocked)
+                if trigger.criteria_draft:
+                    if not isinstance(trigger.criteria_draft, str):
+                        raise ValueError("验收条件应为每行一条的文本")  # noqa: TRY004
+                    items = [{"description": line.strip()} for line in trigger.criteria_draft.splitlines() if line.strip()]
+                    verification_records.save_criteria(db, task_id, items)
                 priority = 0
             if not old:
                 if uploads:
@@ -197,6 +205,8 @@ class TaskService:
         if not task_id:
             raise ValueError("请在原任务内发送后续指令")
         row = TaskDAO.get_by_id(db, task_id)
+        if locked(db, task_id):
+            raise ValueError("当前任务正在验证，请先中止验证再继续编码")
         if not row or not can_follow_up(row):
             raise ValueError("当前任务无法继续处理，请刷新任务状态")
         blocked = _get_block_reason(db, row["source_instance"], row["issue"])
@@ -303,6 +313,7 @@ class TaskService:
                 EventDAO.prepend_latest_input(db, draft, f"此前待处理输入：\n{history}\n本次指令：\n")
         ConversationDAO.transfer_history(db, draft, target)
         EventDAO.transfer_to_task(db, draft, target)
+        verification_records.transfer_draft(db, draft, target)
         TaskDAO.replace_draft_with_alias(db, draft, target)
         if _get_block_reason(db, task["source_instance"], task["issue"]):
             return

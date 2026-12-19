@@ -16,6 +16,8 @@ from .event_dao import EventDAO
 from .issue_dao import IssueDAO
 from .recovery import recover_claims
 from .task_views import iter_task_views
+from .verification_schema import SCHEMA as VERIFICATION_SCHEMA
+from .verification_schema import recover_steps
 
 
 def identifier() -> str:
@@ -110,7 +112,7 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     mime_type TEXT, content BLOB, error TEXT
 );
 CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
-"""
+""" + VERIFICATION_SCHEMA
 
 
 class Store:
@@ -140,7 +142,7 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise ValueError("无法识别此 SA 数据库版本")
             self._db.executescript(SCHEMA)
             with self.transaction() as db:
@@ -164,7 +166,8 @@ class Store:
                     if name not in permission_columns:
                         db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
                         db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("PRAGMA user_version=5")
+                db.execute("PRAGMA user_version=6")
+                recover_steps(db, now())
                 recover_claims(db)
         except BaseException:
             self.close()

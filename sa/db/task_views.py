@@ -10,6 +10,7 @@ from .event_dao import EventDAO
 from .issue_dao import IssueDAO
 from .permission_dao import PermissionDAO
 from .task_dao import TaskDAO
+from .verification_schema import locked
 from .workspace_dao import WorkspaceDAO
 
 
@@ -22,12 +23,14 @@ def build_task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
     repositories = WorkspaceDAO.list_repository_requests(db, task_id)
     repository_question = any(item["status"] == "pending" and item["questionId"] == row["question_id"]
                               for item in repositories)
-    can_continue = can_follow_up(row)
+    verifying = locked(db, task_id)
+    can_continue = can_follow_up(row) and not verifying
     if can_continue:
         status = IssueDAO.get_status(db, row["source_instance"], row["issue"])
         can_continue = status is None or check_block_reason(status.in_scope, status.closed) is None
     return {
         "workspaceKind": row["workspace_kind"],
+        "verificationActive": verifying,
         "mergeMode": row["merge_mode"],
         "id": row["id"], "source": row["source"], "issue": row["issue"],
         "attachments": TaskMaterials.view(db, row["id"]),

@@ -1,6 +1,7 @@
 """One isolated stdio App Server per turn. The persisted native session spans processes."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -388,6 +389,7 @@ class _StdioSession:
                         await self.send({"id": message["id"], "result": previous[1]})
                     return
                 success = True
+                images = []
                 if closing or deferred is not None or terminal is not None:
                     result = {"error": "当前回合正在结束，不再执行新的工具操作"}
                     success = False
@@ -396,6 +398,10 @@ class _StdioSession:
                         result = await asyncio.to_thread(tools.call, task, params["tool"], params["arguments"], call_id)
                         if not isinstance(result, dict):
                             raise TypeError("工具必须返回 JSON 对象")
+                        if (task.get("verificationPrompt") and params["tool"] in ("device_screenshot", "artifact_read")
+                                and isinstance(result.get("image"), bytes)):
+                            encoded = base64.b64encode(result.pop("image")).decode("ascii")
+                            images = [{"type": "inputImage", "imageUrl": "data:image/png;base64," + encoded}]
                         json.dumps(result, allow_nan=False)
                     except WorkerToolDeferred as pending:
                         deferred = pending.output
@@ -407,6 +413,7 @@ class _StdioSession:
                         result, success = {"error": "工具执行失败，请核对本地工作区状态"}, False
                 response = {"success": success, "contentItems": [
                     {"type": "inputText", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)},
+                    *images,
                 ]}
                 seen[call_id] = (signature, response)
                 await self.send({"id": message["id"], "result": response})
@@ -886,6 +893,8 @@ class CodexWorkerRuntime:
                 },
                 "required": ["kind", "text", "repository_id"],
             }
+        if task.get("verificationPrompt"):
+            instructions = task["verificationPrompt"]
         async with self._connection() as rpc:
             self._bind_trace(rpc, task)
             if session_id:

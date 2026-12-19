@@ -367,7 +367,7 @@ for root in roots:
         return str(path)
 
     def execute(self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], argv: list[str],
-                *, cwd: str, timeout: int = 60, _input: str | None = None) -> dict:
+                *, cwd: str, timeout: int = 60, _input: str | None = None, report: bool = False) -> dict:
         if (not isinstance(argv, list) or not argv or len(argv) > 128 or any(
                 not isinstance(a, str) or "\x00" in a or len(a) > 100000 for a in argv)
                 or not argv[0] or sum(len(a) for a in argv) > 150000):
@@ -386,7 +386,8 @@ for root in roots:
                 args.append("--interactive")
             args.extend(("--workdir", cwd, container, *argv))
             start = time.monotonic()
-            result = self._run(args, input_text=_input, timeout=min(timeout, environment.timeout_seconds))
+            result = self._run(args, input_text=_input, timeout=min(timeout, environment.timeout_seconds),
+                               **({"output_limit": 16 * 1024 * 1024} if report else {}))
             if result.timed_out:
                 self._remove(container, task_id, environment_id)
                 status = "timed_out"

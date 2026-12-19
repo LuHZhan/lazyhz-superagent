@@ -7,7 +7,7 @@ name = "lazyhz-superagent"
 version = "0.2.0"
 description = "Personal local task workbench for CODING, DeepSeek and Codex"
 requires-python = ">=3.11"
-dependencies = ["PyJWT[crypto]>=2.12.1,<3"]
+dependencies = ["PyJWT[crypto]>=2.12.1,<3", "PyYAML>=6,<7"]
 
 [project.scripts]
 lazyhz-superagent = "sa.__main__:main"
@@ -23,10 +23,12 @@ packages = [
     "sa.sources",
     "sa.sources.coding",
     "sa.tasks",
+    "sa.verification",
     "sa.workers",
     "sa.web_assets",
 ]
 package-dir = {"sa.web_assets" = "public"}
 
 [tool.setuptools.package-data]
+"sa.verification" = ["prompts/*.md"]
 "sa.web_assets" = ["*.html", "*.css", "*.js", "architecture.png", "favicon.svg"]

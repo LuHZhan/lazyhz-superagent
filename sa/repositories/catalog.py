@@ -19,6 +19,7 @@ class Repository:
     auto_repair: bool
     environment: str = "default"
     auto_read: bool = False
+    test_paths: tuple[str, ...] = ()
 
 
 def _table(value: object, location: str) -> dict:
@@ -84,7 +85,15 @@ class RepositoryCatalog:
                 if directory in clone_paths:
                     raise ValueError(f"{entry}.clone_path 已由本项目的另一个仓库使用")
                 clone_paths.add(directory)
+                patterns = values.get("test_paths", [])
+                if not isinstance(patterns, list) or any(
+                    not isinstance(p, str) or not p.strip() or any(c in p for c in "\\:\x00")
+                    or any(part.lower() in ("", ".", "..", ".git") for part in p.split("/"))
+                    or p in ("*", "**", "**/*") for p in patterns
+                ):
+                    raise ValueError(f"{entry}.test_paths 需要限定测试文件的相对路径 glob 数组")
                 entries[key] = Repository(
+                    test_paths=tuple(patterns),
                     id=key,
                     description=_string(values, "description", entry),
                     role=_string(values, "role", entry),

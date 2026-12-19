@@ -22,3 +22,4 @@ class Trigger:
     labels: list[dict] = field(default_factory=list)
     workspace_kind: str | None = None
     merge_mode: str = "review"
+    criteria_draft: str = ""

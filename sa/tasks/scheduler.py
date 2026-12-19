@@ -47,13 +47,17 @@ class Scheduler:
             nonlocal has_work
             # 线程成功启动后才领取任务，线程资源不足时任务会保留在队列。
             try:
-                work = None if self._stopping.is_set() else self.service.claim(allow_new=True)
+                owner = self.service
+                work = None if self._stopping.is_set() else owner.claim(allow_new=True)
+                if work is None and not self._stopping.is_set() and getattr(owner, "verification", None):
+                    owner = owner.verification
+                    work = owner.claim()
                 has_work = work is not None
             finally:
                 claimed.set()
             if work is not None:
                 try:
-                    self.service.execute(work)
+                    owner.execute(work)
                 finally:
                     self.wake()
 

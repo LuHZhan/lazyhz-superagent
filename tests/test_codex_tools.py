@@ -34,6 +34,9 @@ def tool(request_id=700, call_id='call-1'):
     params = {'threadId':session, 'turnId':turn, 'callId':call_id,
               'tool':'workspace_read', 'arguments':{'path':'README.md'}}
     if mode == 'unknown': params['tool'] = 'unregistered'
+    if mode == 'verification':
+        params['tool'] = 'device_screenshot'
+        params['arguments'] = {}
     if mode == 'wrong_thread': params['threadId'] = 'someone-else'
     if mode == 'wrong_turn': params['turnId'] = 'previous-turn'
     if mode == 'namespace': params['namespace'] = 'unexpected'
@@ -76,12 +79,16 @@ for line in sys.stdin:
     elif method in ('thread/start', 'thread/resume'):
         resumed = method == 'thread/resume'
         assert params['sandbox'] == 'read-only' and params['approvalPolicy'] == 'never'
-        assert '只通过本轮提供的 SA 工作区工具' in params['developerInstructions']
+        if mode == 'verification':
+            assert params['developerInstructions'] == '只执行本次场景验证'
+        else:
+            assert '只通过本轮提供的 SA 工作区工具' in params['developerInstructions']
         if resumed:
             assert 'dynamicTools' not in params
         else:
             definitions = params['dynamicTools']
-            assert len(definitions) == 1 and definitions[0]['name'] == 'workspace_read'
+            assert len(definitions) == 1 and definitions[0]['name'] == (
+                'device_screenshot' if mode == 'verification' else 'workspace_read')
             assert definitions[0]['type'] == 'function'
         reply({'thread':{'id':session}, 'modelProvider':'openai'})
     elif method == 'mcpServerStatus/list':
@@ -197,6 +204,17 @@ class CodexToolsTests(unittest.TestCase):
         self.assertNotEqual(self.tools.thread_ids[0], threading.get_ident())
         self.assertEqual(self.tools.finishes, [self.task])
         self.assertEqual(self.saved, [("tool-session",), ("tool-session", "tool-turn")])
+
+    def test_verification_screenshot(self):
+        self.task["verificationPrompt"] = "只执行本次场景验证"
+        self.tools.specs = [dict(DEFINITION, name="device_screenshot",
+                                 inputSchema={"type": "object", "properties": {}, "required": []})]
+        with patch.object(self.tools, "call", return_value={"id": "proof", "image": b"png"}):
+            response = json.loads(self.run_peer("verification").text)[0]
+        self.assertTrue(response["success"])
+        text, image = response["contentItems"]
+        self.assertEqual(json.loads(text["text"]), {"id": "proof"})
+        self.assertEqual(image, {"type": "inputImage", "imageUrl": "data:image/png;base64,cG5n"})
 
     def test_dynamic_tools_enable_host_without_enabling_native_tools(self):
         args = self.worker._argv()

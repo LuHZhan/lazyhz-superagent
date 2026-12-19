@@ -133,6 +133,8 @@ class EventDAO:
     def get_next_ready(db: sqlite3.Connection, allow_new: bool) -> sqlite3.Row | None:
         return db.execute("""SELECT e.* FROM events e JOIN tasks t ON e.task_id=t.id WHERE e.state='ready'
                            AND t.status='queued' AND t.stage='work' AND t.run_id IS NULL
+                           AND NOT EXISTS (SELECT 1 FROM verification_runs v WHERE v.task_id=t.id
+                                           AND v.status IN ('running','failed_execution','inconclusive'))
                            AND (? OR e.priority=1) ORDER BY e.priority DESC,e.rowid LIMIT 1""",
                           (allow_new,)).fetchone()
 

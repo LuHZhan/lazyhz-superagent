@@ -19,6 +19,8 @@ remote_url = "https://example.coding.net/p/novel/d/editor-web/git"
 base_branch = "dev/personal"
 # 对应 .sa/environments.toml 中的环境 ID；工具链版本由环境配置决定。
 environment = "default"
+# 任务可读且未明确禁写时，开启编码测试节点写入即可在下列范围补测试。省略或 [] 时只读。
+# test_paths = ["tests/**", "src/**/*.test.ts", "src/**/*.test.tsx"]
 
 [projects.xnarrator-online.repositories.novel-agent]
 description = "Novel 生成服务，Python Agent 和任务处理"
@@ -27,3 +29,4 @@ clone_path = 'E:\SA-Repos\novel-agent'
 remote_url = "https://example.coding.net/p/novel/d/novel-agent/git"
 base_branch = "dev/personal"
 environment = "default"
+# test_paths = ["tests/**"]

@@ -62,7 +62,7 @@ def runtime_settings(env, project_root: Path) -> dict[str, str]:
     """Read only documented keys; OAuth credentials never come from project env files."""
     names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
              "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
-             "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
+             "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED", "SA_VERIFY_ADB_SERIAL")
     settings = dict(env)
     settings.update({key: value for key, value in project_values(env, project_root, *names).items() if value})
     if settings.get("SA_CODEX_HOME"):
@@ -136,6 +136,9 @@ class Application:
                     worktree_enabled=env.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes"),
                 )
                 self.workers.tools = self.workspace_tools
+            from .verification.engine import Verification
+            self.service.verification = Verification(self.service, project_root / ".sa" / "verification-skills",
+                                                     self.workspace_tools, env.get("SA_VERIFY_ADB_SERIAL"))
             self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
             self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root,
@@ -161,12 +164,13 @@ class Application:
         self.source_error = ""
 
     def create_local_task(self, *, event_id: str, project: str, title: str,
-                          instruction: str, description: str = "") -> str:
+                          instruction: str, description: str = "", criteria_draft: str = "") -> str:
         if self.mode != "worker" or project not in {item["id"] for item in self.local_projects}:
             raise ValueError("请从当前后台配置的仓库项目中选择；本地创建仅适用于真实 Worker 模式")
         trigger = Trigger(source="local", source_instance="local:" + project, event_id=event_id,
                           thread_id="local:" + event_id, issue="LOCAL-" + event_id,
-                          title=title, actor_id="owner", content=instruction, description=description)
+                          title=title, actor_id="owner", content=instruction, description=description,
+                          criteria_draft=criteria_draft)
         task_id = self.inputs.accept(trigger)
         self.scheduler.wake()
         return task_id
@@ -224,6 +228,7 @@ class Application:
     def close(self) -> None:
         self._stop.set()
         self.scheduler.stop()
+        self.service.verification.close()
         if self.source:
             self.source.close()
         if self._poller:
