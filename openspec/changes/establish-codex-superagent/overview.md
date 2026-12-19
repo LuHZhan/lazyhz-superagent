@@ -2,6 +2,10 @@
 
 > 人类阅读主入口已升级为离线 HTML：[打开人类总览（overview.human.html）](overview.human.html) · `synced_from: c81242f + 当前工作区 diff（2026-12-16 增量同步）`
 
+## 仓库测试方案与资源管理（2026-12-18，设计已确认）
+
+[Human 总览](repository-verification-plans/overview.human.html) · [三层 AI 文档入口](design.md#repository-verification-plans) · [交互 Mock](../../../public/mock/verification-plans.html)。正式接入待实现。
+
 ## 工作台与 Trace 近期更新（2026-12-16，本地工作区待提交）
 
 本节按当前工作区代码与规格改动增量同步，尚未在本次会话中统一跑回归验证。

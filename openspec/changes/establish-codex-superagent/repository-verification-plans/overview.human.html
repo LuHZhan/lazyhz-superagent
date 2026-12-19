@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>仓库测试方案与资源管理 · LazyHz SuperAgent</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-soft: #f1f4f8;
+      --code-bg: #f8fafc;
+      --text: #1b2430;
+      --text-muted: #5a6778;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --warn-border: #fde68a;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+      --radius: 14px;
+      --tok-kw: #7c3aed;
+      --tok-fn: #1d4ed8;
+      --tok-key: #0369a1;
+      --tok-str: #15803d;
+      --tok-num: #c2410c;
+      --tok-com: #64748b;
+      --tok-type: #0f766e;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f141c;
+      --surface: #171e29;
+      --surface-soft: #1f2937;
+      --code-bg: #111824;
+      --text: #e6edf6;
+      --text-muted: #9aa7ba;
+      --border: #2a3547;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --accent-border: rgba(96, 165, 250, 0.3);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --ok-border: rgba(74, 222, 128, 0.3);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.3);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --tok-kw: #c084fc;
+      --tok-fn: #60a5fa;
+      --tok-key: #38bdf8;
+      --tok-str: #4ade80;
+      --tok-num: #fb923c;
+      --tok-com: #7f8ea3;
+      --tok-type: #2dd4bf;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .meta-tags {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+    .badge-neutral { background: var(--surface); color: var(--text-muted); border: 1px solid var(--border); }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button, .top-link {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 12px;
+      font-size: 13px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+
+    button:hover, .top-link:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px 18px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      line-height: 1.3;
+    }
+
+    .hero-desc {
+      margin: 0 0 18px;
+      color: var(--text-muted);
+      font-size: 14.5px;
+    }
+
+    /* 三层 Tab 导航 */
+    .tab-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      background: var(--surface-soft);
+      padding: 6px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 10px 14px;
+      border-radius: 9px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: var(--text-muted);
+    }
+
+    .tab-btn strong {
+      font-size: 14.5px;
+      color: var(--text);
+    }
+
+    .tab-btn span {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .tab-btn.is-active {
+      background: var(--surface);
+      border-color: var(--accent-border);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+    }
+
+    .tab-btn.is-active strong {
+      color: var(--accent);
+    }
+
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.is-active {
+      display: block;
+    }
+
+    .print-tab-title {
+      display: none;
+      margin: 20px 0 10px;
+      font-size: 20px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 17.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .num {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    p { margin: 0 0 12px; font-size: 14.5px; }
+    p:last-child { margin-bottom: 0; }
+    .muted { color: var(--text-muted); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+
+    .box h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+
+    .box p, .box ul {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--text-muted);
+    }
+
+    .box ul {
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .box strong { color: var(--text); }
+
+    .flow-strip {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-weight: 600;
+      font-size: 14px;
+      margin: 10px 0 14px;
+      text-align: center;
+      letter-spacing: 0.02em;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.8px;
+      margin: 10px 0 12px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-soft);
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    .callout {
+      background: var(--accent-soft);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 13px 16px;
+      margin: 12px 0;
+      font-size: 14px;
+    }
+
+    .callout-warn {
+      background: var(--warn-soft);
+      border-left-color: var(--warn);
+    }
+
+    .link-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .link-btn {
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      transition: all 0.15s ease;
+    }
+
+    .link-btn:hover {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    pre {
+      margin: 10px 0;
+      padding: 14px 16px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+      font-size: 12.8px;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.92em;
+      background: var(--surface-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+    }
+
+    .tok-kw { color: var(--tok-kw); font-weight: 600; }
+    .tok-fn { color: var(--tok-fn); font-weight: 600; }
+    .tok-key { color: var(--tok-key); font-weight: 600; }
+    .tok-str { color: var(--tok-str); }
+    .tok-num { color: var(--tok-num); }
+    .tok-com { color: var(--tok-com); font-style: italic; }
+    .tok-type { color: var(--tok-type); font-weight: 600; }
+
+    .checklist {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+    }
+
+    .diagram-wrap {
+      overflow-x: auto;
+      padding: 6px 2px 2px;
+    }
+
+    .diagram-wrap svg {
+      width: 100%;
+      min-width: 760px;
+      height: auto;
+      display: block;
+    }
+
+    .svg-label {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      fill: var(--text);
+    }
+
+    .svg-muted {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      fill: var(--text-muted);
+    }
+
+    .source-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      margin-top: 14px;
+    }
+
+    .source-bar a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    .source-bar a:hover { text-decoration: underline; }
+
+    /* 架构问答折叠卡片 */
+    .qa-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    details.qa-item {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 16px;
+    }
+
+    details.qa-item[open] {
+      border-color: var(--accent-border);
+      background: var(--surface);
+    }
+
+    details.qa-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14.5px;
+      list-style: none;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    details.qa-item summary::-webkit-details-marker { display: none; }
+
+    .qa-q {
+      color: var(--accent);
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    .qa-answer {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 14px;
+      color: var(--text);
+      line-height: 1.72;
+    }
+
+    .qa-a {
+      color: var(--ok);
+      font-weight: 800;
+      margin-right: 6px;
+    }
+
+    @media (max-width: 760px) {
+      .tab-bar, .grid-2 { grid-template-columns: 1fr; }
+      section.card, .hero { padding: 18px 16px; }
+    }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .actions, .tab-bar { display: none; }
+      .tab-panel { display: block !important; }
+      .print-tab-title { display: block; }
+      section.card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+    .card, .hero, .source-bar { overflow-wrap: anywhere; }
+    pre code { overflow-wrap: normal; }
+    @media print {
+      pre, pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+      details.qa-item { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="topbar">
+      <div class="meta-tags">
+        <span class="badge badge-accent">LazyHz SuperAgent</span>
+        <span class="badge badge-ok">首版设计已确认</span>
+        <span class="badge badge-warn">正式接入待实现</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-18</span>
+      </div>
+      <div class="actions">
+        <a class="top-link" href="../overview.human.html">项目总览</a>
+        <a class="top-link" href="../../../../public/mock/verification-plans.html">打开交互 Mock</a>
+        <button type="button" id="themeBtn">切换深色</button>
+        <button type="button" onclick="window.print()">打印 / 存为 PDF</button>
+      </div>
+    </div>
+    <header class="hero">
+      <h1>仓库测试方案与资源管理</h1>
+      <p class="hero-desc">同一个仓库只需配置一次。每次处理缺陷时，按任务选用需要的方案，由 SA 准备运行环境和设备。</p>
+      <div class="tab-bar" role="tablist" aria-label="文档层次切换">
+        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="product" id="btn-product" aria-controls="tab-product">
+          <strong>1. 产品需求</strong><span>如何配置方案，如何在任务里选用</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="architecture" id="btn-architecture" aria-controls="tab-architecture">
+          <strong>2. 架构设计</strong><span>哪些资源共享，哪些按任务隔离</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="implementation" id="btn-implementation" aria-controls="tab-implementation">
+          <strong>3. 技术实现</strong><span>从配置文件到 MuMu 的连接过程</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="tab-product" class="tab-panel is-active" role="tabpanel" aria-labelledby="btn-product">
+      <h2 class="print-tab-title">第一部分 · 产品需求</h2>
+      <section class="card" id="sec-product-setup">
+        <h2><span class="num">1</span>在 SA 里为仓库准备方案</h2>
+        <div class="grid-2">
+          <div class="box">
+            <h3>测试资源</h3>
+            <p>登记 Docker 环境、Metro 服务、MuMu 实例和 Skill。编辑或停用前，可以查看谁在引用这项资源。</p>
+          </div>
+          <div class="box">
+            <h3>仓库配置</h3>
+            <p>在「仓库设置」核对默认环境、基线分支和可写测试路径。切到「测试方案」后，就能为这个仓库组合测试节点。</p>
+          </div>
+        </div>
+        <p class="callout">以 <strong>castloop-app</strong> 为例。三套方案都从编码测试开始，用到模拟器时再加上真实测试。</p>
+        <table>
+          <thead><tr><th>方案</th><th>执行顺序</th><th>适用场景</th></tr></thead>
+          <tbody>
+            <tr><td>基础测试</td><td>编码测试</td><td>快速回归</td></tr>
+            <tr><td>App 完整测试 <span class="badge badge-accent">示例默认</span></td><td>编码测试 → 真实测试</td><td>在 MuMu 上核对实际操作效果</td></tr>
+            <tr><td>发布前验收</td><td>编码测试 → 真实测试 → 人工验收</td><td>需要本人再核对一次</td></tr>
+          </tbody>
+        </table>
+        <p>可新建、复制、改名、设为默认、停用或删除方案。展开节点就能看到 Prompt、权限和所用资源。首个编码测试固定，后续还可加入自定义 Agent。</p>
+        <p class="muted">如果两个方案共用「真实测试」，编辑时默认只修改当前方案。勾选同步后，才一起更新列出的其他方案。</p>
+      </section>
+
+      <section class="card" id="sec-product-task">
+        <h2><span class="num">2</span>这次 Task 要测哪些仓库？</h2>
+        <div class="flow-strip">当前任务 → 测试 → 勾选仓库并选方案 → 确认受测版本和验收清单</div>
+        <p>只列出当前任务涉及的仓库。<strong>可以选多个仓库，每个仓库最多选一套方案。</strong>勾选仓库时带入默认方案，也可以切换。默认方案不会自动启动。</p>
+        <p>例如一次修复同时涉及 App 和 Web，可以先跑 App 完整测试，再跑 Web 方案。只选 App 时，确认页和结果页都会把 Web 标为未测试。</p>
+        <p>也可以从方案点「用于任务」，只替换对应仓库的选择。开发交接前可以先准备草稿。通过「本次调整」补充的测试重点只用于当前任务。</p>
+        <div class="callout">只做排查时可以选择「本次不测试」。确认后显示<strong>未测试</strong>，不创建验证运行，之后仍可补选。</div>
+      </section>
+
+      <section class="card" id="sec-product-status">
+        <h2><span class="num">3</span>哪些情况需要我处理？</h2>
+        <table>
+          <thead><tr><th>情况</th><th>下一步</th></tr></thead>
+          <tbody>
+            <tr><td>缺少 Skill 或资源已停用</td><td>保留草稿。按提示进入对应仓库和节点，修正配置后再开始。</td></tr>
+            <tr><td>MuMu 正被其他任务使用</td><td>显示「等待设备」。SA 在设备释放后自动继续。</td></tr>
+            <tr><td>无法确认应用加载的版本</td><td>暂停真实测试，显示缺少的版本信息。旧画面不能用作这次测试的依据。</td></tr>
+          </tbody>
+        </table>
+        <div class="link-row">
+          <a class="link-btn" href="../../../../public/mock/verification-plans.html">试用仓库配置与任务选择</a>
+          <a class="link-btn" href="../task-verification/overview.human.html#product">查看后续测试环节</a>
+        </div>
+        <div class="source-bar"><span>交互 Mock 仅使用示例数据，刷新即还原，不会启动设备。</span><a href="product.ai.md">product.ai.md</a></div>
+      </section>
+    </div>
+
+    <div id="tab-architecture" class="tab-panel" role="tabpanel" aria-labelledby="btn-architecture">
+      <h2 class="print-tab-title">第二部分 · 架构设计</h2>
+      <section class="card" id="sec-arch-boundary">
+        <h2><span class="num">1</span>仓库保存方案，Task 决定这次用哪套</h2>
+        <div class="flow-strip">SA 登记资源 → 仓库方案引用资源 → Task 选择方案 → SA 固定本次配置</div>
+        <p>SA 集中管理测试资源和各仓库的方案。业务仓库不用加文件。一个项目里的不同仓库可以共用同一个 Docker 环境，各自维护方案、默认值和测试可写路径。</p>
+        <p>Task 提供需求、验收清单和已交接的代码版本。SA 按仓库解析配置并核对权限，确认后保存这次实际使用的内容。只有运行到需要设备的节点，SA 才申请设备。</p>
+        <div class="callout">本模块负责选择方案、准备和释放资源。节点如何执行、证据怎么核验、何时算完成，沿用<a href="../task-verification/overview.human.html#architecture">测试环节的架构设计</a>。</div>
+      </section>
+
+      <section class="card" id="sec-arch-device">
+        <h2><span class="num">2</span>同一台 MuMu 如何测试不同 Task 的代码？</h2>
+        <div class="grid-2">
+          <div class="box">
+            <h3>应用从哪里加载代码</h3>
+            <p>每个 Task 用独立 Docker 容器运行 Metro。SA 把 MuMu 的应用端口转发到本次服务，确认应用加载了对应版本的 Bundle。</p>
+          </div>
+          <div class="box">
+            <h3>Agent 如何操作应用</h3>
+            <p>Skill 说明要测什么、需要哪些设备工具。SA 核对权限后提供点击、截图和查看日志等操作，并负责启动设备和建立连接。</p>
+          </div>
+        </div>
+        <p class="callout">设备操作和服务网络分开控制。即使 Agent 没有执行命令的权限，仍可使用获准的设备工具。普通测试容器保持离线。</p>
+        <p>正常结束、取消或启动失败时，SA 都只移除本次转发、回收本次 Metro 并释放设备。重启后先核对资源归属，避免打断其他任务。</p>
+      </section>
+
+      <section class="card" id="sec-arch-qa">
+        <h2><span class="num">3</span>架构问答（Q&amp;A）</h2>
+        <div class="qa-list">
+          <details class="qa-item" open>
+            <summary><span class="qa-q">Q1</span><span>你会怎么设计仓库测试方案？</span></summary>
+            <div class="qa-answer">把常用的测试步骤放在仓库方案里，把镜像、服务和设备放在 SA 的资源库里。Task 只选这次用到的方案，再补充本次要特别检查的内容。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q2</span><span>改了方案，会影响正在跑的任务吗？</span></summary>
+            <div class="qa-answer">不会。运行和历史记录都读取确认时保存的配置。新运行才会读取修改后的方案。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q3</span><span>只有一台 MuMu，所有测试都得排队吗？</span></summary>
+            <div class="qa-answer">不同 Task 可以同时跑编码测试。只有需要同一台 MuMu 的真实测试才会排队，防止一个任务的点击或截图混入另一个任务。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q4</span><span>为什么要保留每个仓库的节点分组？</span></summary>
+            <div class="qa-answer">App 和 Web 都有自己的编码测试，也各有自己的受测版本和授权。现有执行器只允许列表首位出现一次编码测试，直接拼接两套方案会被拒绝。分组交接方式待确定。</div>
+          </details>
+        </div>
+        <div class="source-bar"><span>资源的归属、并发与回收</span><a href="architecture.ai.md">architecture.ai.md</a></div>
+      </section>
+    </div>
+
+    <div id="tab-implementation" class="tab-panel" role="tabpanel" aria-labelledby="btn-implementation">
+      <h2 class="print-tab-title">第三部分 · 技术实现</h2>
+      <section class="card" id="sec-impl-references">
+        <h2><span class="num">1</span>从 App 完整测试找到对应资源</h2>
+        <p>仓库方案的 <code>default_plan = "app"</code> 指向 <code>plans.app</code>。其中的 <code>steps = ["code", "android"]</code> 决定先执行编码测试，再进行 Android 真实测试。</p>
+        <table>
+          <thead><tr><th>节点字段</th><th>SA 按 ID 查到的配置</th></tr></thead>
+          <tbody>
+            <tr><td><code>steps.code.environment</code></td><td>从 <code>environments.castloop-node</code> 读取 <code>image</code> 和资源配额。节点没指定环境时才用仓库默认值。</td></tr>
+            <tr><td><code>steps.code.write</code></td><td>写入开关受仓库授权约束。此例只允许在 <code>__tests__/**</code> 和 <code>tests/**</code> 内补测试。</td></tr>
+            <tr><td><code>steps.android.service</code></td><td>找到 <code>services.castloop-metro</code>，再通过它的 <code>environment</code> 找到同一个镜像。Metro 独立运行。</td></tr>
+            <tr><td><code>steps.android.device</code></td><td>找到 <code>devices.mumu-0</code>。SA 在 Windows 上按实例编号查询实际设备序列号。</td></tr>
+            <tr><td><code>steps.android.skill</code></td><td>读取 <code>mumu-app/SKILL.md</code>，核对角色、设备类型和允许使用的工具。</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">以下为拟接入的配置示例。文件由 SA 管理，镜像、目录和端口需按本机情况设置。</p>
+        <div class="qa-list">
+          <details class="qa-item">
+            <summary><span class="qa-q">1</span><span>仓库授权 · .sa/repositories.toml</span></summary>
+            <pre><code data-lang="toml">[projects.xnarrator-online.repositories.castloop-app]
+base_branch = "dev/1.12_branches"
+environment = "default"
+test_paths = ["__tests__/**", "tests/**"]</code></pre>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">2</span><span>方案和节点 · .sa/verification-plans/castloop-app.toml</span></summary>
+            <pre><code data-lang="toml">project = "xnarrator-online"
+repository = "castloop-app"
+default_plan = "app"
+
+[plans.app]
+name = "App 完整测试"
+steps = ["code", "android"]
+
+[plans.basic]
+name = "基础测试"
+steps = ["code"]
+
+[plans.release]
+name = "发布前验收"
+steps = ["code", "android", "review"]
+
+[steps.code]
+name = "编码测试"
+role = "coding_test"
+environment = "castloop-node"
+execute = true
+write = true
+prompt = "使用 Jest 运行相关回归测试，必要时补充测试用例。"
+
+[steps.android]
+name = "真实测试"
+role = "real_test"
+service = "castloop-metro"
+device = "mumu-0"
+skill = "mumu-app"
+package = "com.xverse.castloop"
+scheme = "exp+castloopapp"
+execute = false
+prompt = "重点检查 Android 上的界面与手势，保留关键步骤截图。"
+
+[steps.review]
+name = "人工验收"
+role = "human"
+prompt = "请结合操作记录与证据核对验收条件，并填写结论。"</code></pre>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">3</span><span>环境、服务和设备 · .sa/environments.toml</span></summary>
+            <pre><code data-lang="toml">[environments.castloop-node]
+image = "lazyhz/castloop-node:v1"
+python = "python3"
+cpus = 2
+memory_mb = 4096
+network = "none"
+
+[services.castloop-metro]
+environment = "castloop-node"
+driver = "expo_metro"
+container_port = 8081
+publish_host = "127.0.0.1"
+allow_outbound = false
+
+[devices.mumu-0]
+type = "android_mumu"
+root = 'E:\MuMu\MuMuPlayer'
+vm_index = 0
+adb_server_port = 5038</code></pre>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">4</span><span>设备工具 · .sa/verification-skills/mumu-app/SKILL.md</span></summary>
+            <pre><code data-lang="yaml">---
+id: mumu-app
+name: MuMu Android 应用测试
+roles: [real_test]
+requires_device: true
+device_type: android_mumu
+tools: [device_status, device_screenshot, device_ui_tree, device_action, device_logs]
+---
+打开指定应用，按任务验收条件进入相应页面。采集操作前后的截图，记录实际观察。</code></pre>
+          </details>
+        </div>
+      </section>
+
+      <section class="card" id="sec-impl-selection">
+        <h2><span class="num">2</span>Task 只记录这次选择</h2>
+        <p>本例按顺序选了 App 和 Web 两套方案。“重点检查英文长文案”只交给 App。数组为空时不创建验证运行。</p>
+        <pre><code data-lang="jsonc">{
+  "project": "xnarrator-online",
+  "selections": [
+    {
+      "repository_id": "castloop-app",
+      "plan_id": "app",
+      "supplement": "重点检查英文长文案。"
+    },
+    {
+      "repository_id": "react-web",
+      "plan_id": "web",
+      "supplement": ""
+    }
+  ]
+}</code></pre>
+        <p>开始前，SA 检查仓库授权和每条引用。确认后，随本次运行保存解析后的配置、镜像 ID、Skill 内容和对应的受测版本。设备序列号、端口和容器 ID 等到分配后再记。</p>
+      </section>
+
+      <section class="card" id="sec-impl-mumu">
+        <h2><span class="num">3</span>MuMu 怎样连到这次的 Metro？</h2>
+        <div class="flow-strip">MuMu 应用端口 8081 → ADB 反向转发 → 本机 127.0.0.1:18081 → 本次 Metro 容器端口 8081</div>
+        <p>这里的 <code>18081</code> 是示例中的动态端口，<code>5038</code> 是 ADB 服务端口。SA 获得设备使用权后建立转发，并检查应用是否加载了本次代码。结束时只撤销本次连接。</p>
+        <p>节点设置 <code>execute = false</code> 会关闭 Agent 的 <code>test_exec</code>。SA 仍可管理连接，Agent 可用 Skill 获准的设备工具操作应用。</p>
+        <div class="callout callout-warn"><strong>待确定</strong> · 多仓库分组如何交给现有执行器，后续补测提交如何影响先前结果。设备侧还需联调版本核对方式，以及原生依赖变化时匹配 APK 的提供与安装方式。</div>
+        <div class="source-bar"><span>配置、交接和设备连接示例</span><a href="implementation.ai.md">implementation.ai.md</a></div>
+      </section>
+    </div>
+  </div>
+  <script>
+    const tabs = ["product", "architecture", "implementation"];
+
+    function activateTab(name, updateHash) {
+      if (!tabs.includes(name)) name = "product";
+      tabs.forEach(t => {
+        const btn = document.getElementById("btn-" + t);
+        const panel = document.getElementById("tab-" + t);
+        const active = t === name;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        panel.classList.toggle("is-active", active);
+      });
+      if (updateHash) {
+        history.replaceState(null, "", "#" + name);
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => activateTab(btn.dataset.tab, true));
+    });
+
+    function openAnchor() {
+      const hash = location.hash.slice(1);
+      const section = document.getElementById(hash);
+      const panel = section?.closest(".tab-panel");
+      if (panel) {
+        activateTab(panel.id.slice(4), false);
+        section.scrollIntoView();
+      } else {
+        activateTab(hash, false);
+      }
+    }
+    openAnchor();
+    window.addEventListener("hashchange", openAnchor);
+
+    let collapsed = [];
+    window.addEventListener("beforeprint", () => {
+      collapsed = Array.from(document.querySelectorAll("details:not([open])"));
+      collapsed.forEach(item => { item.open = true; });
+    });
+    window.addEventListener("afterprint", () => {
+      collapsed.forEach(item => { item.open = false; });
+    });
+
+    const themeBtn = document.getElementById("themeBtn");
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+      themeBtn.textContent = isDark ? "切换深色" : "切换浅色";
+    });
+
+    // 轻量离线语法高亮（单趟分词，零外部依赖，自适应浅/深色）
+    function escHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function highlightCode(text, lang) {
+      const pattern = lang === "jsonc"
+        ? /(\/\/[^\n]*)|("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|\b(\d+(?:\.\d+)?)\b/g
+        : lang === "toml" || lang === "yaml"
+        ? /(#[^\n]*)|("(?:\\.|[^"\\])*")|(\[[^\]]+\])|^([a-zA-Z_][\w-]*)(\s*[=:])|\b(true|false)\b/gm
+        : /(#[^\n]*)|("(?:\\.|[^"\\])*")|\b(def|for|in|if|elif|else|with|as|return|raise|assert|continue|break|and|or|not|is|None|True|False)\b|\b(TestPlan|StepState|StepConfig|ExecutionError|RejectOutput|bool|list|set)\b|\b([a-zA-Z_]\w*)(?=\s*\()|\b(\d+(?:\.\d+)?)\b/g;
+
+      let out = "";
+      let lastIndex = 0;
+      for (const m of text.matchAll(pattern)) {
+        if (m.index > lastIndex) {
+          out += escHtml(text.slice(lastIndex, m.index));
+        }
+        if (lang === "jsonc") {
+          const [, com, str, colon, kw, num] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str && colon) out += `<span class="tok-key">${escHtml(str)}</span>${escHtml(colon)}`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+          else if (num) out += `<span class="tok-num">${escHtml(num)}</span>`;
+        } else if (lang === "toml" || lang === "yaml") {
+          const [, com, str, section, key, sep, kw] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (section) out += `<span class="tok-type">${escHtml(section)}</span>`;
+          else if (key) out += `<span class="tok-key">${escHtml(key)}</span>${escHtml(sep)}`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+        } else {
+          const [, com, str, kw, typ, fn, num] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+          else if (typ) out += `<span class="tok-type">${escHtml(typ)}</span>`;
+          else if (fn) out += `<span class="tok-fn">${escHtml(fn)}</span>`;
+          else if (num) out += `<span class="tok-num">${escHtml(num)}</span>`;
+        }
+        lastIndex = m.index + m[0].length;
+      }
+      if (lastIndex < text.length) {
+        out += escHtml(text.slice(lastIndex));
+      }
+      return out;
+    }
+
+    document.querySelectorAll("pre code[data-lang]").forEach(el => {
+      el.innerHTML = highlightCode(el.textContent, el.dataset.lang);
+    });
+  </script>
+</body>
+</html>

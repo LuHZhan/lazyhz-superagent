@@ -1,5 +1,12 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+<a id="repository-verification-plans"></a>
+## 仓库测试方案与资源管理
+
+2026-12-18 · 首版设计已确认，正式接入待实现。涵盖仓库方案管理、Task 选用方案，以及 Docker、Metro、MuMu 与 Skill 的关联。
+
+[产品需求](repository-verification-plans/product.ai.md) · [架构设计](repository-verification-plans/architecture.ai.md) · [技术实现](repository-verification-plans/implementation.ai.md) · [Human 总览](repository-verification-plans/overview.human.html) · [交互 Mock](../../../public/mock/verification-plans.html)
+
 <a id="task-verification"></a>
 ## 串行测试阶段文档入口（VERIFY-01—09）
 
