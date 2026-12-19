@@ -1,0 +1,1315 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>仓库测试方案 · LazyHz SuperAgent</title>
+<style>
+/* 与工作台侧栏和 Trace 保持相同的颜色、字号及间距，原型仍可离线单独打开。 */
+:root{
+  color-scheme:light; --bg:#f6f8fc; --paper:#fff; --ink:#202a43; --text:#526079; --muted:#728099;
+  --label:#68758b; --annotation:#8b97ac; --line:#e4e9f2; --edge:#d5deed; --hover:#f3f6fc;
+  --soft:#f6f8fc; --tint:#eef2ff; --blue:#4d6bfe; --brand:#4d6bfe; --green:#168361;
+  --amber:#99681c; --red:#c23f54; --violet:#7955cb; --dots:#dfe5f1;
+  --side:236px; --gutter:28px; --mono:Consolas,"SFMono-Regular",monospace;
+  font:13px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+}
+:root.dark{
+  color-scheme:dark; --bg:#11151e; --paper:#191f2c; --ink:#ebeff7; --text:#ccd5e9; --muted:#aab5c9;
+  --label:#aab5c9; --annotation:#9baac6; --line:#303b50; --edge:#3a4660; --hover:#242d40;
+  --soft:#202737; --tint:#273354; --blue:#a5b4ff; --brand:#525dbb; --green:#7bd0b7;
+  --amber:#f0bf72; --red:#ff8b99; --violet:#c4aaff; --dots:#313f5f;
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,h4,p,pre,dl,dd{margin:0}
+body{background:var(--bg);color:var(--ink)}
+button,input,select,textarea{font:inherit;color:inherit;border:0;background:none;margin:0;padding:0}
+button,select,summary,label:has(input[type=checkbox]){cursor:pointer}
+button:disabled{opacity:.43;cursor:not-allowed}
+button{transition:background .15s,color .15s,border-color .15s}
+button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;vertical-align:middle}
+code,.mono{font:12px/1.55 var(--mono);overflow-wrap:anywhere}
+small,.small{font-size:11px;line-height:1.55}
+p,.dim,small{color:var(--muted)}
+h1,h2,h3,b,strong{font-weight:650}
+h1{font-size:clamp(21px,2vw,26px);font-weight:700;line-height:1.35;letter-spacing:-.025em;overflow-wrap:anywhere}
+h2,h3{font-size:14px;letter-spacing:-.015em}
+h2 svg,h3 svg{width:15px;height:15px}
+hr{height:1px;border:0;margin:15px 0;background:var(--line)}
+[hidden]{display:none!important}
+.row,.btn,.icon,.link,.mark,.tag,.nav,.trail,.tab,.stage,.pill,.kv dd,.check,.bar,.stepper,.filetab{display:flex;gap:8px;align-items:center}
+.row>*{min-width:0}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.tight{gap:5px}.gap{gap:14px}.wrap{flex-wrap:wrap}.push{margin-left:auto}.grow{flex:1;min-width:0}
+.clip{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.blue{color:var(--blue)}.green{color:var(--green)}.amber{color:var(--amber)}.red{color:var(--red)}.violet{color:var(--violet)}
+.btn,.icon,.link,.mark,.pill,.tab,.filetab{justify-content:center}
+.btn,.icon,.link,.tab,.filetab,.tag{white-space:nowrap;flex-shrink:0}
+.btn,.field,select{background:var(--paper);border:1px solid var(--edge);border-radius:7px;padding:0 10px;min-height:32px;font-size:12px}
+.btn{font-weight:500;gap:6px}
+.btn svg{width:16px;height:16px}
+.link svg,small svg,.pill svg,.meta svg,.btn.sm svg{width:13px;height:13px}
+.btn:hover:enabled,select:hover:enabled{background:var(--hover)}
+.btn.primary{color:#fff;background:var(--brand);border-color:transparent}
+.btn.primary:hover:enabled{filter:brightness(.92)}
+.btn.subtle{background:var(--tint);color:var(--blue)}
+.btn.sm{min-height:26px;padding:0 8px;font-size:11px}
+.btn.danger{background:var(--red);color:var(--paper);border-color:var(--red)}
+.icon{width:32px;height:32px;border-radius:8px;color:var(--muted)}
+.icon:hover:enabled,.nav:not(.on):hover,.taskLink:hover,.choice:hover{background:var(--hover);color:var(--ink)}
+.link{gap:5px;color:var(--blue);font-size:11px}
+.link:hover:enabled{text-decoration:underline}
+.link.red,.icon.red{color:var(--red)}
+.mark{background:var(--tint);color:var(--blue);width:29px;height:29px;border-radius:8px;flex-shrink:0}
+.mark svg{width:15px;height:15px}
+.mark.violet{color:var(--violet);background:color-mix(in srgb,var(--violet) 10%,var(--paper))}
+.mark.green{color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--paper))}
+.mark.amber{color:var(--amber);background:color-mix(in srgb,var(--amber) 10%,var(--paper))}
+.mark.mini{width:32px;height:32px;border-radius:8px}.mark.mini svg{width:17px;height:17px}
+.tag,.pill{width:fit-content;gap:5px;padding:3px 8px;border-radius:20px;background:color-mix(in srgb,currentColor 12%,var(--paper));font-size:10px;font-weight:600}
+.tag svg{width:13px;height:13px}
+.tag.flat{border-radius:4px;padding:1px 5px;font-weight:500}
+.pill{color:var(--text);border:1px solid var(--line);background:var(--soft);padding:3px 7px;border-radius:5px;font-size:11px;font-weight:500}
+.dot{width:5px;height:5px;flex:none;border-radius:50%;background:currentColor}
+
+/* 工作台 */
+aside{width:var(--side);position:fixed;inset:0 auto 0 0;background:var(--paper);border-right:1px solid var(--line);padding:24px 12px 16px;display:flex;flex-direction:column;overflow:auto;z-index:5}
+aside>*{flex:none}
+.brand{padding:0 7px;gap:10px;letter-spacing:-.5px;font-weight:750;font-size:17px}
+.brand .mark{width:32px;height:32px;border-radius:10px;color:white;background:#4d6bfe;box-shadow:0 4px 9px #4d6bfe20}
+.brand svg{width:23px;height:23px}
+.brand small{display:block;margin-top:-3px;font-size:10px;letter-spacing:1.5px;font-weight:500}
+.navLabel{margin:23px 0 8px;padding-inline:12px;color:var(--label);font-size:10px;letter-spacing:1.4px}
+nav{display:grid;gap:5px;margin-bottom:18px}
+.nav{gap:12px;min-height:38px;padding:8px 12px;border-radius:9px;color:var(--label);font-size:12px}
+nav .on{background:var(--tint);color:var(--blue);font-weight:650}
+.listHead{margin:0 6px 8px}
+.listHead small{font:11px/1.5 var(--mono)}
+.railFilters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.railFilters button{padding:5px 0;border:1px solid transparent;border-radius:5px;color:var(--label);font:500 11px "Segoe UI","Microsoft YaHei",sans-serif;white-space:nowrap}
+.railFilters button:hover{background:var(--hover)}
+.railFilters [aria-pressed=true]{border-color:var(--line);background:var(--paper);color:var(--blue);box-shadow:0 1px 2px #243b660c;font-weight:650}
+.railFilters span{margin-left:2px;font:10px var(--mono)}
+.search{display:flex;align-items:center;gap:6px;min-width:0;padding:5px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--label)}
+.search svg{width:14px;height:14px}
+.search input{width:100%;min-width:0;color:var(--ink);font:12px "Segoe UI","Microsoft YaHei",sans-serif}
+.search input::placeholder{color:var(--label)}
+.search:focus-within{border-color:var(--blue)}
+.search input:focus-visible{outline:0}
+aside .search{margin:8px 0 6px}
+.taskList{flex:1;min-height:80px;padding:1px;overflow:auto;scrollbar-width:thin}
+.taskLink{display:grid;grid-template-columns:minmax(0,1fr) 12px;gap:4px 7px;width:100%;text-align:left;margin-bottom:4px;padding:8px;border:1px solid transparent;border-radius:8px}
+.taskLink.on{border-color:color-mix(in srgb,var(--blue) 18%,var(--paper));background:var(--tint)}
+.taskLink b{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;font-size:12px;line-height:1.42}
+.taskLink small{gap:7px;flex-wrap:wrap}
+.taskLink code{font-size:11px}
+.taskLink>svg{grid-area:1/2/3/3;align-self:center;width:12px;height:12px;color:var(--muted)}
+.taskLink.on>svg{color:var(--blue)}
+.empty{padding:24px 12px;color:var(--muted);text-align:center;font-size:12px}
+.railfoot{padding:8px 6px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
+.railfoot .row{gap:4px;margin-bottom:5px}
+.railfoot .link{color:var(--muted)}
+.railfoot [data-act=sidebar]{margin-left:auto}
+
+/* 任务模块导航与 Trace 内页标题分层，同一任务切换视图时保留任务编号。 */
+main{margin-left:var(--side)}
+#taskbar{background:var(--paper);container-type:inline-size}
+.taskHeader{width:min(768px,calc(100% - 48px));margin-inline:auto;padding:12px 0 6px;flex-wrap:wrap;border-bottom:1px solid var(--line);color:var(--text)}
+@container (min-width:1280px){
+  .taskHeader{margin-inline-start:calc((100% - 768px) / 4 - 43px)}
+}
+.taskHeader .tag{font-size:12px;font-weight:500;padding:2px 8px}
+.taskHeader .link{padding:5px 6px;color:var(--text);font-size:12px}
+.taskHeader .link:hover{background:var(--hover);border-radius:6px;text-decoration:none}
+.taskHeader svg{width:16px;height:16px}
+.segment{background:var(--bg);border:1px solid var(--edge);border-radius:10px;display:flex;padding:3px;margin-left:18px}
+.segment button{border-radius:7px;width:56px;min-height:34px;padding:4px;color:var(--text);font-size:12px;font-weight:550}
+.segment button.on{background:var(--paper);color:light-dark(#5e6ad2,#9ca4ff);box-shadow:0 1px 4px #243b661a;font-weight:700}
+.segment button:hover{color:var(--blue)}
+.content{max-width:1800px;margin-inline:auto;padding:0 var(--gutter) 24px}
+.trail{min-height:65px;gap:10px;border-bottom:1px solid var(--line);color:var(--annotation);font-size:11px}
+.trail svg{width:12px;height:12px}
+.trail .icon{display:none;margin-left:-7px}
+.trail .icon svg{width:16px;height:16px}
+body.closed .trail .icon{display:flex}
+.trail b{color:var(--text);font-weight:550}
+.trail .home:hover{color:var(--blue)}
+.mast{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:15px;margin:23px 0 18px}
+.mast>div:first-child{min-width:0}
+.eyebrow{color:var(--annotation);margin-bottom:4px;font-size:10px;letter-spacing:1.8px}
+.meta{gap:9px;margin-top:6px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.meta code{font-size:11px}
+.separator{height:11px;width:1px;background:var(--edge);margin:0 4px}
+.meta>.separator{width:auto;height:auto;background:none;color:var(--edge);margin:0}
+.meta>.separator::before{content:"/"}
+.switchRepo{position:relative;display:flex;align-items:center;gap:8px;width:fit-content}
+.switchRepo select{opacity:0;position:absolute;inset:0;width:100%;height:100%;cursor:pointer}
+.switchRepo:focus-within{outline:2px solid var(--brand);outline-offset:4px;border-radius:8px}
+.switchRepo:hover h1{color:var(--blue)}
+.down{transform:rotate(90deg)}
+.tabs{display:flex;gap:22px;margin-bottom:16px;overflow:auto;scrollbar-width:thin;border-bottom:1px solid var(--line)}
+.tab{color:var(--muted);font-size:11px;gap:5px;padding:10px 0;border-bottom:2px solid transparent}
+.tab svg{width:13px;height:13px}
+.tab.on{color:var(--blue);font-weight:650;border-color:currentColor}
+.tab:hover{color:var(--blue)}
+.tab:focus-visible{outline-offset:-2px}
+.count{font:10px var(--mono);background:var(--soft);color:var(--muted);border-radius:5px;padding:2px 6px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:11px;box-shadow:0 3px 12px #243b6603;min-width:0;overflow:hidden}
+.split,.pair,.detailGrid,.formgrid,.three{display:grid;align-items:start;gap:16px;min-width:0}
+.split{grid-template-columns:clamp(242px,20vw,292px) minmax(0,1fr)}
+.pair{grid-template-columns:minmax(0,7fr) minmax(338px,5fr)}
+.taskSetup{align-items:stretch}
+.taskSetup>.card{display:flex;flex-direction:column}
+.taskSetup .foot{margin-top:auto}
+.formgrid,.detailGrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.bar{justify-content:space-between;padding:10px 18px;min-height:50px;flex-wrap:wrap;border-bottom:1px solid var(--line);gap:8px}
+.bar>div{min-width:0}
+.pad{padding:16px 18px}
+.actions{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.plans{padding:8px}
+.plan{display:block;text-align:left;width:100%;border:1px solid transparent;border-radius:8px;padding:10px 11px}
+.plan+.plan{margin-top:3px}
+.plan:hover{background:var(--hover)}
+.plan.on,.lineStep.on{color:var(--blue);background:var(--tint);border-color:color-mix(in srgb,var(--blue) 18%,var(--paper))}
+.plan b{font-size:13px}.plan small{margin-top:4px}
+.plan small svg{width:13px;height:13px;color:var(--muted)}
+.plan>.row>svg{width:15px;height:15px}
+.hint{display:flex;align-items:flex-start;gap:7px;font-size:11px;color:var(--muted);line-height:1.7}
+.hint svg{height:14px;width:14px;margin-top:2px}
+.note{background:var(--soft);color:var(--text);padding:12px 14px;border-radius:9px}
+.note.amber{background:color-mix(in srgb,var(--amber) 8%,var(--paper));color:var(--amber)}
+.planFoot{border-top:1px solid var(--line);padding:11px 17px}
+.flow{background-color:color-mix(in srgb,var(--bg) 70%,var(--paper));background-image:radial-gradient(var(--dots) .85px,transparent 1px);background-size:17px 17px;border-bottom:1px solid var(--line)}
+.flowTop{padding:12px 18px 0;font-size:11px;color:var(--muted)}
+.flowTop>svg{width:15px;height:15px}
+.track{display:flex;align-items:center;width:max-content;min-width:100%;justify-content:center;padding:20px 22px 28px}
+.canvas{container-type:inline-size}
+.scroll{overflow:auto;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+.node{position:relative;width:clamp(148px,13vw,190px);padding:16px 12px 14px;background:var(--paper);border-radius:10px;border:1px solid var(--edge);box-shadow:0 2px 5px #203b6c08;display:flex;align-items:center;flex-direction:column;gap:4px}
+.node:hover{border-color:var(--blue)}
+.node.on{border-color:var(--blue);box-shadow:0 0 0 3px #4d6bfe18}
+.node.on b{color:var(--blue)}
+.node .index,.node>.corner{position:absolute;top:11px;color:var(--muted);font-size:11px}
+.node .index{left:14px}.node .corner{right:13px}
+.corner svg{width:15px;height:15px}
+.node .mark{margin-bottom:6px}
+.node b,.node small{max-width:100%}
+.node b{font-size:13px}
+.node small{font-size:11px}
+.connector{width:clamp(32px,4vw,72px);display:flex;align-items:center;color:var(--annotation)}
+.connector:before{content:"";background:currentColor;height:1.5px;flex:1}
+.connector svg{width:14px;height:14px;margin-left:-10px;stroke-width:2.5}
+@container (min-width:410px) and (max-width:600px){
+  .track:has(.node:nth-of-type(3)){padding-inline:8px}
+  .track:has(.node:nth-of-type(3)) .node{width:calc((100cqi - 76px) / 3);padding-inline:6px}
+  .track:has(.node:nth-of-type(3)) .connector{width:28px}
+}
+.kv{display:grid;grid-template-columns:94px minmax(0,1fr);gap:11px 12px;align-items:baseline;font-size:12px}
+.kv dt{color:var(--muted)}
+.kv dd{flex-wrap:wrap;overflow-wrap:anywhere}
+.kv button{max-width:100%;white-space:normal;text-align:left}
+.insetTitle{margin-bottom:13px}
+.soft{background:var(--soft);border-radius:7px;padding:12px;line-height:1.75;overflow-wrap:anywhere;color:var(--text);font-size:12px;white-space:pre-wrap}
+.foot{border-top:1px solid var(--line);padding:11px 18px;flex-wrap:wrap}
+summary{color:var(--blue);font-size:13px}
+details[open]>summary{margin-bottom:10px}
+.check{gap:8px;font-size:13px}
+input[type=checkbox]{accent-color:var(--brand);width:14px;height:14px;flex:none;cursor:pointer}
+input:disabled{cursor:not-allowed}
+.field,select,textarea{width:100%;min-width:0;text-align:left}
+select{padding:4px 8px}
+@supports (appearance:base-select){
+  select:not(#repo-select),select:not(#repo-select)::picker(select){appearance:base-select}
+  select>button{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;width:100%}
+  select::picker-icon{display:none}
+  select>button svg{width:13px;height:13px;color:var(--muted);rotate:90deg}
+  select:open>button svg{rotate:-90deg}
+  select:not(#repo-select)::picker(select){margin-block:4px;padding:4px;border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--ink);box-shadow:0 5px 16px #12182620}
+  option{gap:8px;min-height:26px;padding:4px 7px;border-radius:5px;font-size:12px}
+  option:is(:hover,:focus-visible){background:var(--hover)}
+  option:checked{background:var(--tint)}
+  option::checkmark{order:1;margin-left:auto;color:var(--blue)}
+}
+.field{padding:6px 9px}
+textarea.field{resize:vertical;min-height:85px;line-height:1.7}
+fieldset{border:0;padding:0;margin:0;min-width:0}
+.formlabel{display:block;font-size:13px;font-weight:600;margin-bottom:7px}
+.inputgroup small{display:block;margin-top:6px}
+.formgrid{gap:15px 14px}
+
+/* 资源概览与列表共用同一份状态。 */
+.stats{display:grid;grid-template-columns:1.03fr 1.1fr 1fr 1.2fr;gap:13px;margin-bottom:18px}
+.stat{padding:12px 17px;min-height:105px}
+.stat .row{color:var(--muted);gap:7px;font-size:11px}
+.stat svg{width:13px;height:13px}
+.stat strong{display:block;margin:8px 0;font-weight:600;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.8px}
+.stat em{font:400 13px "Segoe UI","Microsoft YaHei",sans-serif;color:var(--muted);margin-left:4px}
+.stat small{display:block;font-size:10px}
+.resourceTools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:0 18px;gap:0 14px;border-bottom:1px solid var(--line)}
+.resourceTools .tabs{margin:0;border:0;flex-wrap:wrap;gap:0 22px}
+.resourceTools .search{width:200px;gap:4px;padding:4px 7px;margin:6px 0;background:color-mix(in srgb,var(--soft) 72%,var(--paper))}
+.resourceTools .search input{font-size:11px;line-height:1.55}
+.resourceTools .search svg{width:12px;height:12px}
+.resline,.workline{padding:11px 18px;display:grid;gap:14px;align-items:center;grid-template-columns:minmax(170px,1fr) minmax(200px,1.4fr) minmax(85px,.42fr) 64px}
+.resline+.resline,.workline+.workline,.repoRow+.repoRow{border-top:1px solid var(--line)}
+.resline:not(.headrow):hover,.workline:hover{background:var(--hover)}
+.resline .row{gap:10px}
+.resline .mono{font-size:12px;color:var(--text)}
+.resline>*,.workline>*{min-width:0;overflow-wrap:anywhere}
+.resline .link{justify-self:start;font-size:12px}
+.headrow{font-size:14px;font-weight:550;background:var(--soft)}
+.workline{grid-template-columns:minmax(220px,1fr) minmax(140px,.52fr) 105px 72px}
+.meta>span.row{gap:6px}
+
+/* 任务中的仓库与可选方案 */
+.repoPicker{container-type:inline-size}
+.repoRow{display:grid;grid-template-columns:clamp(166px,31%,240px) minmax(0,1fr) 30px;align-items:center;gap:9px 12px;padding:15px 18px}
+.repoRow:has(.repoIdentity input:checked){background:color-mix(in srgb,var(--tint) 26%,var(--paper))}
+.repoIdentity{gap:10px;width:fit-content;max-width:100%}
+.repoIdentity input{appearance:none;width:15px;height:15px;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--muted) 38%,var(--line));border-radius:4px;background:var(--paper)}
+.repoIdentity:hover input{border-color:var(--blue)}
+.repoIdentity input:checked{border-color:var(--brand);background:var(--brand)}
+.repoIdentity input:checked:after{content:"";width:7px;height:4px;border:solid #fff;border-width:0 0 1.6px 1.6px;transform:translateY(-1px) rotate(-45deg)}
+.repoIdentity b{overflow-wrap:anywhere}
+.repoIdentity small{margin-top:3px;gap:4px}
+.repoIdentity code{font-size:11px}
+.repoRow>.icon{width:30px;height:30px}
+.repoRow>.icon svg{width:16px;height:16px}
+.planOptions{display:flex;flex-wrap:wrap;gap:7px}
+.planChoice{position:relative;display:inline-flex;align-items:center;gap:7px;min-height:32px;max-width:100%;padding:5px 11px;border:1px solid var(--edge);border-radius:7px;font-size:12px;font-weight:500;color:var(--text);background:var(--paper);overflow-wrap:anywhere}
+.planChoice:has(small){justify-content:space-between;min-width:min(138px,100%)}
+.planChoice input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.planChoice small{flex:none;padding:1px 5px;color:var(--label);background:var(--soft);border-radius:4px;font-size:10px}
+.planChoice:hover{border-color:var(--blue);color:var(--blue)}
+.planChoice:has(:checked){background:var(--tint);color:var(--blue);border-color:var(--blue)}
+.planChoice:has(:checked) small{background:var(--paper);color:inherit}
+.planChoice:has(:focus-visible){outline:2px solid var(--brand);outline-offset:2px}
+.repoRow .stepper,.repoRow .promptTag{grid-column:2/-1}
+.stepper{flex-wrap:wrap;gap:7px;color:var(--text);font-size:11px}
+.stepper .row{gap:5px;max-width:100%;overflow-wrap:anywhere}
+.stepper svg{width:13px;height:13px}
+.stepper>svg{color:var(--annotation)}
+.stepper .link{margin-left:auto}
+.promptTag{padding:8px 10px;border-radius:6px;background:var(--soft);color:var(--text);font-size:12px;overflow-wrap:anywhere}
+.promptTag.amber{color:var(--amber);background:color-mix(in srgb,var(--amber) 8%,var(--paper));display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+@container (max-width:610px){
+  .repoRow{column-gap:10px;padding-inline:14px}
+  .planOptions,.stepper{gap:6px}
+  .planChoice{padding-inline:8px}
+  .planChoice:has(small){min-width:min(132px,100%)}
+}
+@container (max-width:540px){
+  .repoRow{grid-template-columns:minmax(0,1fr) 30px;padding-block:13px}
+  .repoRow>.icon{grid-area:1/2}
+  .repoRow :is(.planOptions,.stepper,.promptTag){grid-column:1/-1}
+  .stepper{gap:4px}
+  .stepper .row{gap:3px}
+}
+@media(forced-colors:active){
+  .repoIdentity input{appearance:auto}
+  .planChoice:has(:checked){outline:2px solid Highlight}
+}
+.checkitem{display:flex;gap:8px;align-items:flex-start}
+.checkitem code{margin-top:7px;color:var(--muted);white-space:nowrap;font-size:12px}
+.checkitem .field{flex:1;min-height:32px;resize:none;field-sizing:content}
+.checkitem .icon{width:25px}
+.criteria{gap:10px}
+.startBar{padding:14px 18px;justify-content:space-between;margin-top:16px;flex-wrap:wrap}
+.lineStep{position:relative;padding:10px;display:flex;gap:10px;width:100%;border-radius:8px;text-align:left;align-items:center;color:var(--text)}
+.lineStep:hover{background:var(--hover)}
+.lineStep>b{min-width:0}
+.lineStep small{overflow-wrap:anywhere}
+.runlist{padding:10px}
+.runlist h3{margin:9px 12px;font-size:13px}
+.heroResult{display:flex;align-items:center;gap:12px;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:15px 20px;margin-bottom:18px}
+.heroResult p{font-size:13px}
+.progress{height:4px;border-radius:4px;background:var(--soft);overflow:hidden}
+.progress div{background:var(--green);height:100%}
+dialog{margin:auto;border:none;box-shadow:0 20px 80px #14213e28;padding:0;background:var(--paper);color:var(--ink);width:min(496px,95vw);max-width:none;max-height:min(92dvh,960px);border-radius:15px}
+dialog[open]{display:flex;flex-direction:column}
+dialog::backdrop{background:#1523405c}
+dialog.drawer{border-radius:16px 0 0 16px;margin:0 0 0 auto;width:min(530px,100vw);height:100dvh;max-height:none}
+dialog.wide{width:min(730px,100vw)}
+body:has(dialog[open]){overflow:hidden}
+dialog form{display:flex;min-height:0;flex-direction:column;flex:1}
+dialog .bar,dialog .foot{padding:13px 18px;flex-shrink:0}
+dialog .bar h2{font-size:16px}
+dialog .body{padding:17px 19px;overflow:auto;overscroll-behavior:contain}
+dialog.drawer .body{flex:1}
+dialog .foot{gap:8px}
+dialog .tabs{gap:19px;margin-bottom:0}
+dialog .soft code{font-size:12px}
+.choice{padding:13px 15px;text-align:left;border:1px solid var(--line);border-radius:10px;width:100%;color:var(--ink)}
+pre.codeblock{border-radius:10px;background:var(--soft);border:1px solid var(--line);font:13px/1.8 var(--mono);padding:16px 17px;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
+.codeblock b{color:var(--blue);font-weight:600}
+#notify{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);background:#202e48;color:white;max-width:90vw;box-shadow:0 4px 22px #19244021;border-radius:9px;padding:11px 19px;font-size:13px;z-index:12;width:max-content}
+#veil{display:none}
+.mobile{display:none}
+@media(min-width:981px){
+  body.closed aside{display:none}
+  body.closed main{margin-left:0}
+}
+@media(min-width:1600px){:root{--gutter:40px}}
+@media(max-width:1190px){
+  :root{--gutter:19px}
+  .split{grid-template-columns:226px minmax(0,1fr);gap:12px}
+  .stats{gap:9px}
+  .stat{padding-inline:13px}
+  .plan{padding-inline:9px}
+  .bar,.pad{padding-inline:16px}
+  .pair{grid-template-columns:minmax(0,1.2fr) minmax(306px,1fr);gap:14px}
+  .detailGrid{grid-template-columns:1fr}
+}
+@media(max-width:980px){
+  main{margin-left:0}
+  :root{--gutter:16px}
+  aside{display:none}
+  .trail .icon{display:flex}
+  body.show aside{display:flex}
+  body.show #veil{display:block;position:fixed;inset:0;background:#1c2a4555;z-index:4}
+  .mobile{display:flex}
+  .pair{grid-template-columns:minmax(0,1.4fr) minmax(296px,1fr)}
+}
+@media(max-width:780px){
+  .split,.pair,.three{grid-template-columns:minmax(0,1fr)}
+  .split>section.col{display:contents}
+  .split>section.col>.card:last-child{order:2}
+  .plans{display:flex;overflow:auto}
+  .plan{flex:none;width:192px}
+  .plan+.plan{margin:0 0 0 5px}
+  .planFoot,.headrow,.desktop{display:none}
+  .trail .push{display:block;font-size:0}
+  .trail .link{padding:5px 0}
+  .workline,.resline{grid-template-columns:minmax(0,1fr) auto;gap:10px}
+  .workline>:nth-child(2),.resline>:nth-child(2){grid-row:2;font-size:12px}
+  .workline>:nth-child(3),.resline>:nth-child(3){justify-self:end}
+  .workline>:nth-child(4),.resline>:nth-child(4){justify-self:end}
+  .taskHeader{width:calc(100% - 32px);padding:8px 0 4px;gap:6px}
+  .segment{margin-left:0}
+  .segment button{width:49px}
+  .trail{flex-wrap:wrap;gap:6px;min-height:48px}
+  .resourceTools{padding-inline:12px}
+  .resourceTools .tabs{gap:0 14px}
+  .resourceTools .search{width:100%;margin-bottom:10px}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  h1{font-size:22px}
+  .mast{margin:17px 0 15px;gap:13px}
+  .tabs{gap:18px;margin-bottom:15px}
+  .track{padding:19px 14px 26px}
+  .node{width:150px;padding-inline:9px}
+  .connector{width:33px}
+  .bar{padding:10px 15px}
+  .heroResult{flex-wrap:wrap}
+}
+@media(max-width:530px){
+  :root{--gutter:12px}
+  .taskHeader>.actions{margin:0}
+  .taskHeader .segment{order:1;margin-left:auto}
+  .resline{padding:11px 12px}
+  .resline .mono{font-size:11px}
+  .resline .link{justify-self:end}
+  .resourceTools .tabs{justify-content:space-between;width:100%;gap:0 8px}
+  .resourceTools .tab :is(svg,.count){display:none}
+  .formgrid{grid-template-columns:1fr}
+  .kv{grid-template-columns:78px minmax(0,1fr);gap:12px 8px}
+  .switchRepo + .meta .separator{display:none}
+  .meta .separator{margin:0 1px}
+  .meta>span.row{flex-basis:100%}
+  .node{width:136px}
+  .track{padding-inline:9px}
+  dialog .body,dialog .bar,dialog .foot{padding:15px}
+  .startBar{gap:15px}
+  .startBar>.actions{width:100%}
+  .startBar .primary{flex:1}
+}
+</style>
+</head>
+<body>
+<aside id="rail" aria-label="工作台导航"></aside>
+<button id="veil" data-act="sidebar" aria-label="关闭导航"></button>
+<main>
+  <div id="taskbar"></div>
+  <div class="content">
+    <header class="trail" id="trail"></header>
+    <div id="view"></div>
+  </div>
+</main>
+<dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+<div id="notify" role="status" hidden></div>
+<script>
+'use strict';
+// 单文件交互原型。图标取自现有 SA 的 public/verification.js 及 public/index.html。
+const icons = {"lock":"<path d=\"M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2M7 10V7a5 5 0 0 1 10 0v3M12 14v3\"/>","pen":"<path d=\"M14 5l5 5M4 16 16 4q2-2 4 0t0 4L8 20l-5 1z\"/>","plus":"<path d=\"M12 5v14M5 12h14\"/>","trash":"<path d=\"M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7\"/>","settings":"<path d=\"M3 6h4m4 0h10M3 18h10m4 0h4M9 4a2 2 0 1 1-.01 0M15 16a2 2 0 1 1-.01 0\"/>","grip":"<path d=\"M9 5v.5M15 5v.5M9 12v.5M15 12v.5M9 19v.5M15 19v.5\"/>","gauge":"<path d=\"M3 18a10 10 0 1 1 18 0M12 15l5-6M4 18h16\"/>","cube":"<path d=\"M5 7l7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5\"/>","puzzle":"<path d=\"M5 6h4V4a2.5 2.5 0 0 1 5 0v2h4v4h2a2.5 2.5 0 0 1 0 5h-2v4a2 2 0 0 1-2 2h-3v-2a2.5 2.5 0 0 0-5 0v2H5a2 2 0 0 1-2-2v-4h2a2.5 2.5 0 0 0 0-5H3V8a2 2 0 0 1 2-2Z\"/>","grid":"<rect x=\"4\" y=\"4\" width=\"6\" height=\"6\" rx=\"1.4\"/><rect x=\"14\" y=\"4\" width=\"6\" height=\"6\" rx=\"1.4\"/><rect x=\"4\" y=\"14\" width=\"6\" height=\"6\" rx=\"1.4\"/><rect x=\"14\" y=\"14\" width=\"6\" height=\"6\" rx=\"1.4\"/>","trace":"<path d=\"M5 3v18M5 7h7l4 5-4 5H5M16 12h5M5 5a2 2 0 1 0 .01 0M5 15a2 2 0 1 0 .01 0\"/>","flow":"<path d=\"M3 3h7v6H3zM14 15h7v6h-7zM10 6h7a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h7\"/>","map":"<path d=\"M9 3h6v6H9zM3 16h6v5H3zM15 16h6v5h-6zM12 9v3M6 16v-4h12v4\"/>","sidebar":"<path d=\"M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16\"/>","search":"<path d=\"M15.5 15.5l5 5 M18 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0\"/>","monitor":"<path d=\"M3 4h18v13H3zM12 17v4M8 21h8\"/>","arrow":"<path d=\"M9 6l6 6-6 6\"/>","moon":"<path d=\"M20.5 14a9 9 0 0 1-10.5-11A9 9 0 1 0 20.5 14Z\"/>","sun":"<path d=\"M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1\"/>","repo":"<path d=\"M6 3h13v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M4 19q0-2 2-2h13M9 3v7l2-2 2 2V3\"/>","branch":"<path d=\"M6 3v12M6 15a3 3 0 1 0 .01 0M18 3a3 3 0 1 0 .01 0M18 9q0 9-9 9\"/>","commit":"<path d=\"M17 12a5 5 0 1 0-10 0 5 5 0 1 0 10 0M2 12h5m10 0h5\"/>","reset":"<path d=\"M3 10a9 9 0 1 1 1 7M3 4v6h6\"/>","pause":"<path d=\"M8 5v14M16 5v14\"/>","play":"<path d=\"M6 4l13 8-13 8z\"/>","clock":"<path d=\"M12 2a10 10 0 1 0 .01 0M12 6v6l4 2\"/>","expand":"<path d=\"M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5\"/>","shrink":"<path d=\"M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5\"/>","code":"<path d=\"M7 7l-5 5 5 5M17 7l5 5-5 5M14.5 4l-5 16\"/>","layers":"<path d=\"M12 3l10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5\"/>","phone":"<path d=\"M8 2h8a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3M10 5h4m-3 14h2\"/>","scan":"<path d=\"M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4M2 12s4-5 10-5 10 5 10 5-4 5-10 5-10-5-10-5M14 12a2 2 0 1 0-4 0 2 2 0 0 0 4 0\"/>","user":"<path d=\"M10 3a4 4 0 1 0 .01 0M3 21v-2a6 5 0 0 1 6-5h2M14 17l2.5 2.5L22 14\"/>","locate":"<path d=\"M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 2v4m0 12v4M2 12h4m12 0h4M14 12a2 2 0 1 0-4 0 2 2 0 1 0 4 0\"/>","list":"<path d=\"M4 6l2 2 3-4m3 2h9M4 13l2 2 3-4m3 2h9M4 20h4m4 0h9\"/>","pass":"<path d=\"M12 2a10 10 0 1 0 .01 0M7.5 12l3 3 6-6\"/>","idle":"<path d=\"M12 3a9 9 0 1 0 .01 0\"/>","run":"<path d=\"M12 3a9 9 0 1 1-9 9\"/>","fail":"<path d=\"M12 2a10 10 0 1 0 .01 0M9 9l6 6m0-6-6 6\"/>","close":"<path d=\"M6 6l12 12M18 6 6 18\"/>","info":"<path d=\"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v6 M12 7v1\"/>","file":"<path d=\"M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h6\"/>","spark":"<path d=\"M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z\"/>","stop":"<path d=\"M6 6h12v12H6z\"/>","home":"<path d=\"M3 11l9-8 9 8 M5 10v10h5v-6h4v6h5V10\"/>","brand-cube":"<path d=\"m5 7 7-4 7 4v10l-7 4-7-4zM5 7l7 4 7-4M12 11v10M8.5 5l7 4v5\"/>","inbox":"<path d=\"M4 13 7 5h10l3 8v6H4zM4 13h5l1.5 2h3l1.5-2h5\"/>","panel":"<path d=\"M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3\"/>","filter":"<path d=\"M3 6h18 M6 12h12 M10 18h4\"/>","edit":"<path d=\"M4 16L16 4l4 4L8 20H4z M14 6l4 4\"/>","copy":"<rect x=\"8\" y=\"8\" width=\"12\" height=\"12\" rx=\"2\"/><path d=\"M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2\"/>","reply-again":"<path d=\"M4 11a8 8 0 1 1 2 7M4 5v6h6\"/>","tasks":"<path d=\"M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h4\"/>","shield":"<path d=\"M12 2l8 4v6c0 5-4 8-8 10-4-2-8-5-8-10V6z M8 12l3 3 5-6\"/>","nodes":"<path d=\"M6 6l12 6-12 6 M7 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M22 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M7 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0\"/>","server":"<path d=\"M3 3h18v7H3z M3 14h18v7H3z M6 7h2 M6 18h2\"/>","folder":"<path d=\"M3 6h6l2 2h10v12H3z\"/>","terminal":"<path d=\"M2 4h20v16H2z M6 8l3 3-3 3 M12 15h5\"/>","stars":"<path d=\"M9 3l2.1 5.9L17 11l-5.9 2.1L9 19l-2.1-5.9L1 11l5.9-2.1z M18 2v4 M16 4h4 M19 16v5 M16.5 18.5h5\"/>","next":"<path d=\"M9 5l7 7-7 7\"/>","appearance":"<circle cx=\"12\" cy=\"12\" r=\"8.5\"/><path d=\"M12 3.5a8.5 8.5 0 0 0 0 17Z\" fill=\"currentColor\"/>"};
+
+const $=s=>document.querySelector(s), view=$('#view'), dialog=$('#modal');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const copy=v=>structuredClone(v), entries=Object.entries, keys=Object.keys, vals=Object.values;
+const ico=(name,c='')=>`<svg aria-hidden="true" class="${c}" viewBox="0 0 24 24">${icons[name]}</svg>`;
+const mark=(i,c='')=>`<div class="mark ${c}">${ico(i)}</div>`;
+function btn(a,t,i='',c='btn',off=false,title=''){
+  return `<button type="button" data-act="${esc(a)}" class="${c}" ${title?`aria-label="${esc(title)}" title="${esc(title)}"`:''} ${off?'disabled':''}>${i?ico(i):''}${t}</button>`;
+}
+const ib=(a,i,t,off=false)=>btn(a,'',i,'icon',off,t);
+const link=(a,t,i='')=>btn(a,t,i,'link');
+const badge=(s,c='blue',flat=false)=>`<span class="tag ${c} ${flat?'flat':''}">${flat?'':'<i class="dot"></i>'}${esc(s)}</span>`;
+const hint=(t,c='')=>`<div class="hint ${c}">${ico('info')}<span>${t}</span></div>`;
+const opts=(items,v)=>entries(items).map(([k,label])=>`<option value="${esc(k)}" ${k===v?'selected':''}>${esc(label)}</option>`).join('');
+const selectButton=`<button type="button"><selectedcontent class="clip"></selectedcontent>${ico("next")}</button>`;
+const field=(label,name,value='',tip='',type='text',more='')=>`<div class="inputgroup"><label class="formlabel" for="f-${name}">${label}</label>${type==='area'?`<textarea class="field" id="f-${name}" name="${name}" ${more}>${esc(value)}</textarea>`:`<input class="field" id="f-${name}" name="${name}" type="${type}" value="${esc(value)}" ${more}>`}${tip?`<small>${tip}</small>`:''}</div>`;
+const pick=(label,name,items,value,more='')=>`<div><label class="formlabel" for="f-${name}">${label}</label><select id="f-${name}" name="${name}" ${more}>${selectButton}${opts(items,value)}</select></div>`;
+const check=(label,name,on,more='')=>`<label class="check"><input type="checkbox" name="${name}" ${on?'checked':''} ${more}>${label}</label>`;
+const kv=items=>`<dl class="kv">${items.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+const pill=(t,i)=>`<span class="pill">${i?ico(i):''}${esc(t)}</span>`;
+const code=s=>`<code>${esc(s)}</code>`;
+const pad=n=>String(n).padStart(2,'0');
+const roles={coding_test:'编码测试',real_test:'真实测试',custom:'自定义 Agent',human:'人工验收'};
+const roleIcon={coding_test:'terminal',real_test:'phone',custom:'puzzle',human:'user'};
+const color={coding_test:'',real_test:'violet',custom:'green',human:'amber'};
+const kind={environment:'Docker 环境',service:'Metro 服务',device:'测试设备',skill:'Skill'};
+const typeIcon={environment:'cube',service:'server',device:'phone',skill:'puzzle'};
+const typeColor={environment:'',service:'green',device:'violet',skill:'amber'};
+const project='xnarrator-online', app='castloop-app', web='react-web';
+const tools=['device_status','device_screenshot','device_ui_tree','device_action','device_logs'];
+const baseText={
+  coding_test:'按固定验收条件执行回归。只可在授权路径内补充测试，引用最终受测版本的测试回执。',
+  real_test:'在指定设备上实际操作应用，按验收项记录预期与观察结果，附截图、界面树或日志。代码只读。',
+  custom:'按所选 Skill 执行检查，逐项提交结果与可查阅的证据。代码只读。',
+  human:'由本人查看已有证据并提交结论及依据。'
+};
+const resources={
+  'castloop-node':{type:'environment',image:'lazyhz/castloop-node:v1',memory_mb:4096,cpus:2},
+  'web-node':{type:'environment',image:'lazyhz/web-node:v1',memory_mb:2048,cpus:2},
+  'default':{type:'environment',image:'lazyhz/worker-python:3.13-ruff0.17.6-v1',memory_mb:512,cpus:1},
+  'castloop-metro':{type:'service',environment:'castloop-node',port:8081},
+  'mumu-0':{type:'device',root:'E:\\MuMu\\MuMuPlayer',index:0,adb:5038},
+  'mumu-app':{type:'skill',name:'MuMu Android 应用测试',role:'real_test',tools:[...tools],body:'打开指定应用，根据任务要求进入目标页面。操作前后采集截图，核对可见内容与交互结果。无法复现时记录阻塞原因。'},
+  'ui-review':{type:'skill',name:'界面回归审查',role:'custom',tools:[],body:'对照验收条件检查组件差异和回归范围。对未覆盖的场景逐项说明。'}
+};
+const coder=env=>({role:'coding_test',name:'编码测试',environment:env,write:env==='castloop-node',execute:true,prompt:env==='castloop-node'?'使用 Jest 运行相关回归测试，必要时补充测试用例。':'运行受影响组件的单元测试，检查类型及构建结果。'});
+const human={role:'human',name:'人工验收',prompt:'请结合操作记录与证据核对验收条件，并填写结论。'};
+const repos={
+  [app]:{desc:'移动客户端 · React Native / Expo',branch:'dev/1.12_branches',environment:'default',paths:['__tests__/**','tests/**'],default:'app',
+    plans:{
+      app:{name:'App 完整测试',steps:['code','android']},
+      basic:{name:'基础测试',steps:['code']},
+      release:{name:'发布前验收',steps:['code','android','review']}
+    },
+    steps:{
+      code:coder('castloop-node'),
+      android:{role:'real_test',name:'真实测试',service:'castloop-metro',device:'mumu-0',skill:'mumu-app',execute:false,package:'com.xverse.castloop',scheme:'exp+castloopapp',prompt:'重点检查 Android 上的界面与手势，保留关键步骤截图。'},
+      review:copy(human)
+    }},
+  [web]:{desc:'Web 前端 · React / TypeScript',branch:'master',environment:'default',paths:['tests/**'],default:'web',
+    plans:{web:{name:'Web 回归测试',steps:['code','ui']},basic:{name:'基础测试',steps:['code']}},
+    steps:{code:coder('web-node'),ui:{role:'custom',name:'界面审查',skill:'ui-review',execute:false,prompt:'检查桌面与窄屏布局。'}}
+  }
+};
+const cases={
+  'DEMO-01':{title:'统一 App 与 Web 的会员权益文案',commits:{[app]:'fa92c10',[web]:'73ab516'},ac:['会员中心的权益说明与最新文案一致','长文案完整显示，不遮挡操作按钮'],suggestion:'会员入口点击后能正常返回。'},
+  '4743':{title:'【全局走查】分割线应该一样粗细',commits:{[app]:'b1ef8a2'},ac:['页面内同级分割线的粗细一致','切换页面后分割线样式保持一致'],suggestion:'深色模式下分割线清晰可见。'},
+  '4719':{title:'故事树右上角的故事简介样式异常',commits:{[app]:'c61ab03'},pending:true,ac:[],suggestion:'故事简介展示新版布局。'}
+};
+for(const t of vals(cases)){t.selected={};t.notes={};t.run=null;t.history=[];t.seed=copy(t.ac);t.acSeq=0}
+let rid=app,pid='app',sid='android',tid='DEMO-01',page='repo',tab='plans',filter='all',ttab='test',selectedLog=-1;
+const repo=()=>repos[rid],plan=()=>repo().plans[pid],task=()=>cases[tid];
+const byType=type=>entries(resources).filter(([,x])=>x.type===type);
+const getEnv=(r,s)=>s.environment||r.environment;
+const inUse=(r,key)=>vals(r.plans).filter(p=>p.steps.includes(key));
+const busyOwner=id=>entries(cases).find(([,t])=>t.run?.state==='running'&&t.run.items[t.run.idx]?.step.device===id)?.[0];
+function resourceError(id,type){
+  const x=resources[id];
+  if(!x||x.type!==type) return type==='skill'?'请为节点选择 Skill':`未配置${kind[type]}`;
+  if(x.off)return `${id} 已停用`;
+  if(type==='service')return resourceError(x.environment,'environment');
+  return '';
+}
+function problem(r,s){
+  if(s.role==='coding_test'){
+    if(!s.execute)return '编码测试需要开启测试命令以获取回执';
+    return resourceError(getEnv(r,s),'environment')||(s.write&&!r.paths.length?'未授权测试路径':'');
+  }
+  const refs=s.role==='real_test'?['service','device','skill']:s.role==='custom'?['skill']:[];
+  for(const k of refs){
+    const msg=resourceError(s[k],k);
+    if(msg)return msg;
+  }
+  if(refs.length&&resources[s.skill].role!==s.role)return 'Skill 角色不匹配';
+  if(s.role==='real_test'&&!resources[s.skill].tools.some(t=>['device_ui_tree','device_logs','device_screenshot'].includes(t)))return 'Skill 缺少取证工具';
+  return '';
+}
+function planError(r,p){
+  if(!p)return '方案已删除，请重新选择';
+  if(p.off)return '方案已停用';
+  return p.steps.map(k=>problem(r,r.steps[k])).find(Boolean)||'';
+}
+function taskState(t){
+  return t.run?({running:['测试中','blue'],waiting:['等待设备','amber'],human:['等待验收','amber'],passed:['验证完成','green'],failed:['验证失败','red'],aborted:['已中止','dim']}[t.run.state]):
+    t.pending?['开发中','blue']:t.skip?['未测试','dim']:!keys(t.selected).length?['待选方案','dim']:
+      scope(t).rows.some(row=>row.err)?['待配置','amber']:['待确认','amber'];
+}
+function toast(msg){
+  const n=$('#notify');n.textContent=msg;n.hidden=false;
+  clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.hidden=true,2900);
+}
+let saveAction=null,closeAction=null;
+function openBox(title,html,{label='',action=null,left='',mode='drawer',onclose=null}={}){
+  saveAction=action;closeAction=onclose;
+  dialog.className=mode;
+  dialog.innerHTML=`<form>
+    <div class="bar"><h2 id="dialogTitle">${esc(title)}</h2>${ib('close','close','关闭')}</div>
+    <div class="body"><div class="col">${html}</div><p id="err" class="red small" role="alert" hidden></p></div>
+    <div class="foot row">${left}<span class="push"></span>${btn('close',label?'取消':'关闭')}${label?`<button class="btn primary" type="submit">${esc(label)}</button>`:''}</div>
+  </form>`;
+  if(!dialog.open)dialog.showModal();
+  dialog.querySelector('.body').scrollTop=0;
+  dialog.querySelector('button').focus({preventScroll:true});
+}
+function error(msg){
+  const e=$('#err');e.textContent=msg;e.hidden=false;e.style.marginTop='15px';e.scrollIntoView({block:'nearest'});
+}
+function closeBox(){
+  dialog.close();const cb=closeAction;closeAction=saveAction=null;if(cb)cb();
+}
+function done(msg){closeAction=null;closeBox();render();if(msg)toast(msg)}
+function confirmBox(title,desc,label,action,danger=false){
+  openBox(title,desc,{label,action,mode:''});
+  if(danger)dialog.querySelector('[type=submit]').className='btn danger';
+}
+dialog.addEventListener('submit',e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  const v=Object.fromEntries(f);for(const k in v)v[k]=v[k].trim();
+  saveAction?.(v,f);
+});
+dialog.addEventListener('cancel',e=>{e.preventDefault();closeBox()});
+dialog.addEventListener('click',e=>{
+  if(e.target!==dialog)return;
+  const b=dialog.getBoundingClientRect();
+  if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)closeBox();
+});
+function selectRepo(id,planId){
+  rid=id;pid=planId&&repos[id].plans[planId]?planId:repo().default||keys(repo().plans)[0];
+  sid=plan()?.steps[1]||plan()?.steps[0];tab='plans';
+}
+function navigate(dest,id,opt){
+  if(dialog.open){closeAction=null;closeBox()}
+  if(dest==='repo'&&id)selectRepo(id,opt);
+  if(dest==='task'){tid=id||tid;ttab=opt||'test';selectedLog=-1}
+  if(dest==='resources'){filter=id||'all';queries.resources=''}
+  page=dest;document.body.classList.remove('show');
+  const hash='#'+page+(page==='repo'?'/'+rid:page==='task'?'/'+tid:'');
+  if(location.hash!==hash){
+    try{history.pushState({},'',hash)}catch{location.hash=hash}
+  }
+  render();window.scrollTo(0,0);
+}
+function restore(){
+  const [dest,id]=location.hash.slice(1).split('/');
+  if(dest==='task'&&Object.hasOwn(cases,id))navigate(dest,id);
+  else if(['home','resources'].includes(dest))navigate(dest);
+  else navigate('repo',Object.hasOwn(repos,id)?id:app);
+}
+const queries={tasks:'',resources:''};
+function searchBox(list,label,placeholder){
+  return `<label class="search">${ico('search')}<input type="search" data-list="${list}" aria-label="${label}" placeholder="${placeholder}" value="${esc(queries[list])}" autocomplete="off"></label>`;
+}
+function filterList(list){
+  const target=$('#list-'+list),query=queries[list].trim().toLowerCase();
+  let count=0;
+  for(const row of target.children){
+    row.hidden=!row.textContent.toLowerCase().includes(query);
+    if(!row.hidden)count++;
+  }
+  target.nextElementSibling.hidden=count>0;
+}
+document.addEventListener('input',e=>{
+  const list=e.target.dataset.list;
+  if(!list)return;
+  queries[list]=e.target.value;
+  filterList(list);
+});
+
+let taskFilter='all';
+const taskId=(id,separator='·')=>id.startsWith('DEMO')?id:`CODING ${separator} ${id}`;
+function taskGroup(t){
+  if(t.run?.state==='passed')return 'passed';
+  if(t.run?.state==='failed')return 'failed';
+  return t.skip||t.run?.state==='aborted'?'inactive':'active';
+}
+function taskList(){
+  const tasks=entries(cases).reverse();
+  const groups={all:'全部',active:'进行中',failed:'失败',passed:'成功'};
+  const inGroup=group=>tasks.filter(([,t])=>group==='all'||taskGroup(t)===group);
+  return `<div class="row listHead"><b>任务列表</b><small class="push">${tasks.length} 项</small></div>
+    <div class="railFilters" role="group" aria-label="按任务状态筛选">${entries(groups).map(([key,label])=>
+      `<button data-act="filter-task:${key}" aria-pressed="${key===taskFilter}">${label}<span>${inGroup(key).length}</span></button>`).join('')}</div>
+    ${searchBox('tasks','搜索任务','搜索标题或编号…')}
+    <div class="taskList"><div id="list-tasks">${inGroup(taskFilter).map(([id,t])=>{
+      const [label,tone]=taskState(t);
+      return `<button class="taskLink ${page==='task'&&tid===id?'on':''}" data-act="task:${id}">
+        <b>${esc(t.title)}</b><small class="row">${code(taskId(id))}<span class="row tight ${tone}"><i class="dot"></i>${label}</span></small>${ico('next')}
+      </button>`;
+    }).join('')}</div><div class="empty" hidden>没有匹配的任务</div></div>`;
+}
+const taskTabs={chat:'Chat',trace:'轨迹',test:'测试'};
+function taskHeader(){
+  const t=task();
+  return `<div class="taskHeader row">
+    ${ib('nav:home','home','返回工作台')}${code(taskId(tid,'/'))}${badge(...taskState(t))}
+    <div class="segment" role="group" aria-label="任务模块">${entries(taskTabs).map(([k,v])=>
+      `<button data-act="tt:${k}" class="${k===ttab?'on':''}" aria-pressed="${k===ttab}">${v}</button>`).join('')}</div>
+    <div class="actions push">${link('materials','任务材料','folder')}${link('session','会话信息','info')}</div>
+  </div>`;
+}
+function shell(){
+  const pages={home:'工作台',task:'当前任务',repo:'仓库配置',resources:'测试资源'};
+  const navIcons={home:'grid',task:'tasks',repo:'repo',resources:'server'};
+  $('#rail').innerHTML=`<div class="row brand">${mark('brand-cube')}<div>LazyHz<small>SUPERAGENT</small></div>${btn('sidebar','','close','icon mobile push',false,'关闭导航')}</div>
+    <div class="navLabel">WORKSPACE</div>
+    <nav>${entries(pages).map(([key,title])=>btn('nav:'+key,title,navIcons[key],'nav '+(key===page?'on':''))).join('')}</nav>
+    ${taskList()}
+    <div class="railfoot"><div class="row">${ib('about','info','演示说明')}${ib('theme','appearance','切换深浅色')}${ib('sidebar','panel','收起导航')}</div>
+      ${btn('reset','重置演示数据','reset','link')}<div>${project}</div></div>`;
+  filterList('tasks');
+  $('#taskbar').innerHTML=page==='task'?taskHeader():'';
+  $('#trail').innerHTML=`${ib('sidebar','sidebar','展开导航')}
+    <button class="row home" data-act="nav:home">${ico('grid')}LazyHz SuperAgent</button>${ico('next')}
+    <b>${page==='task'?taskTabs[ttab]:pages[page]}</b>
+    <span class="push desktop">本地演示</span>
+    ${page==='task'&&ttab!=='chat'?link('tt:chat','返回 Chat'):''}
+    ${page==='resources'?link('nav:repo','仓库配置'):link('nav:resources','测试资源')}`;
+  document.title=pages[page]+' · LazyHz SuperAgent';
+}
+function render(){
+  const left=$('.canvas')?.scrollLeft||0;
+  const planScroll=$('.plans')?.scrollLeft||0;
+  shell();
+  view.innerHTML=({repo:repoPage,resources:resourcePage,task:taskPage,home:homePage})[page]();
+  if(page==='resources')filterList('resources');
+  if($('.canvas'))$('.canvas').scrollLeft=left;
+  if($('.plans')){
+    const list=$('.plans'),sel=$('.plan.on');
+    list.scrollLeft=planScroll;
+    if(sel){
+      const a=list.getBoundingClientRect(),b=sel.getBoundingClientRect();
+      if(a.left>b.left||a.right<b.right)list.scrollLeft+=b.left-a.left-8;
+    }
+  }
+}
+
+function titleRow(title,desc,actions,eyebrow='WORKSPACE'){
+  return `<div class="mast"><div><div class="eyebrow">${eyebrow}</div><h1>${esc(title)}</h1><div class="row meta">${desc}</div></div><div class="actions">${actions}</div></div>`;
+}
+const tabs=(items,val,action)=>`<div class="tabs">${entries(items).map(([k,s])=>
+  `<button class="tab ${val===k?'on':''}" data-act="${action}:${k}" aria-pressed="${val===k}">${s}</button>`).join('')}</div>`;
+function repoPage(){
+  const r=repo();
+  const head=`<div class="mast">
+    <div><div class="eyebrow">REPOSITORY SETTINGS</div>
+      <div class="switchRepo"><h1>${rid}</h1>${ico('arrow','down dim')}
+      <select aria-label="切换仓库" id="repo-select">${opts({[app]:app,[web]:web},rid)}</select></div>
+      <div class="row meta">${r.desc}<span class="separator"></span><span class="row">${ico('branch')}${code(r.branch)}</span></div></div>
+    <div class="actions">${btn('choose-task','用于任务','tasks','btn primary',!plan()||!!plan().off)}${btn('toml','查看 TOML','code')}</div>
+  </div>${tabs({plans:`${ico('flow')}测试方案 <span class="count">${keys(r.plans).length}</span>`,settings:ico('settings')+'仓库设置'},tab,'rt')}`;
+  if(tab==='settings')return head+`<div class="pair">
+    <div class="card"><div class="bar"><h2>仓库设置</h2>${btn('settings','编辑设置','pen','btn sm')}</div>
+    <div class="pad">${kv([['所属项目',code(project)],['仓库 ID',code(rid)],['基线分支',code(r.branch)],['默认环境',resLink(r.environment)],['测试写入范围',r.paths.map(p=>pill(p,'folder')).join('')||'只读'],['默认测试方案',esc(planName(r,r.default))]])}</div>
+    <div class="foot">${hint('节点可单独选择测试环境。编码测试只能在授权目录内补充测试。')}</div></div>
+    <div class="card"><div class="bar"><h2>配置文件</h2></div><div class="pad col">${code('.sa/repositories.toml')}${code('.sa/verification-plans/'+rid+'.toml')}<p class="small">由 SA 在本机统一管理。业务仓库无需添加文件。</p>
+    <div>${link('toml:repository','预览仓库配置','code')}</div></div></div></div>`;
+  return head+`<div class="split">
+    <section class="col">
+      <div class="card">
+        <div class="bar"><h3>方案列表</h3>${btn('new-plan','新建','plus','link')}</div>
+        <div class="plans scroll">${entries(r.plans).map(([k,p])=>`<button class="plan ${pid===k?'on':''}" data-act="plan:${k}">
+          <div class="row tight"><b class="clip">${esc(p.name)}</b>${r.default===k?badge('默认','blue',true):''}${p.off?badge('停用','dim',true):planError(r,p)?badge('待配置','amber',true):''}<span class="push">${ico('arrow')}</span></div>
+          <small class="row tight">${p.steps.length} 个节点<span class="separator"></span><span class="clip">${p.steps.map(id=>r.steps[id].role==='coding_test'?'编码':r.steps[id].role==='real_test'?'真实':r.steps[id].role==='human'?'人工':'自定义').join(' / ')}</span></small>
+        </button>`).join('')}</div>
+        <div class="planFoot">${hint('任务勾选仓库时预选默认方案，确认验收条件后才启动测试。')}</div>
+      </div>
+      <div class="card"><div class="bar"><h3 class="row">${ico('shield','blue')}测试写入范围</h3>${ib('settings','settings','编辑仓库设置')}</div>
+      <div class="pad col" style="gap:10px;padding-top:14px"><div class="row wrap">${r.paths.map(p=>pill(p,'folder')).join('')||badge('只读','dim')}</div><small>仅适用于开启写入的编码测试节点。</small></div></div>
+    </section>
+    <section class="card">${plan()?planCard(r,plan()):`<div class="pad col"><h2>暂无测试方案</h2><p>新建方案时会自动加入编码测试。</p><div>${btn('new-plan','新建方案','plus','btn primary')}</div></div>`}</section>
+  </div>`;
+}
+const planName=(r,key)=>key?r.plans[key]?.name||'已删除':'不预选';
+function resLink(id){
+  return id&&resources[id]?link('resource:'+id,code(id),''):'<span class="amber">待配置</span>';
+}
+function resourceInfo(r,s){
+  if(s.role==='coding_test')return resources[getEnv(r,s)]?.type?getEnv(r,s):'待配置';
+  if(s.role==='real_test')return s.device||'待配置';
+  if(s.role==='custom')return s.skill||'待配置';
+  return '等待本人反馈';
+}
+function planCard(r,p){
+  if(!p.steps.includes(sid))sid=p.steps[0];
+  const s=r.steps[sid],msg=planError(r,p),refs=inUse(r,sid),kindName=roles[s.role];
+  const rows=s.role==='coding_test'?[['Docker 环境',resLink(getEnv(r,s))],['镜像',code(resources[getEnv(r,s)]?.image)],['执行命令',s.execute?'允许':'禁止'],['测试路径',s.write&&r.paths.length?r.paths.map(x=>pill(x,'folder')).join(''):'只读']]:
+    s.role==='real_test'?[['Metro 服务',resLink(s.service)+(s.service?ico('arrow','dim')+resLink(resources[s.service]?.environment):'')],['测试设备',resLink(s.device)+(s.device?`<small>MuMu · 独占使用</small>`:'')],['项目 Skill',resLink(s.skill)],['应用包名',code(s.package)]]:
+    s.role==='custom'?[['项目 Skill',resLink(s.skill)],['执行命令',s.execute?'允许':'禁止']]:[['验收方式','在任务中提交结论和依据']];
+  return `<div class="bar"><div class="row"><h2 class="clip">${esc(p.name)}</h2>${badge(p.off?'已停用':msg?'待配置':'配置就绪',p.off?'dim':msg?'amber':'green')}</div>
+    <div class="actions">${r.default!==pid?btn('default','设为默认','','btn sm',!!msg):''}${ib('clone','copy','复制方案')}${btn('edit-plan','管理方案','settings','btn sm')}</div></div>
+    <div class="flow">
+      <div class="row flowTop">${ico('flow','blue')}<b>测试流程</b><span class="separator"></span>依次执行<span class="push"></span>${btn('add-step','添加节点','plus','btn sm')}</div>
+      <div class="scroll canvas"><div class="track">${p.steps.map((k,i)=>{
+        const x=r.steps[k],err=problem(r,x);
+        return `<button data-act="step:${k}" class="node ${sid===k?'on':''}" aria-pressed="${sid===k}">
+          <span class="index mono">${pad(i+1)}</span><span class="corner">${!i?ico('lock'):err?ico('info','amber'):''}</span>
+          ${mark(roleIcon[x.role],color[x.role])}<b class="clip">${esc(x.name)}</b>
+          <small class="mono clip ${err?'amber':''}">${esc(err?'待配置':resourceInfo(r,x))}</small></button>`;
+      }).join(`<div class="connector">${ico('arrow')}</div>`)}</div></div>
+    </div>
+    <div class="pad">
+      <div class="row insetTitle wrap"><h3>${esc(s.name)}</h3>${kindName!==s.name?badge(kindName,'dim',true):''}${refs.length>1?`<small title="${esc(refs.map(x=>x.name).join(' / '))}">${refs.length} 个方案共用</small>`:''}
+        <span class="push"></span>${link('edit-step','编辑节点','pen')}</div>
+      ${msg&&!p.off?`<div style="margin-bottom:16px">${hint(`${esc(msg)}。请检查方案中的节点和资源。`,'note amber')}</div>`:''}
+      ${kv(rows)}
+      <hr>
+      <div class="row" style="margin-bottom:10px"><b>${s.role==='human'?'验收说明':'节点 Prompt'}</b><span class="push"></span>${link('prompt','查看全文','scan')}</div>
+      <div class="soft">${esc(s.prompt||baseText[s.role])}</div>
+    </div>`;
+}
+function settingsBox(){
+  const r=repo();
+  openBox('仓库设置',`${hint(`${rid} 的授权范围适用于这个仓库所有方案。已启动的演示保留原配置。`,'note')}
+   ${field('基线分支','branch',r.branch,'','text','required')}
+   ${pick('默认执行环境','environment',optionsFor('environment'),r.environment)}
+   ${field('测试文件写入范围','paths',r.paths.join('\n'),'相对仓库根目录，每行一条规则。留空时仅允许读取。','area')}
+   ${pick('默认测试方案','default',{'':'不预选',...Object.fromEntries(entries(r.plans).filter(([,p])=>!p.off).map(([k,p])=>[k,p.name]))},r.default)}`,
+   {label:'保存设置',action:v=>{
+     const paths=v.paths.split('\n').map(x=>x.trim()).filter(Boolean);
+     if(paths.some(x=>/^(?:[\\/]|[a-z]:)|(^|[\\/])\.\.([\\/]|$)/i.test(x)||!x.includes('/')||x.startsWith('*')))return error('请使用仓库内具体的相对目录，例如 tests/**。');
+     if(!v.branch)return error('请填写基线分支。');
+     Object.assign(r,{branch:v.branch,paths,environment:v.environment,default:v.default});done('已更新此仓库的演示配置');
+   }});
+}
+function planBox(mode){
+  const r=repo(),old=plan(),edit=mode==='edit',dup=mode==='copy';
+  const initial=edit?old.name:dup?old.name+' 副本':'';
+  openBox(edit?'管理方案':dup?'复制方案':'新建方案',`
+    ${field('方案名称','name',initial,'','text','required maxlength="32" placeholder="例如 Android 冒烟测试"')}
+    ${field('方案 ID','id',edit?pid:dup?unique(r.plans,pid+'-copy'):'','用于 TOML 引用，创建后固定。','text',`required pattern="[A-Za-z][A-Za-z0-9_\\-]{0,47}" placeholder="例如 android-smoke" ${edit?'readonly':''}`)}
+    ${check('设为仓库默认方案','default',edit&&r.default===pid)}
+    ${edit?check('启用此方案','enabled',!old.off):''}
+    ${hint(edit?'修改会影响后续选择。停用后，新的测试无法使用此方案。':dup?'复制后沿用已有节点。编辑节点时可以选择单独保存。':'首个节点固定为编码测试。创建后可继续添加真实测试、自定义 Agent 或人工验收。','note')}`,
+    {label:edit?'保存方案':'创建方案',mode:'',left:edit?btn('delete-plan','删除方案','trash','link red'):'',action:v=>{
+      if(!v.name||entries(r.plans).some(([k,p])=>p.name===v.name&&(!edit||k!==pid)))return error('请输入不重复的方案名称。');
+      if(!edit&&v.id in r.plans)return error('方案 ID 已存在。');
+      if(edit&&v.default&&!v.enabled)return error('停用前请取消默认方案。');
+      if(!edit&&!dup&&!r.steps.code)r.steps.code=coder(r.environment);
+      if(edit)Object.assign(old,{name:v.name,off:!v.enabled});
+      else r.plans[v.id]={name:v.name,steps:dup?[...old.steps]:['code']};
+      if(v.default)r.default=v.id;else if(edit&&r.default===pid)r.default='';
+      selectRepo(rid,v.id);done(edit?'方案已更新':'方案已创建');
+    }});
+}
+function unique(map,base){let k=base,i=2;while(k in map)k=base+'-'+i++;return k}
+function removeNode(r,p,k){
+  p.steps=p.steps.filter(s=>s!==k);
+  if(!inUse(r,k).length&&k!=='code')delete r.steps[k];
+}
+function fullPrompt(s,skill=resources[s.skill],note=''){
+  return [baseText[s.role],skill?.body,s.prompt,note].filter(Boolean).join('\n\n');
+}
+function stepBox(add=false){
+  const p=plan(),r=repo(),orig=add?null:r.steps[sid],shared=!add&&inUse(r,sid).length>1;
+  const at=p.steps.indexOf(sid),fixed=!add&&!at;
+  const list=add?p.steps:p.steps.filter(k=>k!==sid);
+  const choices=Object.fromEntries(list.map((id,i)=>[i+1,`在「${r.steps[id].name}」之后`]));
+  const extra=Object.fromEntries(entries(roles).filter(([k])=>k!=='coding_test'));
+  const init=orig?.role||'real_test';
+  const form=role=>{
+    const s=orig?.role===role?orig:{name:roles[role],execute:false,prompt:''};
+    const mobile=role==='real_test',custom=role==='custom',coding=role==='coding_test';
+    const skills=Object.fromEntries(byType('skill').filter(([,z])=>z.role===role).map(([k,z])=>[k,z.name+' · '+k+(z.off?'（停用）':'')]));
+    return `${field('节点名称','name',s.name,'','text','required maxlength="26"')}
+      ${fixed?hint('编码测试固定在第一步，不能移除。','note'):pick('节点位置','position',choices,String(add?at+1:at))}
+      ${coding?pick('执行环境','environment',{'':'继承仓库默认 · '+r.environment,...optionsFor('environment')},s.environment||''):''}
+      ${mobile?`<div class="formgrid">${pick('Metro 服务','service',{'':'请选择',...optionsFor('service')},s.service||'')}
+        ${pick('MuMu 设备','device',{'':'请选择',...optionsFor('device')},s.device||'')}</div>
+        <div class="formgrid">${field('应用包名','package',s.package||'com.xverse.castloop','','text','required')}
+        ${field('Dev Client Scheme','scheme',s.scheme||'exp+castloopapp','','text','required')}</div>`:''}
+      ${mobile||custom?pick('项目 Skill','skill',{'':'请选择兼容的 Skill',...skills},s.skill||'')+`<div id="toolHint"></div>`:''}
+      ${field(role==='human'?'验收说明':'补充 Prompt','prompt',s.prompt,'','area','placeholder="填写本节点的测试重点"')}
+      ${role!=='human'?check('允许 Agent 执行测试命令','execute',s.execute):''}
+      ${coding?check('允许补充测试文件','write',s.write&&r.paths.length,(!r.paths.length?'disabled':''))+hint(r.paths.length?'仅限 '+r.paths.map(code).join('、'):'仓库还没有授权测试路径。'):''}
+      ${shared?hint('当前节点由 '+inUse(r,sid).map(x=>esc(x.name)).join('、')+' 共用。默认仅修改当前方案。','note')+check('同步更新所有共用此节点的方案','sync',false):''}`;
+  };
+  openBox(add?'添加节点':'编辑节点',`${fixed?'':pick('节点类型','role',extra,init)}<div id="roleForm" class="col">${form(init)}</div>`,{
+    label:add?'添加节点':'保存配置',left:!fixed&&!add?btn('delete-step','移除节点','trash','link red'):'',
+    action:v=>{
+      const role=fixed?'coding_test':v.role;
+      if(!v.name||p.steps.some(k=>(add||k!==sid)&&r.steps[k].name===v.name))return error('请输入本方案内唯一的节点名称。');
+      if(v.sync&&inUse(r,sid).some(a=>a.steps.some(k=>k!==sid&&r.steps[k].name===v.name)))return error('其他共用方案中已有同名节点。');
+      let next={name:v.name,role,prompt:v.prompt};
+      if(role!=='human')next.execute=!!v.execute;
+      if(fixed)Object.assign(next,{write:!!v.write,environment:v.environment});
+      if(v.skill!==undefined)next.skill=v.skill;
+      if(role==='real_test')Object.assign(next,{device:v.device,service:v.service,package:v.package,scheme:v.scheme});
+      const id=add||shared&&!v.sync?unique(r.steps,fixed?'code':role==='real_test'?'android':role):sid;
+      if(!add)p.steps.splice(at,1);
+      r.steps[id]=next;p.steps.splice(fixed?0:+v.position,0,id);sid=id;
+      done(problem(r,next)?'已保存，缺少的资源需在运行前补齐':'已保存节点配置');
+      $('.node.on')?.scrollIntoView({block:'nearest',inline:'center'});
+    }
+  });
+  function toolsHint(){
+    const x=resources[dialog.querySelector('[name=skill]')?.value],h=$('#toolHint');
+    if(h)h.innerHTML=hint(x?.tools?.length?'可用设备工具 · '+x.tools.map(code).join(' '):x?'此 Skill 不使用设备工具。':'可在「测试资源」中登记 Skill。未选 Skill 可保存，暂不能执行。','note');
+  }
+  dialog.querySelector('[name=role]')?.addEventListener('change',e=>{$('#roleForm').innerHTML=form(e.target.value);toolsHint()});
+  $('#roleForm').addEventListener('change',toolsHint);toolsHint();
+}
+
+
+
+function optionsFor(type){return Object.fromEntries(byType(type).map(([k,z])=>[k,k+(z.off?'（停用）':'')]))}
+function refsFor(id){
+  const l=[];
+  for(const [k,z] of entries(repos)){
+    if(z.environment===id)l.push(k+' · 仓库默认');
+    for(const p of vals(z.plans)){
+      if(p.steps.some(s=>Object.keys(kind).some(f=>z.steps[s][f]===id)))l.push(k+' · '+p.name);
+    }
+  }
+  for(const [k,z] of byType('service'))if(z.environment===id)l.push(k+' · Metro 服务');
+  return l;
+}
+const resourceStates={ready:['可用','green'],busy:['占用中','amber'],disabled:['已停用','amber'],invalid:['待配置','amber']};
+function resourceStatus(id,x){
+  if(x.off)return 'disabled';
+  if(resourceError(id,x.type))return 'invalid';
+  return busyOwner(id)||x.busy?'busy':'ready';
+}
+function resourceStats(rows){
+  const count=key=>rows.filter(row=>row.status===key).length;
+  const busy=count('busy'),invalid=count('invalid'),disabled=count('disabled');
+  const stats=[
+    ['layers','资源总数',rows.length,'项',new Set(rows.map(row=>row.x.type)).size+' 种资源类型'],
+    ['pass','可用资源',count('ready'),'项',`占总数 ${Math.round(count('ready')/rows.length*100)}%`,'green'],
+    ['phone','设备占用',busy,'台','共登记 '+byType('device').length+' 台测试设备',busy?'amber':''],
+    ['settings','待配置或停用',invalid+disabled,'项',`待配置 ${invalid} · 已停用 ${disabled}`,invalid+disabled?'amber':'']
+  ];
+  return `<div class="stats">${stats.map(([icon,label,value,unit,note,tone=''])=>
+    `<div class="card stat"><div class="row">${ico(icon)}${label}</div><strong class="${tone}">${value}<em>${unit}</em></strong><small>${note}</small></div>`).join('')}</div>`;
+}
+function resourcePage(){
+  const rows=entries(resources).map(([id,x])=>({id,x,status:resourceStatus(id,x)}));
+  const types=Object.fromEntries(entries({all:'全部',...kind}).map(([type,name])=>[type,
+    `${ico(typeIcon[type]||'grid')}${name}<span class="count">${type==='all'?rows.length:byType(type).length}</span>`]));
+  return titleRow('测试资源',project+'<span class="separator"></span>由 SA 统一管理，所有仓库按 ID 引用。',
+    btn('new-res','登记资源','plus','btn primary')+btn('toml:environment','查看 TOML','code'),'TEST RESOURCES')+
+    resourceStats(rows)+`<section class="card" aria-label="资源列表">
+    <div class="resourceTools">${tabs(types,filter,'rf')}${searchBox('resources','搜索资源','搜索资源名称或配置…')}</div>
+    <div class="resline headrow"><span>资源名称</span><span>配置</span><span>状态</span><span>操作</span></div>
+    <div id="list-resources">${rows.filter(({x})=>filter==='all'||x.type===filter).map(({id,x,status})=>{
+      const type=x.type;
+      const details=type==='environment'?[x.image,`${x.cpus} CPU · ${x.memory_mb} MB · 离线`]:
+        type==='service'?[x.environment,`本机动态端口 → 容器 ${x.port}`]:
+        type==='device'?[`MuMu · 实例 ${x.index}`,`ADB Server ${x.adb} · 独占`]:
+        [x.name,roles[x.role]+' · '+x.tools.length+' 个设备工具'];
+      return `<div class="resline">
+        <div class="row gap">${mark(typeIcon[type],typeColor[type])}<div><b>${esc(id)}</b><br><small>${kind[type]}</small></div></div>
+        <div><div class="mono">${esc(details[0])}</div><small>${esc(details[1])}</small></div>
+        ${badge(...resourceStates[status])}${btn('resource:'+id,'配置','settings','link',false,'配置 '+id)}</div>`;
+    }).join('')}</div>
+    <div class="empty" hidden>没有匹配的资源</div>
+    <div class="foot">${hint('资源和状态均为演示数据。可在设备配置中模拟占用，查看任务如何等待 MuMu。')}</div></section>`;
+}
+function resourceBox(id){
+  const existing=resources[id],first=existing?.type||(filter==='all'?'environment':filter);
+  function renderFields(type){
+    const x=existing||{};
+    const fields=type==='environment'?field('Docker 镜像','image',x.image,'预先准备与项目依赖兼容的本地镜像。','text','required placeholder="lazyhz/castloop-node:v1"')+
+      `<div class="formgrid">${field('CPU 核数','cpus',x.cpus||2,'','number','min="0.5" step="0.5" required')}${field('内存（MB）','memory_mb',x.memory_mb||4096,'','number','min="128" required')}</div>`+
+      hint('测试命令在离线容器内执行。Metro 复用镜像和配额，单独设置本机端口。','note'):
+    type==='service'?pick('Docker 环境','environment',optionsFor('environment'),x.environment||'castloop-node')+
+      field('Metro 容器端口','port',x.port||8081,'','number','min="1" max="65535" required')+
+      kv([['启动方式','Expo Metro'],['宿主机','127.0.0.1 · 动态端口'],['容器出站','禁止']])+hint('每次测试按受测 commit 启动独立的 Metro，结束后回收。','note'):
+    type==='device'?field('MuMu 安装目录','root',x.root||'E:\\MuMu\\MuMuPlayer','','text','required')+
+      `<div class="formgrid">${field('模拟器实例编号','index',x.index??0,'','number','min="0" required')}${field('ADB Server 端口','adb',x.adb||5038,'','number','min="1" max="65535" required')}</div>`+
+      hint('同一实例同一时刻只分配给一个真实测试。由 SA 查询设备序列号并建立端口转发。','note')+
+      check('模拟设备被其他任务占用','busy',x.busy):
+    field('Skill 名称','name',x.name,'','text','required')+
+      pick('适用角色','role',{real_test:'真实测试',custom:'自定义 Agent'},x.role||'real_test',existing?'disabled':'')+
+      `<div id="tools" class="col" style="gap:9px" ${x.role==='custom'?'hidden':''}><b>MuMu 设备工具</b>${tools.map(k=>check(code(k),'tools',!id||x.tools.includes(k),`value="${k}"`)).join('')}</div>`+
+      field('SKILL.md 正文','body',x.body,'保存在 SA 的 verification-skills 目录。','area','required rows="5"');
+    return fields+check('启用此资源','on',!x.off);
+  }
+  const refs=id?refsFor(id):[];
+  openBox(id?kind[first]+'配置':'登记测试资源',`
+    ${existing?'':pick('资源类型','type',kind,first)}
+    ${field('资源 ID','id',id||'','','text',`required pattern="[A-Za-z][A-Za-z0-9_\\-]{0,47}" ${existing?'readonly':''}`)}
+    <div class="col" id="resourceFields">${renderFields(first)}</div>
+    ${refs.length?hint('直接引用此资源的配置<br>'+refs.map(esc).join('<br>'),'note'):''}`,{label:'保存资源',action:(v,f)=>{
+      if(!existing&&v.id in resources)return error('该资源 ID 已存在。');
+      const type=v.type||first;
+      const next={type,off:!v.on};
+      if(type==='environment')Object.assign(next,{image:v.image,cpus:+v.cpus,memory_mb:+v.memory_mb});
+      if(type==='service')Object.assign(next,{port:+v.port,environment:v.environment});
+      if(type==='device'){
+        if(byType('device').some(([k,z])=>k!==v.id&&z.index===+v.index&&z.root.toLowerCase()===v.root.toLowerCase()))return error('该 MuMu 实例已经登记。');
+        Object.assign(next,{root:v.root,index:+v.index,adb:+v.adb,busy:!!v.busy});
+      }
+      if(type==='skill'){
+        const role=v.role||existing.role;
+        Object.assign(next,{name:v.name,role,body:v.body,tools:role==='real_test'?f.getAll('tools'):[]});
+        if(role==='real_test'&&!next.tools.some(t=>['device_screenshot','device_ui_tree','device_logs'].includes(t)))return error('请至少勾选一种取证工具。');
+      }
+      resources[v.id]=next;
+      if(page==='resources'){
+        if(filter!=='all')filter=type;
+        if(!existing)queries.resources='';
+      }
+      done('已保存到本页演示数据');
+    }});
+  dialog.querySelector('[name=type]')?.addEventListener('change',e=>$('#resourceFields').innerHTML=renderFields(e.target.value));
+  $('#resourceFields').addEventListener('change',e=>{if(e.target.name==='role')$('#tools').hidden=e.target.value!=='real_test'});
+}
+const tomlValue=v=>Array.isArray(v)?'['+v.map(tomlValue).join(', ')+']':JSON.stringify(v);
+function section(title,props){
+  return `[${title}]\n`+entries(props).filter(([,v])=>v!==undefined&&v!=='').map(([k,v])=>k+' = '+tomlValue(v)).join('\n');
+}
+function configFiles(){
+  const r=repo(),planText=[`project = "${project}"\nrepository = "${rid}"`+(r.default?`\ndefault_plan = "${r.default}"`:'')];
+  for(const [id,p] of entries(r.plans))planText.push(section('plans.'+id,{name:p.name,steps:p.steps,enabled:p.off?false:undefined}));
+  for(const [id,s] of entries(r.steps))if(inUse(r,id).length)planText.push(section('steps.'+id,s));
+  const env=[],skills=[];
+  for(const [id,x] of entries(resources)){
+    const flag=x.off?{enabled:false}:{};
+    if(x.type==='environment')env.push(section('environments.'+id,{image:x.image,python:'python3',cpus:x.cpus,memory_mb:x.memory_mb,network:'none',...flag}));
+    if(x.type==='service')env.push(section('services.'+id,{environment:x.environment,driver:'expo_metro',container_port:x.port,publish_host:'127.0.0.1',allow_outbound:false,...flag}));
+    if(x.type==='device')env.push(section('devices.'+id,{type:'android_mumu',root:x.root,vm_index:x.index,adb_server_port:x.adb,...flag}));
+    if(x.type==='skill')skills.push(`.sa/verification-skills/${id}/SKILL.md${x.off?'（已停用）':''}\n\n---\nid: ${id}\nname: ${JSON.stringify(x.name)}\nroles: [${x.role}]\nrequires_device: ${!!x.tools.length}\n${x.tools.length?'device_type: android_mumu\n':''}tools: [${x.tools.join(', ')}]\n---\n\n${x.body}`);
+  }
+  return {
+    plan:['测试方案',`.sa/verification-plans/${rid}.toml`,planText.join('\n\n')],
+    repository:['仓库','.sa/repositories.toml',section(`projects.${project}.repositories.${rid}`,{base_branch:r.branch,environment:r.environment,test_paths:r.paths})],
+    environment:['执行资源','.sa/environments.toml',env.join('\n\n')],
+    skill:['Skill','.sa/verification-skills/',skills.join('\n\n')]
+  };
+}
+function toml(which='plan'){
+  const files=configFiles(),[,path,raw]=files[which];
+  openBox('配置预览',`${tabs(Object.fromEntries(entries(files).map(([k,v])=>[k,v[0]])),which,'toml')}
+    <div class="row wrap">${code(path)}<span class="push"></span>${link('copy-config','复制','copy')}</div>
+    ${hint('这里仅展示演示数据对应的配置片段。方案引用资源 ID，Skill 单独保存。')}
+    <pre class="codeblock" id="codeblock">${esc(raw).replace(/^(\[[^\n]+\])$/gm,'<b>$1</b>')}</pre>`,{mode:'drawer wide'});
+}
+
+
+
+function homePage(){
+  return titleRow('工作台','选择示例任务，查看它能使用的仓库方案。',btn('nav:repo','仓库配置','repo'))+`<div class="card">
+    <div class="bar"><h2>任务列表</h2>${badge('模拟数据','blue',true)}</div>
+    ${entries(cases).reverse().map(([id,t])=>`<div class="workline"><div><b>${esc(t.title)}</b><br><small>${id}</small></div>
+      <div class="row wrap">${keys(t.commits).map(k=>pill(k,'repo')).join('')}</div>${badge(...taskState(t))}${link('task:'+id,'查看测试','flow')}</div>`).join('')}
+    </div><div style="margin-top:18px">${hint('原型仅在当前页面内保存操作。刷新可还原示例，不会修改本地配置、真实任务或启动设备。')}</div>`;
+}
+function chooseTask(){
+  openBox('选择任务',`<p>将 ${code(rid)} 的「${esc(plan().name)}」带入任务草稿，其他仓库的选择保持不变。确认后才会启动测试。</p>
+    ${entries(cases).reverse().filter(([,t])=>rid in t.commits).map(([id,t])=>`<button class="choice row" type="button" data-act="apply:${id}"><div class="grow"><small>${id} · ${keys(t.commits).join(' + ')}</small><div><b>${esc(t.title)}</b></div>
+      ${t.run?'<small>已锁定，仅查看本次验证</small>':t.selected[rid]&&t.selected[rid]!==pid?`<small class="amber">将替换「${esc(planName(repo(),t.selected[rid]))}」</small>`:''}</div>${badge(...taskState(t))}${ico('arrow','dim')}</button>`).join('')}`,
+    {mode:''});
+}
+function scope(t){
+  const rows=keys(t.commits).filter(k=>Object.hasOwn(t.selected,k)).map(k=>{
+    const r=repos[k],p=r.plans[t.selected[k]];
+    const err=t.selected[k]?planError(r,p):'请选择测试方案';
+    return {k,r,p,err,steps:p?p.steps.map(x=>r.steps[x]):[]};
+  });
+  let msg=!rows.length?'勾选仓库后可启动测试':rows.find(a=>a.err)?.err;
+  if(!msg&&t.pending)msg='等待开发交接受测版本';
+  if(!msg&&!t.ac.some(x=>x.trim()))msg='请填写验收条件';
+  return {rows,msg,count:rows.reduce((a,v)=>a+v.steps.length,0)};
+}
+function testRow(t,k){
+  const r=repos[k],id=t.selected[k],p=r.plans[id],on=id!==undefined;
+  const err=on&&id?planError(r,p):'';
+  const choices=entries(r.plans).filter(([key,v])=>key===id||!v.off);
+  const dev=p?.steps.map(key=>r.steps[key].device).find(d=>d&&(resources[d]?.busy||busyOwner(d)));
+  return `<div class="repoRow">
+    <label class="repoIdentity row">
+      <input type="checkbox" aria-label="${k}" id="choose-${k}" data-repo="${k}" ${on?'checked':''}>
+      <span class="mark mini ${k===web?'violet':''}">${ico(k===web?'monitor':'phone')}</span>
+      <span><b>${k}</b><small class="row">${ico('commit')}${t.pending?'待交接':code(t.commits[k])}</small></span>
+    </label>
+    <div class="planOptions" role="radiogroup" aria-label="${k} 测试方案">
+      ${choices.map(([key,v])=>`<label class="planChoice">
+        <input type="radio" name="plan-${k}" id="plan-${k}-${esc(key)}" data-repo="${k}" value="${esc(key)}" ${key===id?'checked':''}>
+        ${esc(v.name)}${r.default===key?'<small>默认</small>':''}
+      </label>`).join('')||'<small>暂无可用方案</small>'}
+    </div>
+    ${ib('manage:'+k,'settings','管理 '+k+' 的测试方案')}
+    ${err?`<div class="promptTag amber">${esc(err)}${link('manage:'+k,'检查方案')}</div>`:''}
+    ${on&&p?`<div class="stepper">${p.steps.map(x=>r.steps[x]).map(s=>`<span class="row">${ico(roleIcon[s.role],color[s.role]||'blue')}${esc(s.name)}</span>`).join(ico('next'))}
+      ${link('note:'+k,'本次调整','pen')}</div>
+      ${t.notes[k]?`<div class="promptTag">${esc(t.notes[k])}</div>`:''}
+      ${dev?`<div class="promptTag">${esc(dev)} 占用中。运行到真实测试时排队。</div>`:''}`:''}
+    </div>`;
+}
+function taskPage(){
+  const t=task(),r=t.run;
+  const mast=`<div class="mast"><div><div class="eyebrow">${{test:'TASK VERIFICATION',trace:'EXECUTION TRACE',chat:'TASK CHAT'}[ttab]}</div>
+    <h1>${esc(t.title)}</h1>
+    <div class="row meta">${badge(...taskState(t))}${tid.startsWith('DEMO')?'跨仓库示例':code('CODING / '+tid)}<span class="separator"></span>${keys(t.commits).join(' + ')}<span class="separator"></span>${t.pending?'等待开发交接':'开发已交接'}</div></div>
+    <div class="actions">${t.history.length?btn('history','历史验证','clock'):''}${t.pending?btn('handoff','模拟开发交接','commit','btn subtle'):''}</div></div>`;
+  if(ttab!=='test')return mast+`<div class="card"><div class="bar"><h2>${ttab==='chat'?'开发交接':'任务轨迹'}</h2>${link('tt:test','进入测试','flow')}</div>
+    <div class="pad col">${ttab==='chat'?`<b>${t.pending?'Worker 正在处理示例任务':'Worker 已交付本地任务分支'}</b><p>${t.pending?'现在可先选择方案。收到受测版本后才可启动。':'请在「测试」中选择本次范围，核对验收条件。'}</p>${kv(entries(t.commits).map(([k,v])=>[k,t.pending?'等待交接':code(v)]))}`:
+    ['任务已受理',t.pending?'开发中':'开发已交接',...(r?.logs||[])].map(s=>`<div class="row">${ico('clock','dim')}${esc(s)}</div>`).join('')}</div></div>`;
+  if(r)return mast+runView(t,r);
+  const s=scope(t);
+  return mast+`<div class="pair taskSetup">
+    <section class="card repoPicker">
+      <div class="bar"><h2 class="row">${ico('flow','blue')}选择测试方案</h2>${link('defaults',keys(t.commits).length>1?'全选默认方案':'使用默认方案','list')}</div>
+      ${keys(t.commits).map(k=>testRow(t,k)).join('')}
+      <div class="foot">${hint('每个仓库可选一套方案，按上方顺序执行。本次调整仅用于当前任务。')}</div>
+    </section>
+    <section class="card">
+      <div class="bar"><h2 class="row">${ico('list','blue')}验收条件</h2>${link('draft','生成草稿','spark')}</div>
+      <div class="pad col criteria">
+      ${t.ac.map((v,i)=>`<div class="checkitem"><code>${pad(i+1)}</code><textarea class="field" rows="2" data-ac="${i}" aria-label="验收条件 ${i+1}" placeholder="输入验收要求">${esc(v)}</textarea>${ib('del-ac:'+i,'close','删除验收条件 '+(i+1))}</div>`).join('')||`<p class="small">可手动填写，或根据任务需求生成示例清单。</p>`}
+      <div>${link('add-ac','添加验收条件','plus')}</div></div>
+      <div class="foot">${hint('开始后，SA 为验收项分配编号并锁定本次清单。')}</div>
+    </section>
+  </div>
+  <div class="card row startBar">
+    <div><h3>已选 ${s.rows.length} / ${keys(t.commits).length} 个仓库 · ${s.count} 个节点</h3>
+      <small id="startHint">${esc(s.msg||'确认后锁定方案、资源配置、验收条件和受测 commit。')}</small></div>
+    <div class="actions">${btn('skip','本次不测试')}${btn('start','确认并开始测试','play','btn primary',!!s.msg)}</div>
+  </div>`+(t.skip?`<div style="margin-top:16px">${hint('本任务未测试，仅保留开发交接记录。仍可重新选择测试方案。','note')}</div>`:'');
+}
+function noteBox(k){
+  const t=task(),r=repos[k],p=r.plans[t.selected[k]];
+  openBox('本次调整',`<div><h3>${k} · ${esc(p.name)}</h3><small>仅对本次任务生效。不会修改仓库的方案或权限。</small></div>
+    ${p.steps.map(x=>{const s=r.steps[x];return `<div class="note col" style="gap:8px"><b class="row">${ico(roleIcon[s.role])}${esc(s.name)}</b><small>${esc([getEnv(r,s)&&s.role==='coding_test'?getEnv(r,s):'',s.service,s.device,s.skill].filter(Boolean).join(' / '))}</small>
+    <details><summary>查看节点说明</summary><p class="small">${esc(fullPrompt(s))}</p></details></div>`}).join('')}
+    ${field('补充说明','note',t.notes[k]||'','将附加到此仓库的各测试节点。','area','placeholder="例如 重点检查英文长文案"')}`,
+    {label:'应用到本次任务',action:v=>{t.notes[k]=v.note;done('已更新本次任务')}})
+}
+function startBox(){
+  const t=task(),s=scope(t);if(s.msg)return;
+  const excluded=keys(t.commits).filter(k=>!Object.hasOwn(t.selected,k));
+  confirmBox('确认测试范围',`<p>${s.rows.length} 个仓库 · ${s.count} 个节点 · ${t.ac.filter(x=>x.trim()).length} 条验收条件</p>
+    ${s.rows.map(({k,p,steps})=>`<div class="note"><b>${k} · ${esc(p.name)}</b>　${code(t.commits[k])}<div class="small" style="margin-top:6px">${steps.map(z=>esc(z.name)).join(' → ')}</div></div>`).join('')}
+    ${excluded.length?hint(esc(excluded.join('、'))+' 本次未选，不计为已验证。','note amber'):''}
+    ${hint('仅演示测试流程，不调用 Codex、Docker 或 MuMu。开始后将锁定本次方案和验收清单。')}`,'开始模拟测试',()=>{
+      const items=[];
+      for(const {k,r,p,steps} of s.rows){
+        for(const step of steps)items.push(copy({k,plan:p.name,commit:t.commits[k],step,skill:resources[step.skill],note:t.notes[k],paths:r.paths,env:getEnv(r,step),state:'ready'}));
+      }
+      const criteria=t.ac.map(v=>v.trim()).filter(Boolean).map(text=>({id:'AC-'+(++t.acSeq),text}));
+      t.skip=false;t.run={items,criteria,idx:0,state:'ready',logs:['已确认测试方案、版本与验收条件'],catalog:copy(resources),excluded};
+      selectedLog=-1;advance(t);done();
+    });
+}
+
+
+
+function log(r,item,text){item.log=text;r.logs.push(`${item.k} · ${item.step.name} · ${text}`)}
+function advance(t){
+  const r=t.run,x=r.items[r.idx];
+  if(!x){r.state='passed';r.logs.push('所选方案全部通过');return}
+  const s=x.step;
+  if(s.role==='human'){
+    r.state=x.state='human';log(r,x,'等待本人查看结果并填写依据');return;
+  }
+  if(s.device&&(resources[s.device].busy||busyOwner(s.device))){
+    r.state=x.state='waiting';log(r,x,`等待设备 ${s.device}，尚未分配 Metro。`);return;
+  }
+  r.state=x.state='running';r.until=Date.now()+(s.device?4600:3300);
+  if(s.device){
+    const port=18081+keys(cases).indexOf(entries(cases).find(([,v])=>v===t)[0]);
+    x.address=`${s.device} → ADB reverse → 127.0.0.1:${port} → ${s.service}:${r.catalog[s.service].port}`;
+  }
+  log(r,x,s.device?'已分配设备，加载本次 Metro 并核对页面。':s.role==='coding_test'?`正在 ${x.env} 中执行回归测试。`:'按项目 Skill 审查界面。');
+}
+function finish(t,passed,note){
+  const r=t.run,x=r.items[r.idx],s=x.step;
+  x.state=passed?'passed':'failed';
+  x.evidence=note||(s.role==='real_test'?`设备观察记录 · ${s.device} · ${x.skill.tools.filter(n=>n==='device_screenshot'||n==='device_ui_tree'||n==='device_logs').join(' / ')}`:s.role==='custom'?`组件差异审查报告 · ${s.skill}`:`test_exec 回执 · ${x.env} · exit code 0`);
+  log(r,x,(passed?'通过':'未通过')+(s.device?'，已回收本次 Metro 并释放设备。':''));
+  if(!passed){r.state='failed';return}
+  r.idx++;r.state='ready';advance(t);
+}
+function tick(){
+  let change=false;
+  for(const t of vals(cases)){
+    const r=t.run;if(!r)continue;
+    if(r.state==='running'&&Date.now()>=r.until){finish(t,true);change=true}
+    else if(r.state==='waiting'){
+      const id=r.items[r.idx].step.device;
+      if(!resources[id].busy&&!busyOwner(id)){advance(t);change=true}
+    }
+  }
+  if(change){
+    if(page==='home'||page==='resources'||(page==='task'&&task().run))render();
+    else shell();
+  }
+}
+const labels={running:['执行中','blue'],waiting:['等待设备','amber'],human:['待验收','amber'],passed:['通过','green'],ready:['待执行','dim'],failed:['失败','red'],aborted:['已中止','dim']};
+const active=r=>r&&['running','waiting','human'].includes(r.state);
+function runView(t,r){
+  const n=r.items.length,doneCount=r.items.filter(x=>x.state==='passed').length;
+  const selected=selectedLog>=0?selectedLog:Math.min(r.idx,n-1),x=r.items[selected],s=x.step,current=r.items[r.idx];
+  const owner=current?.step.device&&busyOwner(current.step.device);
+  const next=active(r)?btn('abort','中止验证','stop','btn red'):btn('again','重新选择方案','reset','btn primary');
+  const waiting=r.state==='waiting';
+  const summary=r.state==='passed'?`所选仓库验证完成${r.excluded.length?'，未测试 '+r.excluded.join('、'):''}。未执行推送或合并。`:
+    r.state==='failed'?'验证已停止。请根据失败依据决定是否继续修复。':
+    r.state==='aborted'?'本次验证已中止，未执行的节点保留为待执行。':current.log;
+  const actions=waiting?(owner?badge(owner+' 使用中','amber'):btn('release','模拟释放设备','phone','btn primary')):
+    r.state==='human'?btn('review','去验收','user','btn primary'):'';
+  const config=s.role==='real_test'?[['Metro 服务',code(s.service)+ico('arrow')+code(r.catalog[s.service].environment)],['设备 / Skill',code(s.device)+' / '+code(s.skill)]]:
+    s.role==='coding_test'?[['Docker 环境',code(x.env)],['测试可写范围',s.write?x.paths.map(code).join(' '):'只读']]:[];
+  return `<div class="heroResult">
+    ${mark(r.state==='passed'?'pass':r.state==='failed'?'fail':'flow',taskState(t)[1])}
+    <div class="grow" style="min-width:200px"><b>${taskState(t)[0]} · ${doneCount} / ${n} 个节点通过</b><p>${esc(summary)}</p></div>
+    <div class="actions">${actions}${next}</div>
+  </div>
+  <div class="pair"><div class="col">
+    <section class="card"><div class="bar"><h2 class="row">${ico('flow','blue')}测试流程</h2>
+    ${selectedLog>=0?link('follow','恢复跟随','locate'):badge('已锁定方案','dim',true)}</div>
+    <div class="progress"><div style="width:${doneCount/n*100}%"></div></div>
+    <div class="runlist">${r.items.map((z,i)=>`${i===0||z.k!==r.items[i-1].k?`<h3>${z.k} · ${esc(z.plan)}　${code(z.commit)}</h3>`:''}
+      <button class="lineStep ${selected===i?'on':''}" data-act="log:${i}">
+      <small class="mono">${pad(i+1)}</small>${mark(roleIcon[z.step.role],'mini '+color[z.step.role])}
+      <b class="clip">${esc(z.step.name)}</b><span class="push"></span>${badge(...labels[z.state])}${ico('arrow','dim')}</button>`).join('')}</div></section>
+    <section class="card"><div class="bar"><h3>节点记录 · ${esc(s.name)}</h3>${badge(...labels[x.state])}</div>
+      <div class="pad col">${kv([...config,['执行日志',esc(x.log||'等待上一步通过')],...(x.address?[['连接路径',code(x.address)]]:[]),['模拟证据',esc(x.evidence||'尚无记录')]])}
+      <details><summary>查看本次节点说明</summary><div class="soft">${esc(fullPrompt(s,x.skill,x.note))}</div></details></div>
+    </section></div>
+    <section class="card"><div class="bar"><h2 class="row">${ico('list','blue')}验收条件</h2>${badge('已锁定','dim',true)}</div>
+      <div class="pad col">${r.criteria.map(a=>`<div><div class="row">${code(a.id)}${r.state==='passed'?badge('已验证','green',true):''}</div><div style="margin-top:5px">${esc(a.text)}</div></div>`).join('')}</div>
+      <div class="foot">${hint('仅展示示例数据。可切换节点查看本次配置、日志与证据摘要。')}</div></section></div>`;
+}
+function humanBox(){
+  const t=task(),r=t.run;
+  openBox('提交人工验收',`<div class="soft">${esc(fullPrompt(r.items[r.idx].step,null,r.items[r.idx].note))}</div>
+    <div class="col">${r.criteria.map(a=>`<div>${code(a.id)}　${esc(a.text)}</div>`).join('')}</div>
+    ${pick('验收结论','result',{pass:'通过验收',fail:'未通过'},'pass')}${field('验收依据','note','','','area','required placeholder="填写实际观察到的现象"')}`,
+    {label:'提交结论',action:v=>{if(!v.note)return error('请填写验收依据。');finish(t,v.result==='pass',v.note);done()}});
+}
+function historyView(){
+  openBox('历史验证',task().history.slice().reverse().map((r,i)=>`<section class="card"><div class="bar"><b>第 ${task().history.length-i} 次模拟</b>${badge(...taskState({run:r}))}</div><div class="pad col">${r.items.map(x=>`<div><b>${esc(x.k)} · ${esc(x.plan)}</b>　${code(x.commit)}<div class="row">${esc(x.step.name)}${badge(...labels[x.state])}</div><small>${esc(x.evidence||x.log||'未执行')}</small></div>`).join('')}<hr>${r.criteria.map(a=>`<div>${code(a.id)} · ${esc(a.text)}</div>`).join('')}</div></section>`).join(''));
+}
+
+
+
+const defaultSelection=k=>repos[k].default||'';
+function refreshHint(){
+  const s=scope(task());$('#startHint').textContent=s.msg||'确认后锁定方案、资源配置、验收条件和受测 commit。';
+  $('[data-act="start"]').disabled=!!s.msg;
+}
+view.addEventListener('input',e=>{
+  const a=e.target.dataset.ac;if(a===undefined)return;
+  task().ac[+a]=e.target.value;refreshHint();
+});
+view.addEventListener('change',e=>{
+  const target=e.target,k=target.dataset.repo;
+  if(target.id==='repo-select')return navigate('repo',target.value);
+  if(!k)return;
+  const t=task();
+  if(!target.checked)delete t.selected[k];
+  else t.selected[k]=target.type==='checkbox'?defaultSelection(k):target.value;
+  t.skip=false;render();
+  document.getElementById(target.id)?.focus({preventScroll:true});
+});
+view.addEventListener('dblclick',e=>{if(e.target.closest('.node'))stepBox()});
+function doClick(act){
+  const [a,k]=act.split(':'),t=task(),r=repo(),p=plan();
+  switch(a){
+    case 'sidebar':document.body.classList.toggle(matchMedia('(max-width:980px)').matches?'show':'closed');return;
+    case 'nav':return navigate(k);
+    case 'filter-task':taskFilter=k;shell();return;
+    case 'about':return openBox('本地演示',hint('所有配置和测试都只在本页模拟。刷新后恢复示例数据，不会改动真实任务、仓库或设备。'),{mode:''});
+    case 'materials':return openBox('任务材料',`<b>${esc(t.title)}</b>${t.seed.map(esc).join('<br>')||'<p>暂无初始验收条件。</p>'}
+      ${kv(entries(t.commits).map(([id,sha])=>[id,t.pending?'等待交接':code(sha)]))}`);
+    case 'session':return openBox('会话信息',kv([['所属项目',project],['任务编号',code(taskId(tid))],['测试状态',badge(...taskState(t))]])+
+      hint('本地演示仅保留当前页面的操作，不会创建真实会话。'),{mode:''});
+    case 'task':return navigate('task',k);
+    case 'apply':
+      if(!cases[k].run){cases[k].selected[rid]=pid;cases[k].skip=false}
+      return navigate('task',k);
+    case 'theme':document.documentElement.classList.toggle('dark');shell();return;
+    case 'reset':return confirmBox('重置演示','<p>将恢复所有示例仓库、方案及任务。不会触及真实数据。</p>','恢复示例',()=>{location.reload()});
+    case 'close':return closeBox();
+    case 'rt':tab=k;break;
+    case 'rf':filter=k;break;
+    case 'tt':ttab=k;break;
+    case 'manage':return navigate('repo',k,t.selected[k]);
+    case 'settings':return settingsBox();
+    case 'choose-task':return chooseTask();
+    case 'plan':selectRepo(rid,k);break;
+    case 'step':sid=k;break;
+    case 'new-plan':return planBox('new');
+    case 'clone':return planBox('copy');
+    case 'edit-plan':return planBox('edit');
+    case 'default':r.default=pid;toast('已设为默认方案，已有选择保持不变');break;
+    case 'delete-plan':return confirmBox('删除方案',`<p>确定删除「${esc(p.name)}」？${r.default===pid?'删除后此仓库不再预选方案。':''}已启动的测试保留原方案。</p>`,'确认删除',()=>{
+      delete r.plans[pid];if(r.default===pid)r.default='';
+      for(const key of p.steps)if(key!=='code'&&!inUse(r,key).length)delete r.steps[key];
+      selectRepo(rid);done('方案已删除');
+    },true);
+    case 'add-step':return stepBox(true);
+    case 'edit-step':return stepBox();
+    case 'delete-step':return confirmBox('移除节点',`<p>从「${esc(p.name)}」中移除「${esc(r.steps[sid].name)}」。其他方案保持不变。</p>`,'确认移除',()=>{
+      removeNode(r,p,sid);sid=p.steps[0];done('已移除节点');
+    },true);
+    case 'prompt':{
+      const s=r.steps[sid],skill=resources[s.skill];
+      return openBox(s.name+' · 节点说明',`<div class="col"><b>${s.role==='human'?'验收方式':'角色 Prompt'}</b><div class="soft">${esc(baseText[s.role])}</div>
+        ${skill?`<b>Skill · ${esc(skill.name)}</b><div class="soft">${esc(skill.body)}</div>`:''}
+        <b>${s.role==='human'?'验收说明':'补充 Prompt'}</b><div class="soft">${esc(s.prompt||'未填写')}</div>
+        ${hint('运行时还会附带本次任务的验收条件、仓库版本和上一步交接内容。')}</div>`);
+    }
+    case 'resource':return resourceBox(k);
+    case 'new-res':return resourceBox();
+    case 'toml':return toml(k);
+    case 'copy-config':{
+      const b=dialog.querySelector('[data-act="copy-config"]');
+      const fallback=()=>{const sel=window.getSelection();sel.selectAllChildren($('#codeblock'));b.textContent='已选中，按 Ctrl+C'};
+      if(!navigator.clipboard)return fallback();
+      return navigator.clipboard.writeText($('#codeblock').textContent).then(()=>b.textContent='已复制',fallback);
+    }
+    case 'defaults':t.selected=Object.fromEntries(keys(t.commits).filter(d=>repos[d].default).map(d=>[d,defaultSelection(d)]));t.skip=false;break;
+    case 'note':return noteBox(k);
+    case 'handoff':t.pending=false;toast('已模拟开发交接，受测版本已就绪');break;
+    case 'del-ac':t.ac.splice(+k,1);break;
+    case 'draft':t.ac=[...new Set([...t.ac.filter(v=>v.trim()),...t.seed,t.suggestion])];toast('已加入示例草稿，原有内容保留');break;
+    case 'add-ac':t.ac.push('');render();$(`[data-ac="${t.ac.length-1}"]`).focus();return;
+    case 'skip':return confirmBox('本次不测试','<p>本任务将标记为「未测试」，不创建验证记录。你可以稍后重新选择方案。</p>','确认跳过',()=>{t.selected={};t.skip=true;done('本次未启动测试')});
+    case 'start':return startBox();
+    case 'history':return historyView();
+    case 'review':return humanBox();
+    case 'release':resources[t.run.items[t.run.idx].step.device].busy=false;tick();break;
+    case 'log':selectedLog=+k;break;
+    case 'follow':selectedLog=-1;break;
+    case 'abort':{
+      const run=t.run;
+      return confirmBox('中止本次验证','<p>停止本次演示并保留已产生的记录。重新开始时使用新的方案和清单。</p>','中止验证',()=>{
+        if(!active(run))return done('该次验证已经结束');
+        const x=run.items[run.idx];run.state=x.state='aborted';log(run,x,'已中止，释放本次占用的资源。');done();
+      },true);
+    }
+    case 'again':t.history.push(t.run);t.run=null;selectedLog=-1;break;
+    default:return;
+  }
+  render();
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-act]');
+  if(button&&!button.disabled)doClick(button.dataset.act);
+});
+window.addEventListener('popstate',restore);
+restore();
+setInterval(tick,400);
+
+
+</script>
+</body>
+</html>
