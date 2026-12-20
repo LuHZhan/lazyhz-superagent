@@ -1,6 +1,6 @@
 # 测试环节 · 技术实现 · AI
 
-2026-12-18 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
+2026-12-20 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
 
 ## 模块接入
 
@@ -38,14 +38,15 @@
   // ======== 第一层：固定任务输入（SA 提供，前序不可改写） ========
   "task_id": "task-4729",             // 当前任务，由 SA 绑定
   "role": "real_test",               // coding_test / real_test / custom / human
-  "requirement": "修复章节详情弹层",  // 原始需求
+  "requirement": "修复章节详情弹层关闭交互，移除多余操作按钮",  // 原始需求
   "supplements": [                   // 用户补充，保留消息来源
     {"message_id": "message-18", "text": "其他入口行为不变"}
   ],
   "attachments": ["material-01"],     // 已保存的附件引用
   "acceptance_criteria": [            // 固定验收标准，测试节点不能改写
-    {"id": "AC-1", "description": "弹层展示逻辑正确"},
-    {"id": "AC-3", "description": "其他入口行为不变"}
+    {"id": "AC-1", "description": "弹层内不显示操作按钮"},
+    {"id": "AC-2", "description": "点击空白处关闭弹层"},
+    {"id": "AC-3", "description": "向下滑动关闭弹层"}
   ],
   "repositories": [                  // 一个 Task 可涉及多个代码仓库
     {
@@ -83,22 +84,24 @@
 
 #### 阶段输出（当前角色 → SA）
 
+以下为 `real_test` 接入 VaC 后的设计示例。现有协议尚不支持只引用 VaC 报告。前序节点已测 AC-1 和 AC-3，当前节点只测 AC-2「点击空白处关闭弹层」。此处展示弹层未关闭的模拟失败分支。
+
 ```jsonc
 {
-  "result": "pass",                   // pass 成功 / fail 失败 / inconclusive 待定
-  "description": "其他入口的组件回归测试通过；未进行真机验证",
-  "evidence": [
+  "result": "fail",                // 模拟失败分支，当前节点只核验 AC-2
+  "description": "在真机上点击章节详情弹层外的空白处",  // 本节点实际测试范围
+  "evidence": [                     // 每个已测验收项的说明与依据
     {
-      "criterion_id": "AC-3",         // 对应输入中的固定验收项
-      "expected": "其他入口仍显示原有按钮", // 具体检查说明，不另起验收标准
-      "observed": "对应组件测试的按钮显示断言通过",
-      "references": ["tool-call-01", "report-01"] // 真实命令回执及完整报告
+      "criterion_id": "AC-2",       // 对应输入清单和 VaC 判定
+      "expected": "点击空白处关闭弹层",  // 节点协议要求文字说明
+      "observed": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见",  // 本次实测摘要
+      "references": ["vac-report-02"]  // 引用判定报告 ID，SA 再查原始证据
     }
   ],
-  "uncovered": [],                    // 本阶段未覆盖的验收项 ID，不能藏在摘要里
-  "artifacts": ["report-01"],          // 交给下一环节的完整产物引用
-  "summary": "组件测试通过，下一角色继续验证真机交互",
-  "uncertainty": null                 // 待定时填写下述对象，通过或失败时为 null
+  "artifacts": [],                  // 本例没有另行交给下游的产物
+  "summary": "AC-2 失败，点击空白处后弹层仍可见",  // 节点交接摘要
+  "uncovered": ["AC-1", "AC-3"],    // 本节点未测的项，即使前序节点测过也照列
+  "uncertainty": null               // 仅待定时填写原因、引用和继续条件
 }
 ```
 
@@ -110,9 +113,43 @@
 }
 ```
 
-`evidence[]` 各项为 `{criterion_id, expected, observed, references}`；`references`、`artifacts` 和 `attachments` 均为 SA 可解析的记录 ID 数组，原始工具回执、报告或人工材料必须真实存在且属于当前任务、当前阶段尝试及对应受测版本（下游不得引用前序节点的执行回执冒充本阶段依据）。`uncovered` 为本阶段未覆盖的验收项 ID 数组：允许单节点将超出自身验证能力的项记入 `uncovered` 并通过本阶段，但全链完成判定前 SA 必须校验**所有已通过节点给出有效证据覆盖的 `criterion_id` 并集 `⊇` 全部固定 `acceptance_criteria`**。`summary` 是字符串；长产物由 LLM 总结，完整原文和来源仍保存，可按引用读取。`uncertainty` 仅在 `inconclusive` 时为包含 `reason / references / resume_condition` 的对象。超时、工具故障和等待人工属于 SA 管理的执行状态，不塞入角色 `result`。示例中的组件通过不能替代计划要求的真机验证。
+`evidence[]` 各项为 `{criterion_id, expected, observed, references}`；`references`、`artifacts` 和 `attachments` 均为 SA 可解析的记录 ID 数组，原始工具回执、报告或人工材料必须真实存在且属于当前任务、当前阶段尝试及对应受测版本（下游不得引用前序节点的执行回执冒充本阶段依据）。`uncovered` 为本阶段未覆盖的验收项 ID 数组：允许单节点将超出自身验证能力的项记入 `uncovered` 并通过本阶段，但全链完成判定前 SA 必须校验**所有已通过节点给出有效证据覆盖的 `criterion_id` 并集 `⊇` 全部固定 `acceptance_criteria`**。`summary` 是字符串；长产物由 LLM 总结，完整原文和来源仍保存，可按引用读取。`uncertainty` 仅在 `inconclusive` 时为包含 `reason / references / resume_condition` 的对象。超时、工具故障和等待人工属于 SA 管理的执行状态，不塞入角色 `result`。前序组件测试通过不能替代当前节点要求的真机验证。
 
-平台先校验输出协议、证据归属与可读取性、候选版本有效性，再接受角色结论。命令退出码为零、报告存在、LLM 宣称成功均不足以单独通过业务验收。平台核验记录真实性和一致性；业务语义由角色或人工判断，不能宣称确定性程序证明全部缺陷修复。
+平台先校验输出协议、证据归属与可读取性、候选版本有效性，再接受角色结论。命令退出码为零、报告存在、LLM 宣称成功均不足以单独通过业务验收。SA 核验记录的真实性和一致性。程序只判定已声明且可观察的预期，验证设计能否完整覆盖业务需求仍需审查。
+
+<a id="vac"></a>
+
+**真实测试接入边界（待实现）**。当前 `real_test` 接受本步截图、界面树或日志作为依据。下文展示与 [VaC](../vac/implementation.ai.md) 的通用交接。具体验收项和预期见上方 JSON 示例。Test 在 `run_agent_step` 中提供已授权工具。`session.run` 期间由 Tester 选择验收项并发起调用，SA 绑定本次尝试并复用同一设备，返回已保存的报告 ID。参数传递方式仅为示意。
+
+```python
+def authorized_vac_tools(step):
+    if step.role != "real_test" or not device_check_allowed(step):
+        return []
+
+    def invoke(criterion_id, request):
+        # SA 从本次尝试取得可信上下文，复用 Test 已独占的设备
+        scope = current_attempt_context(step, criterion_id)
+        return run_check(request, scope)
+
+    return [tool("vac_device", invoke)]
+
+# 展开同一会话内对一个验收项的核验
+def tester_turn(step_input, call_tool):
+    ac = choose_criterion(step_input.acceptance_criteria)
+    prepare_scene(step_input, ac, call_tool)  # 普通工具只准备场景
+    request = design_check(ac, step_input.coding_handoff)
+    reply = call_tool("vac_device", criterion_id=ac.id, request=request)
+
+    evidence = {
+        "criterion_id": ac.id,
+        "expected": ac.description,
+        "observed": reply.summary,
+        "references": [reply.report_id]
+    }
+    return build_step_output(step_input, result=reply.result, evidence=[evidence])
+```
+
+`tester_turn` 仅展开一次会话内的行为。`build_step_output` 补齐上方的节点输出字段。`verify_output` 先核对节点协议与证据归属，声明通过时 `require_vac_evidence` 再查回当前尝试和受测版本的全部报告，逐项核对判定和原始依据。示例报告 `vac-report-02` 记录点击空白处后弹层仍可见。按实提交时停止推进，改报通过则拒绝。场景操作、校验函数和报告结构见 [VaC 技术实现](../vac/implementation.ai.md)。
 
 ## 有序节点列表与串行执行器
 
@@ -129,7 +166,7 @@
 }
 ```
 
-编码测试、真实测试、自定义角色复用 Agent 节点执行逻辑，差别是 Prompt、Skill 和权限配置；每个角色使用独立会话。人工节点采用相同输出协议，由工作台收集结果，不调用 LLM 代答。
+编码测试、真实测试、自定义角色复用 Agent 节点执行逻辑，各自使用独立会话、Prompt、Skill 和权限。人工节点采用相同输出协议，由工作台收集结果，不调用 LLM 代答。
 
 执行顺序：读取当前节点 → 组装固定输入与前序输出 → 事务外执行节点或等待人工 → SA 核验并保存输出 → 成功进入下一节点；失败停止，待定等待解除条件，执行异常等待处理。既定验收条件不由节点决定，全部必需节点通过且全链 AC 并集覆盖后才能完成验证。
 
@@ -161,8 +198,8 @@ def run_pipeline(run):
 
         # 阶段 B（事务外执行，不占用数据库锁）：组装两层输入并运行节点
         step_input = build_two_layer_input(run, step)
-        if step.role == "real_test" or step.requires_device:
-            with device_pool.acquire(step.device_id):   # 仅需共享设备时排队占位
+        if step.requires_device:
+            with device_pool.acquire(step.device_id):   # 按资源需求独占，入场重置，退出清理
                 output = run_agent_step(step, step_input)
         else:
             output = run_agent_step(step, step_input)   # 编码测试等无共享设备节点直接执行
@@ -198,8 +235,10 @@ def run_agent_step(step, step_input):
         if step.write_paths:
             tools.append(test_write_tool(step.write_paths))
         tools.append(docker_exec_tool(network=False))         # 禁网容器执行单测
-    elif step.role == "real_test" or step.requires_device:
-        tools.append(host_device_tool(step.device_id))        # 宿主机受控设备工具（如 MuMu/ADB）
+    if step.requires_device:
+        tools.append(host_device_tool(step.device_id))       # 普通工具用于准备场景
+    if step.role == "real_test":
+        tools.extend(authorized_vac_tools(step))             # VaC 设计，按授权提供核验入口
 
     raw = session.run(input=step_input, tools=tools)          # 真实调用自动生成 tool-call-xx 回执
     if not is_valid_output_schema(raw):                       # 仅格式错时同会话自纠 1 次
@@ -222,6 +261,9 @@ def verify_output(run, step, output):
                 or rec.attempt_id != step.attempt_id          # 拒绝借用前序回执
                 or rec.commit_id != run.tested_commit):
                 raise RejectOutput("证据归属不合法或伪造")
+
+    if step.role == "real_test" and output.result == "pass":
+        require_vac_evidence(run, step, output)              # 逐项核对本次 VaC 判定，拒绝空证据
 
 def check_all_ac_covered(run):
     all_covered = union(s.covered_ac for s in run.steps if s.result == "pass")
@@ -290,7 +332,7 @@ test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts", "src/**/*.test.tsx
 
 - **平台内置基座 Prompt**：存放于 `sa/verification/prompts/{coding_test,real_test,custom_agent}.md`，与用户补充指令拼接；用户指令与 Skill 均不得覆盖输出协议、只读限制与实测举证要求。
   - `coding_test.md`：独立编码测试身份；禁改业务源码，仅在授权 `write_paths` 补充测试并经受控 Git 提交后执行；代码无法覆盖的项如实填入 `uncovered`；每条 `evidence` 须引用本阶段工具回执。
-  - `real_test.md`：独立真机/场景测试身份；代码只读，通过受控设备工具实测并留截图/日志证据；禁止借用前序回执；需求冲突按 `inconclusive` 上报。
+  - `real_test.md`：独立真机或场景测试身份。代码只读，通过受控工具获取本步依据，禁止借用前序回执。需求冲突按 `inconclusive` 上报。真实测试的通过条件见[接入边界](#vac)。
   - `custom_agent.md`：受控自定义检查身份；加载指定 Skill 方法论，代码只读，遵守统一 JSON 契约与本步举证约束。
 - **Skill 配置格式**：沿用标准 Markdown + YAML Frontmatter，存放于 `.sa/verification-skills/<skill-id>/SKILL.md`：
 

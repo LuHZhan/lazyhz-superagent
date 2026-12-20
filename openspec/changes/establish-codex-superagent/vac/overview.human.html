@@ -1,0 +1,1402 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaC · 验证即代码 · LazyHz SuperAgent</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-soft: #f1f4f8;
+      --code-bg: #f8fafc;
+      --text: #1b2430;
+      --text-muted: #5a6778;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --warn-border: #fde68a;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+      --radius: 14px;
+      --tok-kw: #7c3aed;
+      --tok-fn: #1d4ed8;
+      --tok-key: #0369a1;
+      --tok-str: #15803d;
+      --tok-num: #c2410c;
+      --tok-com: #64748b;
+      --tok-type: #0f766e;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f141c;
+      --surface: #171e29;
+      --surface-soft: #1f2937;
+      --code-bg: #111824;
+      --text: #e6edf6;
+      --text-muted: #9aa7ba;
+      --border: #2a3547;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --accent-border: rgba(96, 165, 250, 0.3);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --ok-border: rgba(74, 222, 128, 0.3);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.3);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --tok-kw: #c084fc;
+      --tok-fn: #60a5fa;
+      --tok-key: #38bdf8;
+      --tok-str: #4ade80;
+      --tok-num: #fb923c;
+      --tok-com: #7f8ea3;
+      --tok-type: #2dd4bf;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .meta-tags {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+    .badge-neutral { background: var(--surface); color: var(--text-muted); border: 1px solid var(--border); }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button, .top-link {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 12px;
+      font-size: 13px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+
+    button:hover, .top-link:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px 18px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      line-height: 1.3;
+    }
+
+    .hero-desc {
+      margin: 0 0 18px;
+      color: var(--text-muted);
+      font-size: 14.5px;
+    }
+
+    /* 三层 Tab 导航 */
+    .tab-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      background: var(--surface-soft);
+      padding: 6px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 10px 14px;
+      border-radius: 9px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: var(--text-muted);
+    }
+
+    .tab-btn strong {
+      font-size: 14.5px;
+      color: var(--text);
+    }
+
+    .tab-btn span {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .tab-btn.is-active {
+      background: var(--surface);
+      border-color: var(--accent-border);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+    }
+
+    .tab-btn.is-active strong {
+      color: var(--accent);
+    }
+
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.is-active {
+      display: block;
+    }
+
+    .print-tab-title {
+      display: none;
+      margin: 20px 0 10px;
+      font-size: 20px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 17.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .num {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    p { margin: 0 0 12px; font-size: 14.5px; }
+    p:last-child { margin-bottom: 0; }
+    .muted { color: var(--text-muted); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+
+    .box h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+
+    .box p, .box ul {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--text-muted);
+    }
+
+    .box ul {
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .box strong { color: var(--text); }
+
+    .flow-strip {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-weight: 600;
+      font-size: 14px;
+      margin: 10px 0 14px;
+      text-align: center;
+      letter-spacing: 0.02em;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.8px;
+      margin: 10px 0 12px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-soft);
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    .callout {
+      background: var(--accent-soft);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 13px 16px;
+      margin: 12px 0;
+      font-size: 14px;
+    }
+
+    .callout-warn {
+      background: var(--warn-soft);
+      border-left-color: var(--warn);
+    }
+
+    .link-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .link-btn {
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      transition: all 0.15s ease;
+    }
+
+    .link-btn:hover {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    pre {
+      margin: 10px 0;
+      padding: 14px 16px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+      font-size: 12.8px;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.92em;
+      background: var(--surface-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+    }
+
+    .tok-kw { color: var(--tok-kw); font-weight: 600; }
+    .tok-fn { color: var(--tok-fn); font-weight: 600; }
+    .tok-key { color: var(--tok-key); font-weight: 600; }
+    .tok-str { color: var(--tok-str); }
+    .tok-num { color: var(--tok-num); }
+    .tok-com { color: var(--tok-com); font-style: italic; }
+    .tok-type { color: var(--tok-type); font-weight: 600; }
+
+    .checklist {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+    }
+
+    .diagram-wrap {
+      overflow-x: auto;
+      padding: 6px 2px 2px;
+    }
+
+    .diagram-wrap svg {
+      width: 100%;
+      min-width: 760px;
+      height: auto;
+      display: block;
+    }
+
+    .svg-label {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      fill: var(--text);
+    }
+
+    .svg-muted {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      fill: var(--text-muted);
+    }
+
+    .source-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      margin-top: 14px;
+    }
+
+    .source-bar a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    .source-bar a:hover { text-decoration: underline; }
+
+    /* 架构问答折叠卡片 */
+    .qa-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    details.qa-item {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 16px;
+    }
+
+    details.qa-item[open] {
+      border-color: var(--accent-border);
+      background: var(--surface);
+    }
+
+    details.qa-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14.5px;
+      list-style: none;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    details.qa-item summary::-webkit-details-marker { display: none; }
+
+    .qa-q {
+      color: var(--accent);
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    .qa-answer {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 14px;
+      color: var(--text);
+      line-height: 1.72;
+    }
+
+    .qa-a {
+      color: var(--ok);
+      font-weight: 800;
+      margin-right: 6px;
+    }
+
+    .card { overflow-wrap: anywhere; }
+    #sec-impl-request .box pre { font-size: 12px; padding: 10px; }
+    #sec-impl-request .box pre code { white-space: pre-wrap; }
+    @media (max-width: 760px) {
+      .tab-bar, .grid-2 { grid-template-columns: 1fr; }
+      section.card, .hero { padding: 18px 16px; }
+    }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .actions, .tab-bar { display: none; }
+      .diagram-wrap svg { min-width: 0; }
+      pre code { white-space: pre-wrap; }
+      .tab-panel { display: block !important; }
+      .print-tab-title { display: block; }
+      section.card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="topbar">
+      <div class="meta-tags">
+        <a class="top-link" href="../task-verification/overview.human.html#architecture">← 测试环节</a>
+        <span class="badge badge-warn">首版设计 · 待实现</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-20</span>
+      </div>
+      <div class="actions">
+        <a class="top-link" href="../overview.human.html">项目总览</a>
+        <button type="button" id="themeBtn">切换深色</button>
+        <button type="button" onclick="window.print()">打印 / 存为 PDF</button>
+      </div>
+    </div>
+    <header class="hero">
+      <h1>VaC · 验证即代码</h1>
+      <p class="hero-desc">Verification as Code　Tester 描述要验证什么，SA 执行关键操作并根据真实结果作出判定。</p>
+      <div class="tab-bar" role="tablist" aria-label="文档层次切换">
+        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="product" id="btn-product" aria-controls="tab-product">
+          <strong>1. 产品需求</strong>
+          <span>从一次点击看通过条件</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="architecture" id="btn-architecture" aria-controls="tab-architecture">
+          <strong>2. 架构设计</strong>
+          <span>执行权、判定权与证据归属</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="implementation" id="btn-implementation" aria-controls="tab-implementation">
+          <strong>3. 技术实现</strong>
+          <span>JSON 请求、Python 函数与实例</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="tab-panel is-active" id="tab-product" role="tabpanel" aria-labelledby="btn-product">
+      <h2 class="print-tab-title">1. 产品需求</h2>
+      <section class="card" id="sec-product-example">
+        <h2><span class="num">1</span>点击成功了，需求就满足了吗？</h2>
+        <p>Tester 一次提交这项验收要执行的全部步骤和最终预期。用户可以在同一份报告中查看受测版本、每一步的依据与各项判定。</p>
+        <div class="flow-strip">任务 #4729 · AC-2　点击空白处关闭弹层</div>
+        <p>打开章节详情弹层，确认它已显示，再点击弹层外的空白处一次。界面稳定后，只核对该弹层是否已经关闭。</p>
+        <div class="grid-2">
+          <div class="box">
+            <h3 style="color:var(--ok);">通过示例 · 弹层已关闭</h3>
+            <p>点击前弹层可见，点击后在原页面确认弹层已消失。</p>
+          </div>
+          <div class="box">
+            <h3 style="color:var(--warn);">失败示例 · 弹层仍可见</h3>
+            <p>设备已经执行点击，但界面稳定后，章节详情弹层仍然显示。</p>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:12px;">以上均为模拟结果。若无法确认弹层曾经打开，或无法可靠读取最终状态，核验应为待定。</p>
+      </section>
+
+      <section class="card" id="sec-product-results">
+        <h2><span class="num">2</span>结果如何处理</h2>
+        <table>
+          <thead><tr><th>结果</th><th>用户能查到什么</th><th>下一步</th></tr></thead>
+          <tbody>
+            <tr><td>通过</td><td>实际点击、操作前后画面和每项符合预期的测量结果</td><td>由 SA 继续核对节点和清单</td></tr>
+            <tr><td>失败</td><td>有明确证据的差异，例如点击后弹层仍然显示</td><td>保留依据，交给用户发起修复</td></tr>
+            <tr><td>待定</td><td>未能确认弹层出现，或无法可靠读取最终状态</td><td>说明缺口与继续条件</td></tr>
+            <tr><td>执行异常</td><td>设备断开、采集超时等错误和最后完成的操作</td><td>排障后重试当前节点</td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><strong>适用范围</strong>　真实测试可在启动前移除。选用后必须在节点内核验，无需添加新节点。编码测试继续使用项目测试框架，人工验收仍由本人确认。</div>
+        <p>步骤越权或缺少必要依赖时，SA 在设备操作前拒绝请求并说明原因。首版面向 Android，程序只能核对已表达且可观察的条件，主观体验仍可交给人工验收。</p>
+        <div class="source-bar">
+          <span>AI 文档 · <a href="product.ai.md">product.ai.md</a></span>
+          <a href="../task-verification/overview.human.html#product">返回测试环节 · 产品需求 →</a>
+        </div>
+      </section>
+    </div>
+
+    <div class="tab-panel" id="tab-architecture" role="tabpanel" aria-labelledby="btn-architecture">
+      <h2 class="print-tab-title">2. 架构设计</h2>
+      <section class="card" id="sec-arch-overview">
+        <h2><span class="num">1</span>VaC 如何把 Tester 的预期变成可复核的结果</h2>
+        <p><strong>有序行为列表 + 隐式上下文 + 独立断言。</strong> Tester 一次提交完整的 <code>steps</code> 和 <code>expect</code>。SA 在首个动作前校验整份请求。VaC 按序执行，采集请求声明的属性，最后逐条判定。</p>
+        <div class="diagram-wrap">
+          <svg viewBox="0 0 880 528" role="img" aria-labelledby="vac-title vac-desc" font-family="Segoe UI, Microsoft YaHei, sans-serif" text-anchor="middle">
+            <title id="vac-title">VaC 的六项职责与真实测试节点的接入关系</title>
+            <desc id="vac-desc">Tester 一次提交有序步骤和独立断言。VaCCompiler 校验全序列和依赖。VaCIR 预留。VaCRuntime 在 VaCContext 中保留本次状态，通过 VaCDriver 顺序操作并统一测量。VaCOracle 比较各项预期与实测，VaCEvidenceManager 全程留证，SA 核对报告。</desc>
+            <defs>
+              <marker id="vac-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M0 1 L10 5 L0 9 Z" fill="var(--accent)"/>
+              </marker>
+            </defs>
+            <rect x="12" y="8" width="856" height="68" rx="11" fill="var(--surface-soft)" stroke="var(--border)"/>
+            <text x="151" y="48" class="svg-label" font-size="16" font-weight="700">Tester · 组合验证序列</text>
+            <path d="M290 23 V61" stroke="var(--border)"/>
+            <text x="578" y="48" font-size="15" class="svg-label">一次调用 vac_device　｜　有序 steps + 独立 expect</text>
+            <rect x="12" y="106" width="856" height="318" rx="13" fill="var(--accent-soft)" stroke="var(--accent-border)"/>
+            <text x="848" y="134" text-anchor="end" font-size="15" font-weight="700" fill="var(--accent)">VaC · SA 固定请求，执行中无需模型决策</text>
+            <g transform="translate(32 150)">
+              <rect width="238" height="103" rx="10" fill="var(--surface)" stroke="var(--accent-border)"/>
+              <text x="119" y="29" font-size="16" font-weight="700" class="svg-label"><tspan fill="var(--accent)">01</tspan><tspan dx="7">VaCCompiler</tspan></text>
+              <text x="119" y="58" font-size="14" class="svg-label">校验全部步骤与断言</text>
+              <text x="119" y="82" font-size="14" class="svg-muted">检查参数、权限与步骤依赖</text>
+            </g>
+            <g transform="translate(321 150)">
+              <rect width="238" height="103" rx="10" fill="var(--surface)" stroke="var(--accent-border)" stroke-dasharray="5 4" stroke-width="1.6"/>
+              <text x="119" y="29" font-size="16" font-weight="700" class="svg-label"><tspan fill="var(--accent)">02</tspan><tspan dx="7">VaCIR</tspan></text>
+              <text x="119" y="58" font-size="14" class="svg-label">中间表示 · 预留</text>
+              <text x="119" y="82" font-size="14" class="svg-muted">直接传递已校验的请求</text>
+            </g>
+            <g transform="translate(610 150)">
+              <rect width="238" height="103" rx="10" fill="var(--surface)" stroke="var(--accent-border)"/>
+              <text x="119" y="29" font-size="16" font-weight="700" class="svg-label"><tspan fill="var(--accent)">03</tspan><tspan dx="7">VaCRuntime</tspan></text>
+              <text x="119" y="58" font-size="14" class="svg-label">按 steps 顺序调用函数</text>
+              <text x="119" y="82" font-size="14" class="svg-muted">VaCContext 保存本次状态</text>
+            </g>
+            <g transform="translate(32 301)">
+              <rect width="238" height="103" rx="10" fill="var(--surface)" stroke="var(--accent-border)"/>
+              <text x="119" y="29" font-size="16" font-weight="700" class="svg-label"><tspan fill="var(--accent)">04</tspan><tspan dx="7">VaCDriver</tspan></text>
+              <text x="119" y="58" font-size="14" class="svg-label">执行操作并采集实测值</text>
+              <text x="119" y="82" font-size="14" class="svg-muted">基础行为与高级行为共用</text>
+            </g>
+            <g transform="translate(321 301)">
+              <rect width="238" height="103" rx="10" fill="var(--surface)" stroke="var(--accent-border)"/>
+              <text x="119" y="29" font-size="16" font-weight="700" class="svg-label"><tspan fill="var(--accent)">05</tspan><tspan dx="7">VaCOracle</tspan></text>
+              <text x="119" y="58" font-size="14" class="svg-label">逐条核对 expect</text>
+              <text x="119" y="82" font-size="14" class="svg-muted">给出每条断言和整体判定</text>
+            </g>
+            <g transform="translate(610 301)">
+              <rect width="238" height="103" rx="10" fill="var(--surface)" stroke="var(--accent-border)"/>
+              <text x="119" y="29" font-size="16" font-weight="700" class="svg-label"><tspan fill="var(--accent)">06</tspan><tspan dx="7">VaCEvidenceManager</tspan></text>
+              <text x="119" y="58" font-size="14" class="svg-label">随步骤记录原始证据</text>
+              <text x="119" y="82" font-size="14" class="svg-muted">汇总实测并保存报告</text>
+            </g>
+            <rect x="12" y="454" width="856" height="66" rx="11" fill="var(--surface-soft)" stroke="var(--border)"/>
+            <text x="151" y="493" class="svg-label" font-size="16" font-weight="700">SA · 复核节点结果</text>
+            <path d="M290 468 V506" stroke="var(--border)"/>
+            <text x="578" y="493" font-size="15" class="svg-label">向 Tester 返回判定与报告 ID，节点提交时核对本次报告和原始依据</text>
+            <g fill="none" stroke="var(--accent)" stroke-width="1.8">
+              <path d="M729 253 V277 H151"/>
+              <g marker-end="url(#vac-arrow)">
+                <path d="M151 76 V147"/>
+                <path d="M270 201 H318"/>
+                <path d="M559 201 H607"/>
+                <path d="M151 276 V298"/>
+                <path d="M440 277 V298"/>
+                <path d="M729 277 V298"/>
+                <path d="M729 404 V451"/>
+              </g>
+            </g>
+          </svg>
+        </div>
+        <div class="callout"><strong>首版设计 · 待实现</strong>　02 VaCIR 仅预留。03 VaCRuntime 为每次调用新建 <code>VaCContext</code>，保存临时状态与执行历史。04 采集实测，05 只读预期和实测，06 逐步留证。请求结束后释放临时状态，报告独立保留。</div>
+      </section>
+
+      <section class="card" id="sec-arch-modules">
+        <h2><span class="num">2</span>模块分工与首版实现</h2>
+        <table>
+          <thead><tr><th>编号与名称</th><th>架构职责</th><th>首版如何实现</th></tr></thead>
+          <tbody>
+            <tr><td><strong>01 VaCCompiler</strong></td><td>在任何设备操作前校验整个序列</td><td>检查验收项、版本、权限、参数和断言依赖。通过后固定请求</td></tr>
+            <tr><td><strong>02 VaCIR</strong></td><td>预留独立中间表示</td><td>直接传递校验后的 steps 和 expect，不生成另一套指令</td></tr>
+            <tr><td><strong>03 VaCRuntime</strong></td><td>按序执行并管理隐式上下文</td><td>按请求分派已授权的行为。每次调用独享 VaCContext，逐步检查时限和中止信号</td></tr>
+            <tr><td><strong>04 VaCDriver</strong></td><td>适配受测环境，执行操作并采集依据</td><td>执行适配器支持的操作，采集声明的目标和属性，将原始依据交给证据管理器</td></tr>
+            <tr><td><strong>05 VaCOracle</strong></td><td>独立核对全部断言</td><td>按目标和属性匹配实测。明确不符判失败，仅缺证判待定，全部符合才通过</td></tr>
+            <tr><td><strong>06 VaCEvidenceManager</strong></td><td>保存步骤、实测和判定</td><td>复用 SA 的 Artifact 记录，随操作留存原始依据，汇总为本次验收项的报告</td></tr>
+          </tbody>
+        </table>
+        <p class="muted">确定性指的是判定规则。相同预期和有效观察应得到相同结论。设备状态可能改变，每次重跑都需重新取证。</p>
+      </section>
+
+      <section class="card" id="sec-arch-example">
+        <h2><span class="num">3</span>示例 · 点击成功，为什么 AC-2 仍可能失败？</h2>
+        <div class="flow-strip">任务 #4729 · AC-2　点击空白处关闭弹层</div>
+        <ol class="checklist">
+          <li><strong>Tester 提交请求</strong>　指定三个动作，只检查操作后章节详情弹层是否可见。</li>
+          <li><strong>01 VaCCompiler → 03 VaCRuntime</strong>　先检查整份方案，再执行。02 VaCIR 仅预留。</li>
+          <li><strong>03 VaCRuntime 调用 04 VaCDriver</strong>　点击章节入口，确认弹层已经显示，再点击弹层外的空白处一次。等原页面稳定后读取弹层状态。</li>
+        </ol>
+        <div class="flow-strip"><code>tap_element</code> → <code>wait_until_visible</code> → <code>tap_outside</code></div>
+        <p><strong>05 VaCOracle 只核对请求声明的断言。</strong> 以下是同一请求在三种情况下的判定。</p>
+        <table>
+          <thead><tr><th>最终观测</th><th>预期可见性</th><th>实测可见性</th><th>判定</th></tr></thead>
+          <tbody>
+            <tr><td>弹层已关闭</td><td><code>false</code></td><td><code>false</code></td><td><strong style="color:var(--ok);">通过</strong></td></tr>
+            <tr><td>弹层仍可见</td><td><code>false</code></td><td><code>true</code></td><td><strong style="color:var(--warn);">失败</strong></td></tr>
+            <tr><td>无法确认</td><td><code>false</code></td><td><code>null</code></td><td>待定</td></tr>
+          </tbody>
+        </table>
+        <p><strong>06 VaCEvidenceManager 全程留证。</strong> 技术实现页用第二行演示失败分支。SA 查回报告时可以看到点击回执和弹层仍可见的依据。</p>
+      </section>
+
+      <section class="card" id="sec-arch-boundaries">
+        <h2><span class="num">4</span>一次核验的边界</h2>
+        <div class="grid-2">
+          <div class="box">
+            <h3>测试环节负责环境和节点</h3>
+            <p>需要设备时排队独占，重置环境并核对受测版本。结束、中止或异常后保留依据，清理再释放。重试从当前节点开头开始，不能在未知页面接着点击。</p>
+          </div>
+          <div class="box">
+            <h3>VaC 负责本次检查</h3>
+            <p>Tester 在请求中指定操作、目标和预期。设备工具 <code>vac_device</code> 将请求交给通用流程 <code>run_check</code>。执行中不能追加操作、改写预期或自填实测。</p>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:12px;">SA 将判定与本次任务、运行、节点尝试、版本及验收项关联。关闭 Trace 不影响证据查询，也不影响 SA 判断节点能否通过。</p>
+      </section>
+
+      <section class="card" id="sec-arch-qa">
+        <h2><span class="num">5</span>架构问答（Q&amp;A）</h2>
+        <div class="qa-list">
+          <details class="qa-item" open>
+            <summary><span class="qa-q">Q1</span><span>你会怎么设计 VaC，让执行和判定独立于 Tester？</span></summary>
+            <div class="qa-answer">Tester 将操作放进 steps，将最终要求放进 expect。SA 校验后一次执行整份序列，中间不向模型询问下一步。VaCOracle 按目标和属性逐条判定，SA 查回报告核对节点。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q2</span><span>为什么不能只检查点击成功，或者只看一张截图？</span></summary>
+            <div class="qa-answer">点击回执只能说明动作已发送。弹窗原本就没有打开、应用退出或页面切换，都可能让它在截图里消失。要先确认弹窗确实可见，操作后还要确认在原页面读取了同一个弹层的状态。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q3</span><span>换一个验收项，要改运行时吗？</span></summary>
+            <div class="qa-answer">已有能力足够时，Tester 只改请求中的步骤、目标和预期。运行时按授权分派，驱动采集所需属性，判定器比较实测和预期。缺少能力时，补充对应的行为或读取函数。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q4</span><span>程序能保证 Tester 没有漏写要求吗？</span></summary>
+            <div class="qa-answer">不能。SA 可以拒绝未知参数和缺少必填条件的请求，但仅靠格式检查无法证明规则覆盖了整段需求。仍须对照原始验收条件审查。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q5</span><span>高级行为能否与基础行为混用？</span></summary>
+            <div class="qa-answer">可以。两类行为使用同一份步骤列表。高级行为 tap_element 也可复用基础定位和点击能力。具体选择哪些行为由验收项决定，每次核验独立取证。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q6</span><span>图上有 VaCCompiler 和 VaCIR，首版需要写编译器吗？</span></summary>
+            <div class="qa-answer">不需要。VaCCompiler 检查步骤和依赖，VaCRuntime 按列表调用 Python 函数。VaCIR 仅预留。首版用请求内的隐式上下文传递中间结果，无需显式变量、分支或虚拟机。</div>
+          </details>
+        </div>
+        <div class="source-bar">
+          <span>AI 文档 · <a href="architecture.ai.md">architecture.ai.md</a></span>
+          <a href="../task-verification/overview.human.html#architecture">返回测试环节 · 架构设计 →</a>
+        </div>
+      </section>
+    </div>
+
+    <div class="tab-panel" id="tab-implementation" role="tabpanel" aria-labelledby="btn-implementation">
+      <h2 class="print-tab-title">3. 技术实现</h2>
+      <section class="card" id="sec-impl-request">
+        <h2><span class="num">1</span>本次要验证什么</h2>
+        <p>每次核验都从一条已确认的验收条件开始。Tester 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。</p>
+        <div class="callout" id="vac-test-goal">
+          <div><strong>示例 · 任务 <code>task-4729</code> 的 AC-2「点击空白处关闭弹层」</strong></div>
+          <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">前提</strong><span>打开章节详情弹层，确认它已显示。否则无法证明是这次点击关闭了它。</span></div>
+          <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">操作</strong><span>点击弹层外的空白处一次。</span></div>
+          <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">通过条件</strong><span>在原页面确认这个弹层已关闭。只有一条断言，弹层的 <code>visible</code> 应为 <code>false</code>。</span></div>
+        </div>
+        <h3 style="font-size:15px;margin:16px 0 6px;">Test 与 VaC 如何交接</h3>
+        <p>在 SA 的测试环节（Test）中，<strong>Tester 设计验证方案，VaC 执行并判定，Test 复核报告。</strong></p>
+        <ol class="checklist" aria-label="五步交接" style="list-style:none;padding:0;gap:11px;margin:16px 0;">
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">①</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">Test → Tester</strong>
+              <span style="flex:1 1 350px;">SA 在真实测试节点（<code>real_test</code>）中启动 Tester 会话，传入任务和验收清单。</span>
+            </div>
+          </li>
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">②</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">Tester → VaC</strong>
+              <span style="flex:1 1 350px;">Tester 选定一项要求，调用一次 <code>vac_device</code>，提交有序步骤 <code>steps</code> 和独立断言 <code>expect</code>。</span>
+            </div>
+          </li>
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">③</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">VaC → SA 存储</strong>
+              <span style="flex:1 1 350px;">VaC 校验整份请求，按序执行，采集所需属性，逐项判定并保存报告。</span>
+            </div>
+          </li>
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">④</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">VaC → Tester</strong>
+              <span style="flex:1 1 350px;">同一次调用返回判定、实测摘要和报告 ID。</span>
+            </div>
+          </li>
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">⑤</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">Tester → Test</strong>
+              <span style="flex:1 1 350px;">Tester 提交节点结果并引用报告。SA 查回原始报告复核，决定是否继续。</span>
+            </div>
+          </li>
+        </ol>
+        <p class="muted" style="font-size:13px;">② 至 ④ 是同一次工具调用。SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独占设备。</p>
+        <details class="box" id="vac-contracts">
+          <summary style="cursor:pointer;font-size:15px;font-weight:700;">JSON 字段定义与示例　<span class="muted" style="font-size:13px;font-weight:400;">按上方 ① 至 ⑤ 查阅 · 附行为清单</span></summary>
+          <div class="qa-answer">
+            <p style="margin:8px 0;">示例使用带中文注释的 JSONC，实际传输使用无注释的标准 JSON。<code>criterion_id</code> 和 <code>request</code> 并列传参仅为演示，正式工具签名待定。一次调用对应一个已确认的验收项。</p>
+            <details id="vac-json-1" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">① Test → Tester · 节点输入节选</summary>
+              <div class="qa-answer">
+              <pre><code data-lang="jsonc">{
+  "task_id": "task-4729",          // SA 绑定的当前任务
+  "role": "real_test",             // 节点角色为真实测试，是否需要设备由 Skill 决定
+  "acceptance_criteria": [         // 固定清单，id 是编号，description 是用户确认的要求
+    {"id": "AC-1", "description": "弹层内不显示操作按钮"},  // 前序节点已测
+    {"id": "AC-2", "description": "点击空白处关闭弹层"},  // 本次真实测试选择这一项
+    {"id": "AC-3", "description": "向下滑动关闭弹层"}  // 前序节点已测
+  ]
+}</code></pre>
+              </div>
+            </details>
+            <details id="vac-json-2" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">② Tester → VaC · 一次提交完整序列</summary>
+              <div class="qa-answer">
+              <pre><code data-lang="jsonc">{
+  "criterion_id": "AC-2",              // 选择已确认的「点击空白处关闭弹层」
+  "request": {
+    "steps": [                         // 本例的操作顺序
+      {
+        "action": "tap_element",       // 点击章节入口，准备场景
+        "target": "chapter_entry"      // 项目绑定的可点击入口
+      },
+      {
+        "action": "wait_until_visible", // 先确认目标弹层已经出现
+        "target": "chapter_dialog"      // 章节详情弹层
+      },
+      {
+        "action": "tap_outside",       // 只点击一次弹层外的安全空白处
+        "target": "chapter_dialog"     // 由驱动确认边界并选择点击点
+      }
+    ],
+    "expect": [                        // 只有一条验收断言
+      {
+        "target": "chapter_dialog",    // 检查同一个弹层
+        "property": "visible",         // 操作结束后的可见性
+        "expected": false              // 应当关闭
+      }
+    ]
+  }
+}</code></pre>
+              <div id="vac-action-values">
+                <h3 style="margin-top:14px;">工具参数取值速查</h3>
+              <div style="overflow-x:auto;">
+                <table style="min-width:675px;">
+                  <thead><tr><th style="width:25%;">字段</th><th style="width:26%;">示例</th><th style="width:49%;">含义</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>criterion_id</code></td><td><code>AC-2</code></td><td>选择一项已确认的验收条件。SA 负责核对编号和本次尝试。</td></tr>
+                    <tr><td><code>steps[].action</code></td><td><code>tap_outside</code></td><td>行为注册表中的名称。<code>tap</code> 表示轻点一次，<code>outside</code> 指目标边界之外。</td></tr>
+                    <tr><td><code>steps[].target</code></td><td><code>chapter_dialog</code></td><td>请求操作的目标。示例由驱动定位弹窗并计算外部空白点。</td></tr>
+                    <tr><td><code>expect[].target</code></td><td><code>chapter_dialog</code></td><td>断言检查的目标。</td></tr>
+                    <tr><td><code>expect[].property</code></td><td><code>visible</code></td><td>检查目标最终是否可见。属性决定调用哪个读取函数。</td></tr>
+                    <tr><td><code>expect[].expected</code></td><td><code>false</code></td><td>本例要求目标不可见。只有声明的断言参与判定。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p style="margin:8px 0;">打开弹层和等待它出现是为了建立测试前提。AC-2 只验收点击空白处能否关闭弹层。AC-3「向下滑动关闭弹层」要另行提交并独立取证。</p>
+              </div>
+              </div>
+            </details>
+            <details id="vac-json-3" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">③ VaC 写入 SA 存储 · 单次核验报告（模拟数据）</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">步骤的 <code>ref</code> 追溯操作和采集依据，<code>assertions</code> 按请求中的顺序逐项记录结果。以下是报告内容示例，SA 另行关联固定请求、版本和本次尝试。</p>
+              <pre><code data-lang="jsonc">{
+  "report_id": "vac-report-02",       // SA 保存的单次报告 ID
+  "criterion_id": "AC-2",             // 与请求绑定的验收项一致
+  "result": "fail",                   // 模拟反例，点击成功但弹层仍可见
+  "steps": [                          // 按实际顺序关联动作和原始证据
+    {"action": "tap_element", "target": "chapter_entry", "ref": "open-receipt"},
+    {"action": "wait_until_visible", "target": "chapter_dialog", "ref": "dialog-open"},
+    {"action": "tap_outside", "target": "chapter_dialog", "ref": "tap-receipt"}
+  ],
+  "assertions": [                     // 每条声明的断言对应一条结果
+    {
+      "target": "chapter_dialog",     // 本次检查的弹层
+      "property": "visible",          // 可见性
+      "expected": false,              // 要求关闭
+      "observed": true,               // 界面稳定后仍然可见，无法确认时为 null
+      "result": "fail"                // 预期与实测不符
+    }
+  ],
+  "references": [                     // 逐步证据及最后一次实际观测
+    "open-receipt", "dialog-open", "tap-receipt", "dialog-after"
+  ]
+}</code></pre>
+              </div>
+            </details>
+            <details id="vac-json-4" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">④ VaC → Tester · 同一次调用的返回值</summary>
+              <div class="qa-answer">
+              <pre><code data-lang="jsonc">{
+  "criterion_id": "AC-2",          // 本次核验的验收项
+  "result": "fail",                // 业务判定，工具正常返回也可能失败
+  "report_id": "vac-report-02",    // 指向已保存的判定报告
+  "summary": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见"  // 供 Tester 说明实测结果
+}</code></pre>
+              </div>
+            </details>
+            <details id="vac-json-5" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">⑤ Tester → Test · 汇总节点输出</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">同一节点可发起多次核验，引用多份报告。本例只有一次调用，节点输出引用第 ③ 组的报告 ID。</p>
+              <pre><code data-lang="jsonc">{
+  "result": "fail",                // 模拟失败分支，当前节点只核验 AC-2
+  "description": "在真机上点击章节详情弹层外的空白处",  // 本节点实际测试范围
+  "evidence": [                     // 每个已测验收项的说明与依据
+    {
+      "criterion_id": "AC-2",       // 对应输入清单和 VaC 判定
+      "expected": "点击空白处关闭弹层",  // 节点协议要求文字说明
+      "observed": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见",  // 本次实测摘要
+      "references": ["vac-report-02"]  // 引用判定报告 ID，SA 再查原始证据
+    }
+  ],
+  "artifacts": [],                  // 本例没有另行交给下游的产物
+  "summary": "AC-2 失败，点击空白处后弹层仍可见",  // 节点交接摘要
+  "uncovered": ["AC-1", "AC-3"],    // 本节点未测的项，即使前序节点测过也照列
+  "uncertainty": null               // 仅待定时填写原因、引用和继续条件
+}</code></pre>
+              <p style="margin:8px 0;"><code>scope</code> 由 SA 绑定任务、运行、节点尝试、受测版本、设备和权限。Tester 只提供验收项编号、行为列表和预期。节点证据的 <code>expected</code>、<code>observed</code> 为文字，<code>references</code> 指向报告。报告的 <code>assertions</code> 保存逐条实测，报告的 <code>references</code> 指向原始记录。</p>
+              </div>
+            </details>
+            <details id="vac-catalog" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">行为清单 · 6 个基础行为与 8 个高级行为（Android 首版提案）</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">SA 通过 <code>vac_device</code> 的工具定义向 Tester 告知本次可用的行为、目标和参数。Tester 可以在同一份 <code>steps</code> 中混合排列两类行为，每项都用 <code>action</code> 选择函数。高级行为复用基础行为，不能借此扩大设备权限。具体开放的子集由项目和本次授权决定。</p>
+              <div id="vac-basics">
+                <h3 style="margin-top:14px;">基础行为 · 一次定位、读取或操作</h3>
+              <div style="overflow-x:auto;">
+                <table style="min-width:675px;">
+                  <thead><tr><th style="width:25%;"><code>action</code></th><th style="width:22%;">参数</th><th style="width:53%;">作用</th></tr></thead>
+                  <tbody>
+                    <tr><td><strong><code>find_element</code></strong></td><td><code>target</code></td><td>在当前界面定位唯一目标，返回控件与边界。</td></tr>
+                    <tr><td><strong><code>read_position</code></strong></td><td><code>target</code></td><td>仅在请求明确选择该行为时读取目标坐标，供需要前后比较的检查使用。</td></tr>
+                    <tr><td><strong><code>read_visibility</code></strong></td><td><code>target</code></td><td>读取当前可见性。无法可靠确认时返回未知。</td></tr>
+                    <tr><td><strong><code>tap</code></strong></td><td><code>coordinates</code></td><td>在获准的坐标 [x, y] 轻点一次。</td></tr>
+                    <tr><td><strong><code>swipe</code></strong></td><td><code>coordinates</code></td><td>在允许区域从 [x1, y1] 滑到 [x2, y2]，按此顺序传入四个整数。</td></tr>
+                    <tr><td><strong><code>back</code></strong></td><td>无</td><td>发送一次系统返回键。实际页面变化还需观察。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              </div>
+              <div id="vac-behaviors">
+                <h3 style="margin-top:14px;">高级行为 · 复用基础操作</h3>
+              <div style="overflow-x:auto;">
+                <table style="min-width:675px;">
+                  <thead><tr><th style="width:28%;"><code>action</code></th><th style="width:23%;"><code>target</code> 示例</th><th style="width:49%;">动作与前提</th></tr></thead>
+                  <tbody>
+                    <tr><td><strong><code>tap_element</code></strong></td><td><code>chapter_entry</code></td><td>定位唯一且可点击的控件，取安全点击点并调用 tap。</td></tr>
+                    <tr><td><strong><code>wait_until_visible</code></strong></td><td><code>chapter_dialog</code></td><td>在时限内反复读取可见性。确认可见后继续，等待期间不点击。</td></tr>
+                    <tr><td><strong><code>tap_outside</code></strong></td><td><code>chapter_dialog</code></td><td>重新确认弹窗可见，找安全的外部空白点，轻点一次。</td></tr>
+                    <tr><td><strong><code>swipe_down</code></strong></td><td><code>chapter_dialog</code></td><td>确认可拖动区域，避开内部列表，向下滑动一次。</td></tr>
+                    <tr><td><strong><code>press_back</code></strong></td><td><code>chapter_dialog</code></td><td>确认弹窗位于前台且没有软键盘拦截，再执行一次系统返回。</td></tr>
+                    <tr><td><strong><code>check_visibility</code></strong></td><td><code>chapter_actions</code></td><td>在已确认的容器内读取操作按钮组是否可见，保存当步观察。</td></tr>
+                    <tr><td><strong><code>open_dialog</code></strong></td><td><code>chapter_dialog</code></td><td>定位项目绑定的入口，点击并等待弹窗出现。可复用前两种高级行为。</td></tr>
+                    <tr><td><strong><code>open_item_and_return</code></strong></td><td><code>comment-item-7</code></td><td>点击列表项，确认进入详情，再返回原列表。</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              </div>
+              <p style="margin:8px 0;"><strong>行为与断言分开</strong>　行为清单列出可用能力，具体执行哪些由 <code>steps</code> 决定。<code>expect</code> 独立声明要核对的结果。仅当验收条件明确需要前后对比时，才在请求中安排相应采集步骤，并由已授权的读取函数使用本次记录。</p>
+              <p style="margin:8px 0;"><strong>已有设备工具</strong>　<code>device_action</code> 已有 <code>tap / swipe / back</code>。驱动还可按权限复用 <code>device_status</code>（连接状态）、<code>device_ui_tree</code>（控件树）、<code>device_screenshot</code>（截图）和 <code>device_logs</code>（日志）。这些底层工具的存在不代表 VaC 已实现。普通设备回执单独不足以证明验收项通过。</p>
+              </div>
+            </details>
+          </div>
+        </details>
+      </section>
+
+      <section class="card" id="sec-impl-handoff">
+        <h2><span class="num">2</span>Tester 和 SA 分别提供什么</h2>
+        <div class="grid-2">
+          <div class="box">
+            <h3>Tester 提交请求</h3>
+            <p><strong>criterion_id</strong> 指明验收项。<strong>request</strong> 包含两部分。</p>
+            <ul style="margin-top:5px;">
+              <li><strong>steps</strong> 指定按什么顺序执行哪些动作。</li>
+              <li><strong>expect</strong> 指定检查哪个目标的什么属性、预期值是多少。</li>
+            </ul>
+          </div>
+          <div class="box">
+            <h3>SA 绑定执行范围</h3>
+            <p>工具入口 <strong>invoke</strong> 核对编号，把受测版本、资源、权限以及本次可用的行为和读取函数绑定到 <strong>scope</strong>。</p>
+            <p style="margin-top:6px;">Tester 无权提供实测值或判定结果。</p>
+          </div>
+        </div>
+        <p style="margin-top:12px;">在设备测试中，Tester 调用 <code>vac_device(criterion_id, request)</code>。SA 绑定权限后，把请求交给通用入口 <code>run_check(request, scope)</code>，Tester 等待这次调用返回。</p>
+      </section>
+
+      <section class="card" id="sec-impl-dispatch">
+        <h2><span class="num">3</span>通用流程怎样串起 VaC 各模块</h2>
+        <ul class="checklist" style="list-style:none;padding:0;gap:11px;">
+          <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 12px;">
+            <strong style="color:var(--accent);flex:0 0 94px;">请求 → 计划</strong>
+            <span style="flex:1 1 390px;"><strong>01 VaCCompiler</strong> 校验整份请求，通过后固定为 <code>plan</code>。<strong>02 VaCIR</strong> 仅预留，首版直接传递 <code>plan</code>。</span>
+          </li>
+          <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 12px;">
+            <strong style="color:var(--accent);flex:0 0 94px;">计划 → 实测</strong>
+            <span style="flex:1 1 390px;"><strong>03 VaCRuntime</strong> 按 <code>plan.steps</code> 执行行为，通过 <strong>04 VaCDriver</strong> 采集断言需要的实测值 <code>observed</code>。</span>
+          </li>
+          <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 12px;">
+            <strong style="color:var(--accent);flex:0 0 94px;">实测 → 报告</strong>
+            <span style="flex:1 1 390px;"><strong>05 VaCOracle</strong> 比较 <code>plan.expect</code> 与 <code>observed</code>。<strong>06 VaCEvidenceManager</strong> 汇总判定和逐步保存的证据。</span>
+          </li>
+        </ul>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px;"><span class="badge badge-accent">主流程伪代码</span><span class="muted" style="font-size:13px;">首版设计 · 模块细节见页末附录</span></div>
+        <pre><code data-lang="python">def run_check(request, scope):
+    plan = validate_and_bind(request, scope)  # VaCCompiler 校验并固定请求，VaCIR 仅预留
+    with VaCEvidenceManager.record(scope, plan) as evidence:
+        ctx = VaCContext(scope, evidence)     # 本次核验独享的上下文
+        try:
+            run_steps(ctx, plan["steps"])    # 按请求顺序执行已授权的行为
+            rules = plan["expect"]           # 目标、属性和预期值
+            observed = collect_observations(ctx, rules)  # 仅采集所需属性的实测值
+            verdict, assertions = VaCOracle.compare(rules, observed)
+            report = evidence.finish(ctx.history, assertions, verdict)
+        except PreconditionNotMet as error:
+            report = evidence.inconclusive(ctx.history, error)
+    return tool_reply(report)                # 报告保存后返回</code></pre>
+        <p><code>scope</code> 限定本次权限。<code>ctx</code> 保存本次调用的临时状态和执行历史。请求结束后，临时状态释放，证据和报告独立留存。</p>
+        <div class="callout" id="vac-observations" style="margin-bottom:0;">
+          <strong><code>collect_observations</code> 采集什么？</strong>
+          <div style="margin-top:6px;">只读取断言指定的目标和属性。相同组合只读取一次，原始依据由驱动交给证据管理器。</div>
+          <div style="margin-top:6px;">函数只返回 <code>observed</code>。其中 <code>observed[(target, property)]</code> 存放实际值，无法确认时为 <code>None</code>。预期值 <code>expected</code> 留给下一步的 <code>VaCOracle</code> 比较。</div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-impl-order">
+        <h2><span class="num">4</span>示例 · AC-2 如何得到判定</h2>
+        <p>下面模拟「点击已执行，弹层仍可见」。Tester 先进入章节列表，再提交第 ② 组 JSON。<code>chapter_entry</code> 和 <code>chapter_dialog</code> 分别指项目中的章节入口和详情弹层。</p>
+        <p style="margin-bottom:4px;"><strong>执行三个动作</strong>　确认弹层出现是点击前提，最终只核对点击后弹层是否关闭。</p>
+        <ol class="checklist" aria-label="AC-2 的三个动作" style="list-style:none;padding:0;gap:0;">
+          <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;padding:9px 0;border-bottom:1px solid var(--border);">
+            <span style="flex:0 0 165px;"><code>tap_element</code></span>
+            <span style="flex:1 1 325px;">点击章节入口</span>
+            <span class="muted" style="flex:0 0 163px;">证据 <code>open-receipt</code></span>
+          </li>
+          <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;padding:9px 0;border-bottom:1px solid var(--border);">
+            <span style="flex:0 0 165px;"><code>wait_until_visible</code></span>
+            <span style="flex:1 1 325px;">等待章节详情弹层出现</span>
+            <span class="muted" style="flex:0 0 163px;">证据 <code>dialog-open</code></span>
+          </li>
+          <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;padding:9px 0;border-bottom:1px solid var(--border);">
+            <span style="flex:0 0 165px;"><code>tap_outside</code></span>
+            <span style="flex:1 1 325px;">确认安全区域，点击外部空白处一次</span>
+            <span class="muted" style="flex:0 0 163px;">证据 <code>tap-receipt</code></span>
+          </li>
+        </ol>
+        <div class="callout"><strong>读取最终状态</strong>　原页面稳定后，驱动保存证据 <code>dialog-after</code>。弹层仍可见，因此 <code>observed[("chapter_dialog", "visible")]</code> 为 <code>True</code>。</div>
+        <ul class="checklist" aria-label="AC-2 的唯一断言" style="list-style:none;padding:0;gap:0;margin-bottom:12px;">
+          <li style="display:flex;flex-wrap:wrap;gap:5px 14px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border);">
+            <span style="flex:1 1 300px;">章节详情弹层是否可见 <code>visible</code></span>
+            <span style="flex:1 1 245px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <span style="flex:1;">预期 <code>false</code></span>
+              <span style="flex:1;">实测 <code>true</code></span>
+              <span class="badge badge-warn">失败</span>
+            </span>
+          </li>
+        </ul>
+        <p><strong>AC-2 判为 <code>fail</code>。</strong> 若确认弹层已关闭，实测为 <code>false</code>，判为 <code>pass</code>。若无法确认弹层曾经打开、页面已切换或最终状态不明，判为 <code>inconclusive</code>。点击回执本身不能证明关闭成功。</p>
+      </section>
+
+      <section class="card" id="sec-impl-evidence">
+        <h2><span class="num">5</span>同一份报告如何回到 Test</h2>
+        <ol class="checklist" aria-label="报告的传递与复核" style="list-style:none;padding:0;gap:11px;margin:16px 0;">
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">③</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">VaC 保存报告</strong>
+              <span style="flex:1 1 350px;"><code>finish</code> 保存三个动作的记录、最终界面和一条断言，生成 <code>vac-report-02</code>。报告中的 <code>references</code> 指向原始证据。</span>
+            </div>
+          </li>
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">④</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">Tester 收到判定</strong>
+              <span style="flex:1 1 350px;"><code>vac_device</code> 返回。<code>reply</code> 带回 AC-2、<code>fail</code>、实测摘要和报告 ID。</span>
+            </div>
+          </li>
+          <li style="display:flex;gap:12px;">
+            <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">⑤</span>
+            <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
+              <strong style="flex:0 0 134px;">Test 复核结果</strong>
+              <span style="flex:1 1 350px;">Tester 在 <code>evidence[].references</code> 中引用 <code>vac-report-02</code>。SA 查回第 ③ 步的报告，无需再次操作设备。</span>
+            </div>
+          </li>
+        </ol>
+        <div class="grid-2">
+          <div class="box">
+            <h3>如实提交 fail</h3>
+            <p>SA 确认报告属于本次 AC-2，保存失败，停止推进。</p>
+          </div>
+          <div class="box">
+            <h3>改报 pass</h3>
+            <p>SA 核对本次全部报告，发现 AC-2 的原始判定为 <strong>fail</strong>，拒绝这份节点输出。</p>
+          </div>
+        </div>
+        <p style="margin-top:12px;">即使节点通过，测试执行器仍须在流程结束时核对全部固定验收项。</p>
+        <details class="box" id="vac-code">
+          <summary style="cursor:pointer;font-size:15px;font-weight:700;">模块伪代码附录　<span class="muted" style="font-size:13px;font-weight:400;">按职责展开 · 从会话启动到报告复核</span></summary>
+          <div class="qa-answer">
+            <details id="vac-code-1" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Test · 准备会话、授权工具和绑定设备</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">这里提取 <code>run_pipeline</code> 和 <code>run_agent_step</code> 中需要设备的真实测试分支。Test 负责排队、重置、核对受测版本和退出清理。<code>preparation_tools</code> 提供场景准备工具，<code>authorized_vac_tools</code> 追加获准的核验工具。VaC 复用本次独占的设备。</p>
+              <p style="margin:8px 0;">注册工具时保留节点信息。调用时，<code>current_attempt_context</code> 从 SA 查回本次任务和运行，只允许选择已确认清单内的验收项。</p>
+              <pre><code data-lang="python"># 仅展示 real_test 中 Skill 需要设备的分支，省略建会话和格式自纠
+def run_real_test(run, step, session):
+    step_input = build_two_layer_input(run, step)
+    with device_pool.acquire(step.device_id):
+        tools = preparation_tools(step)
+        tools.extend(authorized_vac_tools(step))
+        raw = session.run(input=step_input, tools=tools)  # 此处发生工具调用
+        output = parse_step_output(raw)
+
+    verify_output(run, step, output)  # 读取已保存的依据，无需再次操作设备
+    return output                    # 交回串行执行器保存并决定下一步
+
+def authorized_vac_tools(step):
+    if step.role != "real_test" or not device_check_allowed(step):
+        return []
+
+    def invoke(criterion_id, request):
+        # SA 从本次尝试取得可信上下文，复用 Test 已独占的设备
+        scope = current_attempt_context(step, criterion_id)
+        return run_check(request, scope)
+
+    return [tool("vac_device", invoke)]</code></pre>
+              </div>
+            </details>
+            <details id="vac-code-2" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Tester · 选择验收项并引用报告</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;"><code>choose_criterion</code> 从固定清单选择一项，<code>prepare_scene</code> 只准备测试环境。<code>design_check</code> 结合验收条件、开发交接与授权行为生成请求。<code>call_tool</code> 等待本次报告，返回后再构建节点输出。</p>
+              <pre><code data-lang="python"># 展开同一会话内对一个验收项的核验
+def tester_turn(step_input, call_tool):
+    ac = choose_criterion(step_input.acceptance_criteria)
+    prepare_scene(step_input, ac, call_tool)  # 普通工具只准备场景
+    request = design_check(ac, step_input.coding_handoff)
+    reply = call_tool("vac_device", criterion_id=ac.id, request=request)
+
+    evidence = {
+        "criterion_id": ac.id,
+        "expected": ac.description,
+        "observed": reply.summary,
+        "references": [reply.report_id]
+    }
+    return build_step_output(step_input, result=reply.result, evidence=[evidence])</code></pre>
+              <p style="margin:8px 0;"><code>build_step_output</code> 按节点协议补齐说明、摘要、产物、未覆盖项和待定说明。本节点未测的项列入 <code>uncovered</code>。多项核验分别保存报告，再汇总节点结果。</p>
+              </div>
+            </details>
+            <details id="vac-code-3" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">01 VaCCompiler · 检查行为、权限与断言依赖</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">SA 按当前授权提供 <code>scope.actions</code> 和 <code>scope.readers</code>。前者按行为名查找执行函数，后者按属性名查找读取函数。每个属性声明支持的目标、预期类型和所需前置步骤。首版示例属性的预期值为布尔值。</p>
+              <pre><code data-lang="python">def validate_and_bind(request, scope):
+    scope.require_current_attempt_and_version()
+    scope.require_confirmed_criterion()
+    require_exact_keys(request, {"steps", "expect"})
+    steps, rules = request["steps"], request["expect"]
+    require(isinstance(steps, list) and 0 &lt; len(steps) &lt;= scope.step_limit)
+    require(isinstance(rules, list) and len(rules) &gt; 0)
+
+    # 整份请求通过校验前，不执行任何动作
+    for step in steps:
+        require(isinstance(step, dict) and "action" in step)
+        name = step["action"]
+        require(type(name) is str and name in scope.actions)
+        scope.require_authorized_step(step)  # 参数、目标、底层权限和步骤依赖
+
+    for rule in rules:
+        require_exact_keys(rule, {"target", "property", "expected"})
+        target, prop = rule["target"], rule["property"]
+        require(type(prop) is str and prop in scope.readers)
+        scope.require_observable(target, prop)
+        scope.require_expected_type(prop, rule["expected"])
+        scope.require_dependencies(rule, steps)  # 按属性声明检查所需前置步骤
+    return freeze(request)  # 首版直接传递原有 steps 和 expect</code></pre>
+              <p style="margin:8px 0;"><code>require_authorized_step</code> 核对参数、目标和底层权限，拒绝未知字段。即使只有最后一步越权，前面的动作也不会执行。依赖检查仅针对本次声明的行为和断言。校验无法证明 Tester 已覆盖全部自然语言要求。</p>
+              <p style="margin:8px 0;"><code>freeze</code> 只固定原有请求。首版不生成独立指令，也不引入显式变量、循环或条件分支语法。</p>
+              </div>
+            </details>
+            <details id="vac-code-4" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">03 VaCRuntime · 按序执行，隔离每次调用的状态</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">运行时只负责分派。<code>args</code> 是当前步骤除 <code>action</code> 外的参数。基础行为与高级行为使用相同的调用方式。需要复用中间结果的行为按自身约定写入 <code>ctx.state</code>，重试时创建全新的上下文。</p>
+              <pre><code data-lang="python">class VaCContext:
+    def __init__(self, scope, evidence):
+        self.scope = scope
+        self.driver = VaCDriver(scope, evidence)
+        self.evidence = evidence
+        self.state = {}    # 仅本次调用中的行为和读取函数可以复用
+        self.history = []  # 已执行的步骤和证据 ID
+
+def run_steps(ctx, steps):
+    for step in steps:
+        ctx.scope.check_active()
+        handler = ctx.scope.actions[step["action"]]
+        args = {k: v for k, v in step.items() if k != "action"}
+        result = handler(ctx, **args)
+        ref = ctx.evidence.save_step(step, result)
+        ctx.history.append({**step, "ref": ref})</code></pre>
+              <p style="margin:8px 0;"><code>ctx.history</code> 逐步关联证据 ID。高级行为可组合基础能力，但每个实际操作仍须经授权驱动执行。</p>
+              </div>
+            </details>
+            <details id="vac-code-5" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">04 VaCDriver · 执行操作与采集原始依据</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;">SA 为当前资源绑定适配器 <code>scope.adapter</code>。适配器负责把操作落实到目标环境，按照该环境的稳定条件采集依据。驱动在每次操作、等待和读取时检查权限、中止信号与时限。</p>
+              <pre><code data-lang="python">class VaCDriver:
+    def __init__(self, scope, evidence):
+        self.scope = scope
+        self.evidence = evidence
+
+    def perform(self, operation, **args):
+        self.scope.check_active()
+        self.scope.require_operation(operation, args)
+        receipt = self.scope.adapter.perform(operation, **args)
+        self.evidence.save_receipt(receipt)
+        return receipt
+
+    def capture(self, fields):
+        self.scope.check_active()
+        self.scope.require_readable(fields)
+        source = self.scope.adapter.capture(fields)
+        self.evidence.save_source(source)  # 原始依据交给证据管理器
+        return source</code></pre>
+              <p style="margin:8px 0;">前提不成立时停止剩余动作并记录待定。设备失联、采集故障和请求总超时按执行异常处理，中止沿用节点协议。禁止自动重放已产生副作用的动作。</p>
+              </div>
+            </details>
+            <details id="vac-code-6" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">04 VaCDriver 与 05 VaCOracle · 先读取，再比较</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;"><code>fields</code> 只包含去重后的目标与属性。读取函数从同一次采集的依据和本次临时状态中取值，无权改写预期。原始依据已经由驱动保存，判定器只使用声明的规则和实测值。</p>
+              <pre><code data-lang="python">def collect_observations(ctx, rules):
+    # 对同一目标、同一属性只读取一次，不传递预期值
+    fields = list(dict.fromkeys((r["target"], r["property"]) for r in rules))
+    source = ctx.driver.capture(fields)
+    observed = {}
+    for target, prop in fields:
+        reader = ctx.scope.readers[prop]
+        observed[(target, prop)] = reader(source, target, ctx.state)
+    return observed
+
+class VaCOracle:
+    @staticmethod
+    def compare(rules, observed):
+        rows = []
+        for rule in rules:
+            key = (rule["target"], rule["property"])
+            actual = observed.get(key)
+            if actual is None:
+                result = "inconclusive"
+            elif actual == rule["expected"]:
+                result = "pass"
+            else:
+                result = "fail"
+            rows.append({**rule, "observed": actual, "result": result})
+
+        results = {row["result"] for row in rows}
+        if "fail" in results:
+            return "fail", rows
+        if "inconclusive" in results or not rows:
+            return "inconclusive", rows
+        return "pass", rows</code></pre>
+              <p style="margin:8px 0;">任何一项明确不符即失败。没有明确不符但存在未知项则待定。所有项均有依据且符合预期才通过。<code>None</code> 代表未知，<code>False</code> 是有效实测值。</p>
+              </div>
+            </details>
+            <details id="vac-code-7" style="padding:10px 0;border-top:1px solid var(--border);">
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">06 VaCEvidenceManager 与 Test · 留证、回查和复核</summary>
+              <div class="qa-answer">
+              <p style="margin:8px 0;"><code>record</code> 关联 <code>scope</code> 和 <code>plan</code>。<code>save_receipt</code> 与 <code>save_source</code> 保存原始依据，<code>save_step</code> 返回每步的引用。<code>finish</code> 汇总 <code>ctx.history</code>、<code>assertions</code> 和 <code>verdict</code>，把报告与已有依据关联。中止或异常退出时保留已完成的步骤、最后一次操作和终止原因。报告保存失败时不能返回通过。</p>
+              <p style="margin:8px 0;"><code>parse_step_output</code> 把会话返回的节点输出解析成 <code>output</code>。所有结果先核对节点协议、验收项和引用归属。真实测试声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。</p>
+              <pre><code data-lang="python">def verify_output(run, step, output):
+    validate_node_contract_and_references(run, step, output)
+    if step.role == "real_test" and output.result == "pass":
+        require_vac_evidence(run, step, output)
+
+def require_vac_evidence(run, step, output):
+    # 按任务、运行、节点、尝试和受测版本查全，不能只查 Tester 挑出的报告
+    reports = load_current_vac_reports(run, step)
+    if not output.evidence or not reports:
+        raise RejectOutput("缺少本次核验依据")
+    for report in reports:
+        if report.result != "pass" or not valid_originals(report, run, step):
+            raise RejectOutput("存在未通过的核验或原始依据不完整")
+    for ev in output.evidence:
+        matched = any(r.criterion_id == ev.criterion_id and r.report_id in ev.references
+                      for r in reports)
+        if not matched:
+            raise RejectOutput("验收项缺少对应的本次报告")</code></pre>
+              <p style="margin:8px 0;"><code>valid_originals</code> 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，异常按节点重试。重试或更换版本后，旧报告只供查阅。</p>
+              </div>
+            </details>
+          </div>
+        </details>
+        <p class="muted" style="margin-top:12px;font-size:13px;">现有 <code>real_test</code> 接受截图、界面树或日志。VaC 报告接入待实现。工具签名、可用行为与属性、目标绑定、步骤上限和等待窗口待联调。</p>
+        <div class="source-bar">
+          <span>AI 文档 · <a href="implementation.ai.md">implementation.ai.md</a></span>
+          <a href="../task-verification/overview.human.html#implementation">返回测试环节 · 技术实现 →</a>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const tabs = ["product", "architecture", "implementation"];
+
+    function activateTab(name, updateHash) {
+      if (!tabs.includes(name)) name = "product";
+      tabs.forEach(t => {
+        const btn = document.getElementById("btn-" + t);
+        const panel = document.getElementById("tab-" + t);
+        const active = t === name;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        panel.classList.toggle("is-active", active);
+      });
+      if (updateHash) {
+        history.replaceState(null, "", "#" + name);
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => activateTab(btn.dataset.tab, true));
+    });
+
+    const initialHash = location.hash.replace("#", "");
+    if (tabs.includes(initialHash)) {
+      activateTab(initialHash, false);
+    }
+
+    const themeBtn = document.getElementById("themeBtn");
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+      themeBtn.textContent = isDark ? "切换深色" : "切换浅色";
+    });
+
+    // 轻量离线语法高亮（单趟分词，零外部依赖，自适应浅/深色）
+    function escHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function highlightCode(text, lang) {
+      const pattern = lang === "jsonc"
+        ? /(\/\/[^\n]*)|("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|\b(\d+(?:\.\d+)?)\b/g
+        : lang === "toml" || lang === "yaml"
+        ? /(#[^\n]*)|("(?:\\.|[^"\\])*")|(\[[^\]]+\])|^([a-zA-Z_][\w-]*)(\s*[=:])|\b(true|false)\b/gm
+        : /(#[^\n]*)|("(?:\\.|[^"\\])*")|\b(def|for|in|if|elif|else|with|as|return|raise|assert|continue|break|and|or|not|is|None|True|False)\b|\b(TestPlan|StepState|StepConfig|ExecutionError|RejectOutput|bool|list|set)\b|\b([a-zA-Z_]\w*)(?=\s*\()|\b(\d+(?:\.\d+)?)\b/g;
+
+      let out = "";
+      let lastIndex = 0;
+      for (const m of text.matchAll(pattern)) {
+        if (m.index > lastIndex) {
+          out += escHtml(text.slice(lastIndex, m.index));
+        }
+        if (lang === "jsonc") {
+          const [, com, str, colon, kw, num] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str && colon) out += `<span class="tok-key">${escHtml(str)}</span>${escHtml(colon)}`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+          else if (num) out += `<span class="tok-num">${escHtml(num)}</span>`;
+        } else if (lang === "toml" || lang === "yaml") {
+          const [, com, str, section, key, sep, kw] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (section) out += `<span class="tok-type">${escHtml(section)}</span>`;
+          else if (key) out += `<span class="tok-key">${escHtml(key)}</span>${escHtml(sep)}`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+        } else {
+          const [, com, str, kw, typ, fn, num] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+          else if (typ) out += `<span class="tok-type">${escHtml(typ)}</span>`;
+          else if (fn) out += `<span class="tok-fn">${escHtml(fn)}</span>`;
+          else if (num) out += `<span class="tok-num">${escHtml(num)}</span>`;
+        }
+        lastIndex = m.index + m[0].length;
+      }
+      if (lastIndex < text.length) {
+        out += escHtml(text.slice(lastIndex));
+      }
+      return out;
+    }
+
+    document.querySelectorAll("pre code[data-lang]").forEach(el => {
+      el.innerHTML = highlightCode(el.textContent, el.dataset.lang);
+    });
+  </script>
+</body>
+</html>

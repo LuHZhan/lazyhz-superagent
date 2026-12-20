@@ -513,8 +513,8 @@
     <div class="topbar">
       <div class="meta-tags">
         <a class="top-link" href="../overview.human.html">← 返回项目总览</a>
-        <span class="badge badge-ok">本地验证已接入 · 真实模型与设备待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-18</span>
+        <span class="badge badge-ok">本地验证已接入 · VaC 待实现 · 真实模型与设备待联调</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-20</span>
       </div>
       <div class="actions">
         <a class="top-link" href="decision-ac-coverage.html">防漏测决策页</a>
@@ -536,11 +536,11 @@
         </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="architecture" id="btn-architecture">
           <strong>2. 架构设计</strong>
-          <span>职责边界、串行控制、权限隔离与恢复</span>
+          <span>节点调度、VaC 核验与证据归属</span>
         </button>
         <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="implementation" id="btn-implementation">
           <strong>3. 技术实现</strong>
-          <span>交互验收、输入输出结构与存储边界</span>
+          <span>节点契约、进度存储与恢复</span>
         </button>
       </div>
     </header>
@@ -611,6 +611,7 @@
 
       <section class="card" id="sec-product-outcomes">
         <h2><span class="num">3</span>需要用户介入的情况 &amp; 完成标准</h2>
+        <div class="callout" id="sec-product-vac">选用真实测试后，节点内的 <strong>VaC（验证即代码，待接入）</strong> 将独立核对实际结果，用户无需另加节点。<div class="link-row"><a class="link-btn" href="../vac/overview.human.html#product">查看核验示例 →</a></div></div>
         <div class="grid-2">
           <div class="box">
             <h3>四类介入情况</h3>
@@ -624,7 +625,7 @@
           <div class="box">
             <h3>什么时候算「验证完成」&amp; 验收清单怎么录入</h3>
             <ul>
-              <li>计划中<strong>全部必需环节通过</strong>，且所有已通过环节覆盖的验收项合起来<strong>涵盖全部固定验收条件</strong>（无漏测）。</li>
+              <li>计划中<strong>全部必需环节通过</strong>，且所有已通过环节覆盖的验收项合起来<strong>涵盖全部固定验收条件</strong>。编号齐全仍需关注每条规则是否覆盖了需求细节。</li>
               <li><strong>录入与确认（已定稿）</strong>：审批/新建任务时默认折叠「验收清单（可选）」不卡审批；进入测试页后可一键「从需求与对话生成清单草稿」并增删改，点击「确认清单并开始测试」由 SA 自动递增分配 <code>AC-N</code> 并锁定（删项不复用旧号）。运行中只读，想改须先中止验证，重确认后旧结果失效。</li>
               <li>「本轮结束」「验证完成」「MR 已创建」严格区分；验收条件不能被测试节点改写。</li>
             </ul>
@@ -642,125 +643,88 @@
       <h2 class="print-tab-title">第二部分：架构设计</h2>
 
       <section class="card" id="sec-arch-diagram">
-        <h2><span class="num">1</span>整体思路与架构图</h2>
+        <h2><span class="num">1</span>整体思路与架构图 · 谁设计、谁执行、谁判定</h2>
         <div class="callout" style="margin-top:0; margin-bottom:16px;">
-          <p style="margin-bottom:8px;"><strong>核心思路（你会怎么设计这个测试环节？）：</strong>一句话概括为<strong>「有序串行 + SA 统一把关 + 权限分层 + 末尾总对账」</strong>，不做重型工作流引擎：</p>
-          <ul style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; font-size:13.8px;">
-            <li><strong>流程编排</strong>默认从「编码测试 → 真实测试」开始。首位固定，其余节点可在运行前调整。启动后由 SA 按计划依次调度。</li>
-            <li><strong>节点隔离</strong>：每个节点独立会话，输入分「固定任务要求 + 前序交接」两层；仅首位编码测试可写授权测试，后续节点一律只读，真机/模拟器走 SA 受控测试工具并按设备排队。</li>
-            <li><strong>防作弊与防漏测</strong>：只认本阶段实测记录，不准拿上一步回执充数；单步可跳过能力外的验收项，链尾由 SA 对验收清单总账，零漏测才算验证完成。</li>
-            <li><strong>状态与恢复</strong>：节点级 SQLite 事务落盘，<strong>不提供节点内断点续测</strong>——已完成节点保留，中断或异常节点支持从该步开头原地重试。</li>
+          <p><strong>核心思路（你会怎么设计这个测试环节？）</strong> 我会把测试拆成一组有序节点，由 SA 统一调度。每个节点独立执行、提交证据，SA 逐步核验，最后对照验收清单逐项确认。</p>
+          <ul>
+            <li><strong>流程编排</strong>。编码测试固定在首位，真实测试、自定义 Agent 和人工验收按需配置。用户确认计划和验收清单后，SA 锁定计划，按顺序逐个派发节点。</li>
+            <li><strong>节点隔离</strong>。每个 Agent 使用独立会话，接收固定任务信息和前序交接材料。仅首位编码测试可按授权写入测试文件，后续节点只读同一受测版本。</li>
+            <li><strong>并发与资源管理</strong>。不同 Task 的编码测试可在独立容器中并行执行。共享设备按实例排队独占，使用前重置环境并核对版本，结束或中止后清理并释放。</li>
+            <li><strong>防作弊与防漏测</strong>。各节点只能用本阶段的实测记录举证，并列出未覆盖项。所有必需节点通过、整条链路的有效证据覆盖全部验收项后，SA 才标记验证完成。</li>
+            <li><strong>状态与恢复</strong>。SA 用 SQLite 事务保存节点结果和下一步状态。中断后保留已完成节点的有效结果，从异常节点开头重试。</li>
           </ul>
+          <p id="sec-arch-vac" style="margin-bottom:6px;"><strong>核心亮点 · VaC（Verification as Code，验证即代码）</strong> <span class="muted">待实现</span></p>
+          <p>在真实测试节点中，Tester 描述要做的操作和预期结果，SA 负责实际执行、独立判定并保存证据。例如，点击回执只能说明操作已发送，还要检查弹窗是否真的关闭。</p>
+          <div class="link-row"><a class="link-btn" href="../vac/overview.human.html#architecture">查看 VaC 独立模块 →</a></div>
         </div>
+        <p class="muted">目标架构 · 四类节点按已确认的计划逐个执行。虚线表示可选的 Trace 观察。</p>
         <div class="diagram-wrap">
-          <svg viewBox="0 0 880 516" role="img" aria-label="测试环节整体架构图">
+          <svg viewBox="0 0 880 410" role="img" aria-labelledby="arch-title arch-desc" font-family="Segoe UI, Microsoft YaHei, sans-serif">
+            <title id="arch-title">测试环节与 VaC 真实测试核验框架</title>
+            <desc id="arch-desc">SA 从固定计划中逐个派发节点。真实测试使用独占、重置后的环境，Tester 提交请求，VaC 独立执行并返回判定依据。SA 核对节点结果和验收清单，Trace 仅观察。</desc>
             <defs>
-              <marker id="arrow-main" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+              <marker id="arrow-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M0 1 L10 5 L0 9 Z" fill="var(--accent)"/>
               </marker>
-              <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+              <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                <path d="M0 1 L10 5 L0 9 Z" fill="var(--text-muted)"/>
               </marker>
             </defs>
-
-            <!-- 第 1 层：交互与可选观察 -->
-            <rect x="20" y="14" width="560" height="72" rx="12" fill="var(--surface-soft)" stroke="var(--border)" stroke-width="1.5" />
-            <text x="300" y="42" text-anchor="middle" font-size="14.5" font-weight="700" class="svg-label">测试工作台（前端）</text>
-            <text x="300" y="65" text-anchor="middle" font-size="12" class="svg-muted">启动前编排计划 · 运行中锁定只读 · 查阅各步依据 · 人工验收提交 · 中止 / 重试</text>
-
-            <rect x="610" y="14" width="250" height="72" rx="12" fill="var(--surface-soft)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5 4" />
-            <text x="735" y="42" text-anchor="middle" font-size="14" font-weight="700" class="svg-label">Trace（可选观察扩展）</text>
-            <text x="735" y="65" text-anchor="middle" font-size="11.5" class="svg-muted">回看执行过程 · 卸载不影响验证</text>
-
-            <!-- 第 1 层 ↔ 第 2 层连线 -->
-            <line x1="300" y1="88" x2="300" y2="120" stroke="var(--accent)" stroke-width="1.6" marker-start="url(#arrow-main)" marker-end="url(#arrow-main)" />
-            <text x="312" y="109" font-size="11.5" class="svg-muted">查询进度 / 人工结论 / 控制动作</text>
-
-            <line x1="735" y1="122" x2="735" y2="90" stroke="var(--text-muted)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arrow-muted)" />
-            <text x="745" y="109" font-size="11.5" class="svg-muted">可选事件</text>
-
-            <!-- 第 2 层：SA 串行执行中枢 -->
-            <rect x="20" y="124" width="840" height="142" rx="14" fill="var(--accent-soft)" stroke="var(--accent-border)" stroke-width="1.6" />
-            <text x="40" y="149" font-size="14.5" font-weight="700" fill="var(--accent)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">SA 串行执行器 &amp; 主体存储（唯一事实来源 · Router 不参与裁决）</text>
-
-            <!-- 内部三卡片 -->
-            <rect x="38" y="162" width="254" height="90" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2" />
-            <text x="52" y="185" font-size="13" font-weight="700" class="svg-label">① 固定计划调度与控制</text>
-            <text x="52" y="206" font-size="11.5" class="svg-muted">• SA 按顺序派活（节点互不调度）</text>
-            <text x="52" y="224" font-size="11.5" class="svg-muted">• 支持 Cancel 中止 / Retry 原地重试</text>
-            <text x="52" y="242" font-size="11.5" class="svg-muted">• 输出格式非法允许有限次自纠</text>
-
-            <rect x="313" y="162" width="254" height="90" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2" />
-            <text x="327" y="185" font-size="13" font-weight="700" class="svg-label">② 两层输入 &amp; 证据总闸</text>
-            <text x="327" y="206" font-size="11.5" class="svg-muted">• 原始需求与清单 + 前序交接摘要</text>
-            <text x="327" y="224" font-size="11.5" class="svg-muted">• 只认本步实测记录（防抄作业）</text>
-            <text x="327" y="242" font-size="11.5" class="svg-muted">• 链尾对总账：验收清单合集零漏测</text>
-
-            <rect x="588" y="162" width="254" height="90" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2" />
-            <text x="602" y="185" font-size="13" font-weight="700" class="svg-label">③ 节点级进度（SQLite）</text>
-            <text x="602" y="206" font-size="11.5" class="svg-muted">• 结果与下步就绪同事务提交</text>
-            <text x="602" y="224" font-size="11.5" class="svg-muted">• 不断点续测：中断节点从头重跑</text>
-            <text x="602" y="242" font-size="11.5" class="svg-muted">• 已完成前置节点保留不重跑</text>
-
-            <!-- 第 2 层 ↔ 第 3 层主通道 -->
-            <line x1="440" y1="268" x2="440" y2="300" stroke="var(--accent)" stroke-width="1.8" marker-start="url(#arrow-main)" marker-end="url(#arrow-main)" />
-            <text x="452" y="289" font-size="11.5" class="svg-muted">按顺序逐个派发输入 ↕ 核验本步结果并落盘</text>
-
-            <!-- 第 3 层：串行测试链（4 个节点） -->
-            <rect x="20" y="304" width="192" height="108" rx="11" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.6" />
-            <text x="116" y="328" text-anchor="middle" font-size="13" font-weight="700" class="svg-label">🔒 1. 编码测试（必选）</text>
-            <text x="116" y="350" text-anchor="middle" font-size="11.5" class="svg-muted">独立会话 · 禁网 Docker</text>
-            <text x="116" y="369" text-anchor="middle" font-size="11.5" fill="var(--accent)" font-weight="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">唯一可写授权测试文件</text>
-            <text x="116" y="388" text-anchor="middle" font-size="11.5" class="svg-muted">受控提交 commit A → B</text>
-
-            <line x1="214" y1="358" x2="233" y2="358" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow-main)" />
-
-            <rect x="236" y="304" width="192" height="108" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.4" />
-            <text x="332" y="328" text-anchor="middle" font-size="13" font-weight="700" class="svg-label">2. 真实测试（可选）</text>
-            <text x="332" y="350" text-anchor="middle" font-size="11.5" class="svg-muted">独立会话 · 源码只读</text>
-            <text x="332" y="369" text-anchor="middle" font-size="11.5" class="svg-muted">SA 受控测试工具桥接</text>
-            <text x="332" y="388" text-anchor="middle" font-size="11.5" class="svg-muted">真机 / 模拟器按设备排队</text>
-
-            <line x1="430" y1="358" x2="449" y2="358" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow-main)" />
-
-            <rect x="452" y="304" width="192" height="108" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.4" />
-            <text x="548" y="328" text-anchor="middle" font-size="13" font-weight="700" class="svg-label">3. 自定义 Agent（可选）</text>
-            <text x="548" y="350" text-anchor="middle" font-size="11.5" class="svg-muted">独立会话 · 源码只读</text>
-            <text x="548" y="369" text-anchor="middle" font-size="11.5" class="svg-muted">项目 Skill 驱动扩展检查</text>
-            <text x="548" y="388" text-anchor="middle" font-size="11.5" class="svg-muted">统一协议 · 不可扩权</text>
-
-            <line x1="646" y1="358" x2="665" y2="358" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arrow-main)" />
-
-            <rect x="668" y="304" width="192" height="108" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.4" />
-            <text x="764" y="328" text-anchor="middle" font-size="13" font-weight="700" class="svg-label">4. 人工验收（可选）</text>
-            <text x="764" y="350" text-anchor="middle" font-size="11.5" class="svg-muted">本人把关 · 不用 AI 代答</text>
-            <text x="764" y="369" text-anchor="middle" font-size="11.5" class="svg-muted">查阅报告与截图原件</text>
-            <text x="764" y="388" text-anchor="middle" font-size="11.5" class="svg-muted">填写真实依据提交结论</text>
-
-            <!-- 第 3 层 → 第 4 层出口连线 -->
-            <line x1="152" y1="414" x2="152" y2="438" stroke="var(--text-muted)" stroke-width="1.3" marker-end="url(#arrow-muted)" />
-            <line x1="440" y1="414" x2="440" y2="438" stroke="var(--text-muted)" stroke-width="1.3" marker-end="url(#arrow-muted)" />
-            <line x1="728" y1="414" x2="728" y2="438" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arrow-main)" />
-
-            <!-- 第 4 层：三个出口边界 -->
-            <rect x="20" y="442" width="265" height="62" rx="11" fill="var(--warn-soft)" stroke="var(--warn-border)" stroke-width="1.3" />
-            <text x="152" y="465" text-anchor="middle" font-size="12.8" font-weight="700" fill="var(--warn)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">失败 / 中止 → 交回编码修复</text>
-            <text x="152" y="486" text-anchor="middle" font-size="11.5" class="svg-muted">释放编码写锁 · 保留测试代码与失败依据</text>
-
-            <rect x="307" y="442" width="266" height="62" rx="11" fill="var(--surface-soft)" stroke="var(--border)" stroke-width="1.3" />
-            <text x="440" y="465" text-anchor="middle" font-size="12.8" font-weight="700" class="svg-label">待定 → 澄清后重跑当前步</text>
-            <text x="440" y="486" text-anchor="middle" font-size="11.5" class="svg-muted">代码未变仅补说明，直接继续当前节点</text>
-
-            <rect x="595" y="442" width="265" height="62" rx="11" fill="var(--ok-soft)" stroke="var(--ok-border)" stroke-width="1.4" />
-            <text x="728" y="465" text-anchor="middle" font-size="12.8" font-weight="700" fill="var(--ok)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">总对账通过 → 验证完成</text>
-            <text x="728" y="486" text-anchor="middle" font-size="11.5" class="svg-muted">验证完成 ≠ 自动推送 / 创建 MR / 关单</text>
+            <rect x="8" y="8" width="227" height="74" rx="11" fill="var(--surface-soft)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="121.5" y="42" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">开发交接 · 测试工作台</text>
+            <text x="121.5" y="64" font-size="13" text-anchor="middle" class="svg-muted">确认版本、计划和验收清单</text>
+            <path d="M235 45 H267" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <rect x="270" y="8" width="340" height="74" rx="11" fill="var(--accent-soft)" stroke="var(--accent-border)" stroke-width="1.5"/>
+            <text x="440" y="42" font-size="16" text-anchor="middle" fill="var(--accent)" font-weight="700">SA 执行器</text>
+            <text x="440" y="64" font-size="13" text-anchor="middle" class="svg-muted">按固定计划每次派发一个节点</text>
+            <path d="M610 45 H642" fill="none" stroke="var(--text-muted)" stroke-width="1.7" stroke-dasharray="5 4" marker-end="url(#arrow-muted)"/>
+            <rect x="645" y="8" width="227" height="74" rx="11" fill="var(--surface-soft)" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5 4"/>
+            <text x="758.5" y="42" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">Trace · 可选</text>
+            <text x="758.5" y="64" font-size="13" text-anchor="middle" class="svg-muted">回看过程与首个异常</text>
+            <path d="M440 82 V102 H331 V122" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <path d="M331 102 H112 V122" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <path d="M440 102 H768 V122" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <path d="M550 102 V122" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <rect x="8" y="125" width="208" height="68" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="112" y="156" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">编码测试 · 首位</text>
+            <text x="112" y="178" font-size="13" text-anchor="middle" class="svg-muted">项目测试框架出具报告</text>
+            <rect x="227" y="125" width="208" height="68" rx="11" fill="var(--accent-soft)" stroke="var(--accent-border)" stroke-width="1.5"/>
+            <text x="331" y="156" font-size="16" text-anchor="middle" fill="var(--accent)" font-weight="700">真实测试 · 可选</text>
+            <text x="331" y="178" font-size="13" text-anchor="middle" class="svg-muted">选用后必须经过 VaC</text>
+            <rect x="446" y="125" width="208" height="68" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="550" y="156" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">自定义 Agent · 可选</text>
+            <text x="550" y="178" font-size="13" text-anchor="middle" class="svg-muted">按授权工具提供依据</text>
+            <rect x="665" y="125" width="207" height="68" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="768.5" y="156" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">人工验收 · 可选</text>
+            <text x="768.5" y="178" font-size="13" text-anchor="middle" class="svg-muted">本人提交结论与材料</text>
+            <g fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)">
+              <path d="M112 193 V226"/>
+              <path d="M331 193 V226"/>
+              <path d="M550 193 V226"/>
+              <path d="M768 193 V226"/>
+            </g>
+            <rect x="8" y="229" width="864" height="72" rx="11" fill="var(--surface-soft)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="440" y="262" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">SA 核对每个节点的结果与证据，保存进度</text>
+            <text x="440" y="284" font-size="13" text-anchor="middle" class="svg-muted">确认任务、尝试、版本及验收项匹配。真实测试还需核对 VaC 判定。</text>
+            <path d="M440 301 V331" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <path d="M440 317 H150 V331" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <path d="M440 317 H730 V331" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
+            <rect x="8" y="334" width="284" height="68" rx="11" fill="var(--warn-soft)" stroke="var(--warn-border)" stroke-width="1.5"/>
+            <text x="150" y="365" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">失败、待定或异常</text>
+            <text x="150" y="387" font-size="13" text-anchor="middle" class="svg-muted">停止推进，保留依据和处理原因</text>
+            <rect x="298" y="334" width="284" height="68" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="440" y="365" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">节点通过</text>
+            <text x="440" y="387" font-size="13" text-anchor="middle" class="svg-muted">还有节点时继续，否则核对清单</text>
+            <rect x="588" y="334" width="284" height="68" rx="11" fill="var(--ok-soft)" stroke="var(--ok-border)" stroke-width="1.5"/>
+            <text x="730" y="365" font-size="16" text-anchor="middle" fill="var(--ok)" font-weight="700">验证完成</text>
+            <text x="730" y="387" font-size="13" text-anchor="middle" class="svg-muted">必需节点通过且全部验收项有据</text>
           </svg>
         </div>
       </section>
 
       <section class="card" id="sec-arch-framework">
         <h2><span class="num">2</span>节点框架（有序串行 · SA 统一把关 · 末尾总对账）</h2>
-        <p>整个测试流程由 <strong>SA 拿着一份有序节点列表统一派活</strong>，节点彼此不知道谁是下一步，也不自行触发下游。首版不做消息总线、任意分支编排或自动返工循环。</p>
+        <p>SA 按计划串行调度。节点返回本次结果，由 SA 核对后再推进。</p>
         <pre><code>SA 按固定计划读取当前节点 → 组装「固定任务输入 + 前序交接」→ 启动独立会话或等待人工
   ↓
 SA 核验本步结论与真实依据并落盘
@@ -779,8 +743,8 @@ SA 核验本步结论与真实依据并落盘
           <div class="box">
             <h3>末尾总对账（单步分工查、最后对总账）</h3>
             <ul>
-              <li>允许单个节点把超出自身能力的验收项标为“未覆盖”并通过本步。</li>
-              <li>全部必需节点通过后，SA 核验<strong>所有已通过节点有证据覆盖的验收项合集涵盖全部固定验收清单</strong>，零漏测才放行「验证完成」。</li>
+              <li>节点可以标注自己无法检查的验收项，其他节点不能覆盖本步失败。</li>
+              <li>全部必需节点通过后，SA 汇总有证据的验收项编号。缺少任何一项都不能标记「验证完成」。首版不自动判断规则是否完整表达需求。</li>
             </ul>
             <div class="link-row">
               <a class="link-btn" href="decision-ac-coverage.html">查看防漏测决策详解与示例 →</a>
@@ -791,7 +755,7 @@ SA 核验本步结论与真实依据并落盘
 
       <section class="card" id="sec-arch-node">
         <h2><span class="num">3</span>节点设计（核心角色 · 输入输出 · 权限边界）</h2>
-        <p>节点是测试链路的核心执行单元：<strong>编码测试、真实测试、自定义 Agent</strong> 均使用独立会话并复用同一调度框架（靠 Prompt、Skill 与权限区分）；<strong>人工验收</strong>由工作台收集同结构结论，不用 AI 代答。</p>
+        <p>节点是测试链路的核心执行单元：<strong>编码测试、真实测试、自定义 Agent</strong> 使用独立会话，复用同一调度框架。<strong>人工验收</strong>由工作台收集同结构结论，不用 AI 代答。</p>
         <div class="grid-2" style="margin-bottom:12px;">
           <div class="box">
             <h3>节点的两层输入（SA 统一组装）</h3>
@@ -870,6 +834,7 @@ SA 核验本步结论与真实依据并落盘
             <ul>
               <li><strong>代码隔离与外部能力分离</strong>：源码读取仍走禁网只读 Docker 隔离；操作真机、MuMu 模拟器或外部测试服走 SA 注册的<strong>受控测试工具桥接</strong>，不给代码容器开网或提权，Skill 也不能扩权。</li>
               <li><strong>共享资源串行排队</strong>：多任务代码测试保持并发；但访问真机、模拟器、测试账号等共享有状态外部资源时，按设备/环境 ID 串行排队，一次只给一个任务用。</li>
+              <li><strong>共享环境重置（待实现）</strong> 取得独占使用权后重置环境并核对版本。完成、中止或异常时保存证据，清理后再释放。重置或清理失败的设备暂停分配，恢复后才能复用。</li>
               <li><strong>Trace 可选观察</strong>：证据与进度归 SA 主体保存，卸载或关闭 Trace 不影响测试推进与证据查阅。</li>
             </ul>
           </div>
@@ -881,35 +846,27 @@ SA 核验本步结论与真实依据并落盘
       </section>
 
       <section class="card" id="sec-arch-qa">
-        <h2><span class="num">6</span>架构关键追问（Q&amp;A）</h2>
-        <p class="muted">针对容易产生疑问的几个关键取舍，点击问题展开查看原因：</p>
+        <h2><span class="num">6</span>架构问答（Q&amp;A）</h2>
         <div class="qa-list">
-          <details class="qa-item">
-            <summary><span class="qa-q">Q1</span><span>为什么不做自由分支编排，也不让测试失败后自动打回给编码循环修？</span></summary>
-            <div class="qa-answer">
-              <span class="qa-a">答：</span>首版的目标是把「可信验证」跑稳、把证据做实。引入自由分支或自动返工循环会立刻带来状态爆炸、无限烧 Token、反复改代码导致版本漂移等问题。因此首版坚持<strong>单向串行、失败即停</strong>：释放编码写锁并保留新写好的测试代码与失败依据，由人决定是否发起下一轮修复，边界清晰且完全可控。
-            </div>
+          <details class="qa-item" open>
+            <summary><span class="qa-q">Q1</span><span>你会怎么设计测试环节，让每一步都能复核？</span></summary>
+            <div class="qa-answer">SA 固定计划、验收清单与受测版本，按顺序调度节点。节点独立执行并提交本次证据，SA 逐步核对，最后检查所有必需节点和验收项。Trace 可回看过程，关闭后仍能查到证据。</div>
           </details>
-
           <details class="qa-item">
-            <summary><span class="qa-q">Q2</span><span>编码测试碰不到手机屏幕，怎么防止“每一步都报通过，最后却漏测了一项”？</span></summary>
-            <div class="qa-answer">
-              <span class="qa-a">答：</span>不搞繁琐的事前“派单分配表”（配置太重），而是采用<strong>单步分工查、最后总对账</strong>：单步可以把超出自己能力的验收项标为未覆盖并通过本步；但整条链亮起「验证完成」前，SA 必须校验所有已通过步骤拿出实测证据覆盖的条目合起来涵盖全部固定验收清单，少任何一条都会被总闸拦下。
-            </div>
+            <summary><span class="qa-q">Q2</span><span>编码测试已通过，真实测试还要查什么？</span></summary>
+            <div class="qa-answer">单测可以验证关闭逻辑。真实测试还要确认在设备上点击确实关闭了弹窗。计划中选用真实测试后，须有本次 VaC 的有效判定，单测报告不能代替。</div>
           </details>
-
           <details class="qa-item">
-            <summary><span class="qa-q">Q3</span><span>多步测试之间怎么传上下文，既不丢失改动信息，又防后面的 Agent 抄作业或乱翻日志？</span></summary>
-            <div class="qa-answer">
-              <span class="qa-a">答：</span>不采用“只传上一步”的接力棒方式（多跳会丢开发改动），而是每步固定带上<strong>开发交接说明</strong> + <strong>已完成前置步骤的轻量列表</strong>（结论、摘要、已覆盖清单、产物引用）。同时设两道防线：按需读原文只开放开发交接和显式交接产物（限长且不开放前序过程日志）；SA 强制核验下游证据必须引用<strong>本阶段自己跑出来的真实回执</strong>，拿上一步回执充数会被直接拒绝。
-            </div>
+            <summary><span class="qa-q">Q3</span><span>一个节点测不到所有验收项，能继续吗？</span></summary>
+            <div class="qa-answer">可以。节点需声明哪些项未覆盖，并为本步通过项提供有效依据。最终缺少任何固定验收项的证据，SA 都会阻止完成。编号齐全也不代表检查已充分表达业务要求。</div>
           </details>
-
           <details class="qa-item">
-            <summary><span class="qa-q">Q4</span><span>运行中途想改测试计划，或者节点超时、待定、后台重启怎么处理？</span></summary>
-            <div class="qa-answer">
-              <span class="qa-a">答：</span>用极简规则收口，不造复杂状态机：<strong>运行时直接禁止改计划</strong>，要改就先点中止（Cancel）再改完重跑；节点遇到超时或工具故障记为执行异常，排障后支持<strong>原地重试当前节点</strong>（不重跑已通过的前置步）；模型仅输出格式不合规时允许 1 次自动纠错；若因需求歧义进入「待定」，只要代码没变、用户补充澄清后直接重跑当前待定节点继续；后台重启按<strong>节点级恢复、不提供节点内断点续测</strong>——已完成前置节点保留，中断时运行中节点直接标为中断/异常并从该步开头重跑（首位编码测试重跑前清理未提交半成品）。
-            </div>
+            <summary><span class="qa-q">Q4</span><span>多个任务共用一台模拟器，怎么避免互相影响？</span></summary>
+            <div class="qa-answer">编码测试可在独立容器中并行。需要同一设备的节点排队独占，使用前重置环境并确认版本，退出时清理。重置或清理失败的设备暂停分配。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q5</span><span>服务中断、代码变更和查看历史分别怎么处理？</span></summary>
+            <div class="qa-answer">重启后先核对资源归属。已完成且仍有效的节点保留，从中断节点开头重试。版本变化后重验受影响的结果，不能沿用旧证据。查看历史只读取记录，不会再次操作设备。</div>
           </details>
         </div>
       </section>
@@ -921,7 +878,8 @@ SA 核验本步结论与真实依据并落盘
 
       <section class="card" id="sec-impl-pseudocode">
         <h2><span class="num">1</span>核心架构实现伪代码（语言无关骨架）</h2>
-        <p class="muted">不绑定具体编程语言与数据库表名，用 4 段核心伪代码直接表明架构中的有序串行、三段式事务、节点独立执行、防抄作业核验、链尾总对账及节点级恢复如何落地：</p>
+        <p class="muted" id="sec-impl-vac">以下为节点执行伪代码。现有设备工具可提供原始回执。第 ② 步展开 Test 与 VaC 的交接，第 ③ 步核对提交结果。VaC 工具与报告校验待实现。</p>
+        <div class="link-row"><a class="link-btn" href="../vac/overview.human.html#implementation">查看 VaC 伪代码与 5 组 JSON 定义 →</a></div>
 
         <h3 style="margin:12px 0 6px; font-size:15px;">① 有序串行管道（<code>TestPipeline</code>）与三段式事务推进</h3>
         <pre><code data-lang="python"># 核心数据结构：有序节点列表（SA 统一按顺序派活，节点彼此不持有下一步）
@@ -947,8 +905,8 @@ def run_pipeline(run):
 
         # 【事务外执行（几分钟，绝不锁数据库）】：组装两层输入并运行测试节点
         step_input = build_two_layer_input(run, step)
-        if step.role == "real_test" or step.requires_device:
-            with device_pool.acquire(step.device_id):   # 仅真机/声明需设备的节点才排队占位
+        if step.requires_device:
+            with device_pool.acquire(step.device_id):   # 按资源需求独占，入场重置，退出清理
                 output = run_agent_step(step, step_input)
         else:
             output = run_agent_step(step, step_input)   # 编码测试等无共享设备节点直接跑
@@ -988,8 +946,10 @@ def run_pipeline(run):
         if step.write_paths:
             tools.append(test_write_tool(step.write_paths))
         tools.append(docker_exec_tool(network=False))        # 禁网 Docker 容器跑单测
-    elif step.role == "real_test" or step.requires_device:
-        tools.append(host_device_tool(step.device_id))       # 宿主机受控设备工具（如 MuMu/ADB）
+    if step.requires_device:
+        tools.append(host_device_tool(step.device_id))       # 普通工具用于准备场景
+    if step.role == "real_test":
+        tools.extend(authorized_vac_tools(step))             # VaC 设计，按授权提供核验入口
 
     # 3) 执行测试；每次真实工具调用自动生成本步回执编号（tool-call-xx）存入库中
     raw = session.run(input=step_input, tools=tools)
@@ -1001,6 +961,35 @@ def run_pipeline(run):
             raise ExecutionError("输出格式仍不合法")
 
     return parse_step_output(raw)</code></pre>
+
+        <h3 style="margin:16px 0 6px; font-size:15px;">② 续 · 真实测试会话如何调用 VaC</h3>
+        <p>下面展开上方的 <code>authorized_vac_tools</code> 和 <code>session.run</code>。Tester 在会话中选择验收项。SA 绑定本次尝试和权限，再调用通用入口 <code>run_check</code>。Tester 将报告 ID 随节点结果交回。参数传递方式仅为示例。</p>
+        <pre><code data-lang="python">def authorized_vac_tools(step):
+    if step.role != "real_test" or not device_check_allowed(step):
+        return []
+
+    def invoke(criterion_id, request):
+        # SA 从本次尝试取得可信上下文，复用 Test 已独占的设备
+        scope = current_attempt_context(step, criterion_id)
+        return run_check(request, scope)
+
+    return [tool("vac_device", invoke)]
+
+# 展开同一会话内对一个验收项的核验
+def tester_turn(step_input, call_tool):
+    ac = choose_criterion(step_input.acceptance_criteria)
+    prepare_scene(step_input, ac, call_tool)  # 普通工具只准备场景
+    request = design_check(ac, step_input.coding_handoff)
+    reply = call_tool("vac_device", criterion_id=ac.id, request=request)
+
+    evidence = {
+        "criterion_id": ac.id,
+        "expected": ac.description,
+        "observed": reply.summary,
+        "references": [reply.report_id]
+    }
+    return build_step_output(step_input, result=reply.result, evidence=[evidence])</code></pre>
+        <div class="callout">模拟失败分支中，<code>vac-report-02</code> 记录 AC-2 点击空白处后弹层仍可见。照实提交时保存失败并停止推进。若 Tester 改报通过，<code>require_vac_evidence</code> 会查回本次尝试和受测版本的全部判定与原始依据，拒绝这份输出。</div>
 
         <h3 style="margin:16px 0 6px; font-size:15px;">③ 单步收卷检查（<code>verify_output</code>）与链尾总对账（<code>check_all_ac_covered</code>）</h3>
         <pre><code data-lang="python">def verify_output(run, step, output):
@@ -1020,6 +1009,9 @@ def run_pipeline(run):
                 or rec.attempt_id != step.attempt_id     # 必须是本步这一次自己跑出来的
                 or rec.commit_id != run.tested_commit):  # 必须是当前这版代码
                 raise RejectOutput("证据归属不合法或伪造")
+
+    if step.role == "real_test" and output.result == "pass":
+        require_vac_evidence(run, step, output)              # 逐项核对本次 VaC 判定，拒绝空证据
 
 def check_all_ac_covered(run):
     # 把所有已通过步骤“有真凭实据查过”的验收项拼成合集
@@ -1055,7 +1047,9 @@ def retry_step(run, step_id):
       </section>
 
       <section class="card" id="sec-impl-contracts">
-        <h2><span class="num">2</span>输入与输出数据契约（JSONC 示意）&amp; ID 速查表</h2>
+        <h2><span class="num">2</span>测试节点的输入与输出</h2>
+        <details id="test-contracts">
+        <summary style="cursor:pointer;font-size:14.5px;font-weight:700;">JSON 字段定义与 ID 速查表　<span class="muted" style="font-size:13px;font-weight:400;">点击展开或收起</span></summary>
         <p class="muted">实际传输使用标准无注释 JSON，以下示例值仅作结构说明（以第 2 步 <code>real_test</code> 为例；首步 <code>coding_test</code> 时 <code>prior_steps</code> 为 <code>[]</code> 且允许配置授权 <code>write_paths</code>）。</p>
 
         <h3 style="margin:12px 0 6px; font-size:15px;">阶段输入（SA → 当前测试节点）</h3>
@@ -1063,7 +1057,7 @@ def retry_step(run, step_id):
   // ======== 第一层：固定任务输入（SA 提供，前序不可改写） ========
   "task_id": "task-4729",           // 当前任务编号，由 SA 绑定
   "role": "real_test",              // 当前节点角色：coding_test / real_test / custom / human
-  "requirement": "修复章节详情弹层", // 最初建任务时的原始需求
+  "requirement": "修复章节详情弹层关闭交互，移除多余操作按钮", // 最初建任务时的原始需求
   "supplements": [                  // 任务开始后，你在对话里补充的原话列表
     {
       "message_id": "message-18",   // 该条补充消息在 SA 里的原始编号（便于溯源）
@@ -1072,8 +1066,9 @@ def retry_step(run, step_id):
   ],
   "attachments": ["material-01"],   // 任务附件（截图、日志、设计稿等）的编号列表，按需凭号读取
   "acceptance_criteria": [          // 固定验收清单（SA 自动编号并锁死，测试节点不可改写）
-    {"id": "AC-1", "description": "弹层展示逻辑正确"}, // id：SA 分配的验收项编号；description：具体达标要求
-    {"id": "AC-3", "description": "其他入口行为不变"}
+    {"id": "AC-1", "description": "弹层内不显示操作按钮"}, // id：SA 分配的验收项编号；description：具体达标要求
+    {"id": "AC-2", "description": "点击空白处关闭弹层"},
+    {"id": "AC-3", "description": "向下滑动关闭弹层"}
   ],
   "repositories": [                 // 本次任务涉及的代码仓库列表（可包含多个仓库）
     {
@@ -1107,21 +1102,22 @@ def retry_step(run, step_id):
 }</code></pre>
 
         <h3 style="margin:16px 0 6px; font-size:15px;">阶段输出（当前测试节点 → SA）</h3>
+        <p class="muted">以下为真实测试接入 VaC 后的示例。现有协议尚不支持只引用 VaC 报告。前序节点已测 AC-1 和 AC-3，本节点只测 AC-2「点击空白处关闭弹层」。此处展示模拟失败分支。</p>
         <pre><code data-lang="jsonc">{
-  "result": "pass",                 // 测试结论：pass 通过 / fail 未通过 / inconclusive 待定
-  "description": "真机弹窗交互流畅；其他入口无回归", // 本步测试过程与结论的文字说明
-  "evidence": [                     // 逐条支撑本步结论的实测依据列表
+  "result": "fail",                // 模拟失败分支，当前节点只核验 AC-2
+  "description": "在真机上点击章节详情弹层外的空白处",  // 本节点实际测试范围
+  "evidence": [                     // 每个已测验收项的说明与依据
     {
-      "criterion_id": "AC-3",       // 对应的固定验收项编号（必须来自输入中的 acceptance_criteria）
-      "expected": "其他入口仍显示原有按钮", // 对照该验收项的预期表现（不可另起标准）
-      "observed": "真机实测按钮显示与点击正常", // 本步实测观察到的真实结果
-      "references": ["tool-call-09", "report-02"] // 必须为本阶段自己产生的真实执行记录/截图/报告编号
+      "criterion_id": "AC-2",       // 对应输入清单和 VaC 判定
+      "expected": "点击空白处关闭弹层",  // 节点协议要求文字说明
+      "observed": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见",  // 本次实测摘要
+      "references": ["vac-report-02"]  // 引用判定报告 ID，SA 再查原始证据
     }
   ],
-  "artifacts": ["report-02"],       // 本步产出的完整报告、截图等产物编号（不用摘要替代原文）
-  "summary": "真机交互与视觉验收通过", // 交给下一个测试节点的一句话摘要
-  "uncovered": [],                  // 本步未查到的验收项编号列表（允许超出本步能力时留给其他步）
-  "uncertainty": null               // 通过或未通过时为 null；仅待定（inconclusive）时必填下方结构
+  "artifacts": [],                  // 本例没有另行交给下游的产物
+  "summary": "AC-2 失败，点击空白处后弹层仍可见",  // 节点交接摘要
+  "uncovered": ["AC-1", "AC-3"],    // 本节点未测的项，即使前序节点测过也照列
+  "uncertainty": null               // 仅待定时填写原因、引用和继续条件
 }</code></pre>
 
         <h3 style="margin:16px 0 6px; font-size:15px;">待定说明对象（仅 <code>result = "inconclusive"</code> 时必填）</h3>
@@ -1140,18 +1136,19 @@ def retry_step(run, step_id):
             <tr><td><code>task_id</code>（<code>task-4729</code>）</td><td>SA（建任务时）</td><td>唯一标识当前任务，防止对话、仓库与证据跨任务串单。</td></tr>
             <tr><td><code>message_id</code>（<code>message-18</code>）</td><td>SA（存聊天消息时）</td><td>定位某条用户补充原话的原始消息来源，便于溯源。</td></tr>
             <tr><td><code>attachments</code>（<code>material-01</code>）</td><td>SA 材料库</td><td>指向用户上传的截图、日志、设计稿原件，按需凭号读取。</td></tr>
-            <tr><td><code>AC-1</code> / <code>AC-3</code></td><td>SA（确认验收清单时）</td><td>固定验收项编号；节点按号逐条举证，链尾用于全链总对账防漏测。</td></tr>
+            <tr><td><code>AC-1</code> / <code>AC-2</code> / <code>AC-3</code></td><td>SA（确认验收清单时）</td><td>固定验收项编号；节点按号逐条举证，链尾用于全链总对账防漏测。</td></tr>
             <tr><td><code>repositories[].id</code></td><td>仓库配置文件</td><td>仓库代号（如 <code>castloop-app</code>），SA 凭此查权限与挂载目录。</td></tr>
             <tr><td><code>commit_id</code></td><td>Git</td><td>锁死受测代码确切版本；代码再变则旧验证记录自动失效。</td></tr>
             <tr><td><code>step_id</code>（<code>code-test</code>）</td><td>SA（保存计划时）</td><td>标识测试计划里的具体步骤，用于节点级进度、重试与前序记录。</td></tr>
             <tr><td><code>artifacts</code>（<code>patch-01</code>）</td><td>SA 产物库</td><td>指向完整代码补丁、测试报告、截图原件；交接传摘要，查详情凭号读。</td></tr>
-            <tr><td><code>references</code>（<code>tool-call-09</code>）</td><td>SA 工具层 / 材料库</td><td>真实工具执行或材料凭证号；SA 核验其归属本任务本步骤，防造假抄作业。</td></tr>
+            <tr><td><code>references</code>（<code>vac-report-02</code>）</td><td>SA 工具层 / 材料库</td><td>本例引用 VaC 判定报告。SA 再查报告指向的原始设备记录，核对本次尝试与验收项。</td></tr>
           </tbody>
         </table>
 
         <div class="callout" style="margin-bottom:0;">
           <strong>SA 必做 3 项硬核验：</strong>① <code>evidence.references</code> 必须属于当前任务、当前阶段尝试及受测 commit（拒绝借用前序回执）；② 原文按需读取仅白名单放行开发交接与显式交接产物并限单次读取长度（不开放前序过程日志）；③ 链尾标记「验证完成」前校验所有已通过节点覆盖的 <code>criterion_id</code> 并集涵盖全部 <code>acceptance_criteria</code>。
         </div>
+        </details>
       </section>
 
       <section class="card" id="sec-impl-states">
@@ -1188,7 +1185,7 @@ def retry_step(run, step_id):
         </div>
       </section>
 
-      <section class="card" id="sec-impl-modules">
+      <section class="card" id="sec-impl-modules" style="overflow-wrap:anywhere;">
         <h2><span class="num">4</span>配置格式、HTTP 路由与 SQLite 表结构（已定稿）</h2>
         <div class="grid-2" style="margin-bottom:14px;">
           <div class="box">
@@ -1211,7 +1208,7 @@ def retry_step(run, step_id):
         </div>
 
         <div class="grid-2" style="margin-bottom:14px;">
-          <div>
+          <div style="min-width:0;">
             <h3 style="margin:0 0 6px; font-size:14.5px;">仓库 <code>test_paths</code> 配置示例（<code>.sa/repositories.toml</code>）</h3>
             <pre><code data-lang="toml">[projects.castloop.repositories.castloop-app]
 description = "Castloop 移动端 App"
@@ -1219,7 +1216,7 @@ role = "mobile"
 # 仅首位「编码测试」可写；省略或 [] 表示只读（仅可运行已有测试）
 test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts"]</code></pre>
           </div>
-          <div>
+          <div style="min-width:0;">
             <h3 style="margin:0 0 6px; font-size:14.5px;">Skill 配置示例（<code>SKILL.md</code>）</h3>
             <pre><code data-lang="yaml">---
 id: mumu-app-verification
