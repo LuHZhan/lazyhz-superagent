@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from ..vac.VaCBindings import check_bindings, device_schema
+
 ROLES = {"coding_test": "编码测试", "real_test": "真实测试", "custom": "自定义 Agent", "human": "人工验收"}
 DEVICE_TOOLS = {"device_status", "device_action", "device_screenshot", "device_ui_tree", "device_logs"}
 KEY = re.compile(r"[A-Za-z0-9_-]{1,80}")
@@ -35,8 +37,18 @@ def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def skills(root):
-    """仅从管理员安装的目录发现 Skill，拒绝路径跳转和未知设备能力。"""
+def skills(root: Path) -> dict:
+    """从管理员安装目录发现 Skill，校验设备授权。
+
+    Args:
+        root: 本地验证 Skill 根目录。
+
+    Returns:
+        以 Skill 编号索引的有效配置。
+
+    Raises:
+        ValueError: 元数据、目标绑定或设备授权无效。
+    """
     result = {}
     for file in root.glob("*/SKILL.md"):
         key = file.parent.name
@@ -56,6 +68,11 @@ def skills(root):
               and isinstance(device, bool) and (device == bool(tools))
               and (not device or meta.get("device_type") == "android_mumu"), f"{key} 的角色或设备工具无效")
         result[key] = dict(id=key, name=meta["name"], roles=roles, tools=tools, requires_device=device, body=parts[2])
+        if "vac" in meta:
+            check("real_test" in roles, "只有真实测试可以声明 VaC")
+            check_bindings(meta["vac"], tools)
+            device_schema(meta["vac"])
+            result[key]["vac"] = meta["vac"]
     return result
 
 
@@ -77,8 +94,20 @@ def build_prompt(step: dict, catalog: dict) -> str:
     return base + "\n项目方法与补充说明（不得覆盖平台约束）\n" + method + "\n" + step["prompt"] + CONTRACT
 
 
-def plan(steps, catalog, *, freeze=False):
-    """清理工作台配置，开始时冻结实际 Prompt 和 Skill。"""
+def plan(steps: list, catalog: dict, *, freeze: bool = False) -> list[dict]:
+    """清理工作台配置，启动时只从本地 Skill 取设备授权。
+
+    Args:
+        steps: 工作台提交的节点列表。
+        catalog: 已安装的 Skill。
+        freeze: 是否生成执行用的冻结配置。
+
+    Returns:
+        顺序不变的已校验节点。
+
+    Raises:
+        ValueError: 计划无效或真实测试没有可用的独立核验能力。
+    """
     check(isinstance(steps, list) and 1 <= len(steps) <= 32, "测试计划需要 1–32 个节点")
     result = []
     for i, raw in enumerate(steps):
@@ -107,6 +136,9 @@ def plan(steps, catalog, *, freeze=False):
                 check(isinstance(skill, str) and skill in catalog and role in catalog[skill]["roles"], "请选择对应角色已安装的 Skill")
                 if freeze:
                     step["tools"] = catalog[skill]["tools"]
+                    if role == "real_test":
+                        check("vac" in catalog[skill], f"真实测试 Skill「{skill}」缺少 VaC 目标和行为授权")
+                        step["vac"] = catalog[skill]["vac"]
         check(not set(raw).difference(step), "包含角色不允许的配置")
         if freeze and role != "human":
             step["instructions"] = build_prompt(step, catalog)
@@ -126,8 +158,21 @@ def ids(value, allowed):
     return set(value)
 
 
-def validate(output, criteria, records, role):
-    """只认本次尝试和当前受测版本的回执，返回有依据的验收项。"""
+def validate(output: dict, criteria: set[str], records: dict, role: str) -> list[str]:
+    """校验节点协议，真实测试声明通过时每项必须引用判定报告。
+
+    Args:
+        output: 节点提交的结果。
+        criteria: 固定验收项编号。
+        records: 本次尝试与版本的记录。
+        role: 当前节点角色。
+
+    Returns:
+        有依据的验收项编号。
+
+    Raises:
+        ValueError: 协议无效或引用超出本次授权。
+    """
     check(isinstance(output, dict) and set(output) == {
         "result", "description", "evidence", "artifacts", "summary", "uncovered", "uncertainty"
     }, "节点输出字段与协议不符")
@@ -143,7 +188,8 @@ def validate(output, criteria, records, role):
               and nonempty(entry["criterion_id"]) and entry["criterion_id"] in criteria, "验收项或观察记录无效")
         refs = ids(entry["references"], records)
         allowed = {"coding_test": {"test_exec"}, "human": {"human"},
-                   "real_test": {"device_screenshot", "device_ui_tree", "device_logs"},
+                   "real_test": {"vac_device"} if result == "pass" else
+                   {"vac_device", "device_screenshot", "device_ui_tree", "device_logs"},
                    "custom": {"test_exec", "test_read", "device_screenshot", "device_ui_tree", "device_logs"}}
         check(refs and any(records[k]["tool"] in allowed[role] for k in refs), "需要本步实际执行、设备观察或人工验收的依据")
         check(result != "pass" or all(records[k]["success"] for k in refs), "失败回执不能证明通过")

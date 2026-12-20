@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+from sqlite3 import Connection, Row
 
+from ..vac.VaCEvidenceManager import review_reports
 from ..verification.protocol import DEFAULT, check, encode, nonempty, validate
 from .store import identifier, now
 from .verification_schema import locked
@@ -85,8 +87,26 @@ def read_artifact(db, task_id, key):
                       (task_id, key)).fetchone()
 
 
-def artifact(db, run, attempt, kind, content, *, tool=None, success=True, mime="text/plain; charset=utf-8"):
-    key = identifier()
+def artifact(db: Connection, run: Row, attempt: str | None, kind: str, content: str | bytes, *,
+             tool: str | None = None, success: bool = True, mime: str = "text/plain; charset=utf-8",
+             key: str | None = None) -> str:
+    """保存原始依据并关联本次受测版本。
+
+    Args:
+        db: 当前短事务。
+        run: 所属验证运行。
+        attempt: 节点尝试，开发交接时为空。
+        kind: 材料类型。
+        content: 原始字节或文本。
+        tool: 生成材料的工具。
+        success: 工具调用是否成功，独立于业务判定。
+        mime: 内容的媒体类型。
+        key: SA 为关联原始依据预分配的报告编号，省略时自动生成。
+
+    Returns:
+        已保存的材料编号。
+    """
+    key = key or identifier()
     data = content if isinstance(content, bytes) else content.encode()
     db.execute("""INSERT INTO verification_artifacts
                (id,task_id,run_id,attempt_id,commit_id,kind,mime_type,content,digest,created_at,tool,success,exposed_to_downstream)
@@ -134,12 +154,29 @@ def enqueue(db, run, index, number=1, clarification=None):
                 "waiting_human" if human else "pending", encode(context), now() if human else None))
 
 
-def accept(db, run, step, output):
+def accept(db: Connection, run: Row, step: Row, output: dict) -> None:
+    """在推进节点的同一事务内复核协议、受测版本和全部真实核验。
+
+    Args:
+        db: 当前事务。
+        run: 正在执行的验证运行。
+        step: 本次节点尝试。
+        output: 待接受的节点结果。
+
+    Raises:
+        ValueError: 依据不完整、结论冲突或尝试已失效。
+    """
     records = {r["id"]: r for r in db.execute("""SELECT id,tool,success FROM verification_artifacts
                WHERE task_id=? AND run_id=? AND attempt_id=? AND commit_id=?""",
                (run["task_id"], run["id"], step["id"], run["repo_commits_json"]))}
     criteria_ids = {c["id"] for c in json.loads(step["input_json"])["acceptance_criteria"]}
     covered = validate(output, criteria_ids, records, step["role"])
+    if step["role"] == "real_test":
+        rows = db.execute("""SELECT id,kind,content,digest FROM verification_artifacts
+                          WHERE task_id=? AND run_id=? AND attempt_id=? AND commit_id=?
+                          AND kind GLOB 'vac_*' ORDER BY rowid""",
+                          (run["task_id"], run["id"], step["id"], run["repo_commits_json"]))
+        review_reports(rows, output, criteria_ids)
     for key in output["artifacts"]:
         db.execute("UPDATE verification_artifacts SET exposed_to_downstream=1,summary=COALESCE(summary,?) WHERE id=?",
                    (output["summary"], key))
@@ -155,7 +192,17 @@ def accept(db, run, step, output):
                    ("failed" if result == "fail" else "inconclusive", now() if result == "fail" else None, run["id"]))
 
 
-def snapshot(db, task_id, run_id=None):
+def snapshot(db: Connection, task_id: str, run_id: str | None = None) -> dict:
+    """返回工作台视图，不下发冻结的内部设备配置。
+
+    Args:
+        db: 当前数据库连接。
+        task_id: 任务编号。
+        run_id: 要查看的历史运行，省略时取最近一次。
+
+    Returns:
+        计划、状态、历史与材料索引。
+    """
     task = task_row(db, task_id)
     items, revision, confirmed = criteria(db, task_id)
     steps, version = get_plan(db, task_id)
@@ -176,7 +223,7 @@ def snapshot(db, task_id, run_id=None):
                commits=json.loads(row["repo_commits_json"]), attempts=[], criteria=context["acceptance_criteria"],
                prompts={s["id"]: s["instructions"] for s in frozen if s["role"] != "human"},
                testPaths=context.get("test_paths"),
-               steps=[{k: v for k, v in s.items() if k not in ("instructions", "tools")} for s in frozen])
+               steps=[{k: v for k, v in s.items() if k not in ("instructions", "tools", "vac")} for s in frozen])
     for r in db.execute("SELECT * FROM verification_steps WHERE run_id=? ORDER BY rowid", (row["id"],)):
         item = dict(r)
         for key in ("input", "output", "covered_ac"):

@@ -63,8 +63,13 @@ class Verification:
         with self.store.transaction() as db:
             return dbs.read_artifact(db, task_id, key)
 
-    def list_skills(self):
-        return [{k: v for k, v in entry.items() if k != "body"} for entry in skills(self.root).values()]
+    def list_skills(self) -> list[dict]:
+        """列出已安装的方法，省略正文和设备绑定。
+
+        Returns:
+            可在工作台选择的 Skill 元数据。
+        """
+        return [{k: v for k, v in entry.items() if k not in ("body", "vac")} for entry in skills(self.root).values()]
 
     def save_plan(self, task_id, steps, revision=None):
         clean = plan(steps, skills(self.root))
@@ -202,7 +207,17 @@ class Verification:
             safe_emit(self.service.trace, "verification.step.finished", component="worker", task_id=task_id,
                       run_id=job["run_id"], data={"stepId": job["step_id"], "attemptId": attempt})
 
-    def _run_agent(self, job, tools, config):
+    def _run_agent(self, job: dict, tools: TestTools, config: dict) -> None:
+        """运行节点会话，只有输出协议错误允许一次格式自纠。
+
+        Args:
+            job: 已领取的尝试。
+            tools: 本次尝试的工具集。
+            config: 冻结的节点定义。
+
+        Raises:
+            ValueError: 设备核验中断或节点输出仍然无效。
+        """
         attempt, task_id = job["id"], job["task_id"]
 
         def record(session, turn):
@@ -220,6 +235,8 @@ class Verification:
             text = job["input_json"]
             for correction in range(2):
                 response = worker.execute(task, text, record)
+                if tools.device_error:
+                    raise ValueError(tools.device_error)
                 with self.store.transaction() as db:
                     run, step = self.bound(db, task_id, attempt, "running")
                 self.verify_version(task_id, run)

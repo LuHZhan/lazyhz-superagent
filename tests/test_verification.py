@@ -7,7 +7,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from sa.db import verification_dao as records
 from sa.db.store import Store
@@ -21,6 +21,7 @@ from sa.tasks.workspace_tools import WorkspaceTools
 from sa.tasks.workspaces import _config_identity
 from sa.verification.engine import Verification
 from sa.verification.protocol import encode, plan, validate
+from sa.verification.tools import TestTools
 from sa.verification.workspace import allowed_path
 from sa.workers.runtime import WorkerOutput
 from sa.workers.worker import Workers
@@ -29,6 +30,18 @@ CODE = {"id": "code", "role": "coding_test"}
 HUMAN = {"id": "review", "role": "human"}
 ITEMS = [{"description": "回归通过"}, {"description": "界面正常"}]
 BRANCH = "sa/bug-1-123456789abc"
+CHAPTERS = ('<hierarchy><node package="com.example.reader" resource-id="com.example.reader:id/chapters" '
+            'bounds="[0,0][480,800]"><node package="com.example.reader" resource-id="com.example.reader:id/chapter_entry" '
+            'bounds="[10,10][110,60]" clickable="true" enabled="true"/>{}</node></hierarchy>')
+OPENED = CHAPTERS.format(
+    '<node package="com.example.reader" resource-id="com.example.reader:id/backdrop" bounds="[0,0][480,800]"/>'
+    '<node package="com.example.reader" resource-id="com.example.reader:id/chapter_dialog" bounds="[0,300][480,800]"/>')
+CLOSED = CHAPTERS.format("")
+CHECK = dict(criterion_id="AC-2", request=dict(
+    steps=[dict(action="tap_element", target="chapter_entry"),
+           dict(action="wait_until_visible", target="chapter_dialog"),
+           dict(action="tap_outside", target="chapter_dialog")],
+    expect=[dict(target="chapter_dialog", property="visible", expected=False)]))
 
 
 def report(ref, result="pass"):
@@ -110,6 +123,15 @@ class VerificationTests(unittest.TestCase):
         self.addCleanup(self.engine.close)
 
     def factory(self, identity, tools):
+        """为测试构造独立会话，真实测试通过正式工具接口交接。
+
+        Args:
+            identity: Worker 的任务与尝试身份。
+            tools: 本次会话的工具集。
+
+        Returns:
+            使用可控回复的 Worker 运行时。
+        """
         def turn(task, text, session, record):
             record(session or identity.worker_id, "turn")
             if not tools:
@@ -125,9 +147,10 @@ class VerificationTests(unittest.TestCase):
             else:
                 value = "pass"
             if context["role"] == "real_test":
-                result = tools.call(task, "device_ui_tree", {}, "ui")
-                output = report(result["id"], value)
-                output["evidence"][0].update(criterion_id="AC-2", expected="界面正常", observed=result["output"])
+                self.assertIn("vac_device", [d["name"] for d in tools.definitions(task)])
+                result = tools.call(task, "vac_device", CHECK, "vac")
+                output = report(result["report_id"], result["result"])
+                output["evidence"][0].update(criterion_id="AC-2", expected="界面正常", observed=result["summary"])
                 output["uncovered"] = ["AC-1"]
                 return WorkerOutput("result", encode(output))
             paths = {r["id"]: r["permissions"]["write_paths"] for r in context["repositories"]}
@@ -250,31 +273,99 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "读取权限"):
             self.engine.start("task")
 
-    def test_default_plan_runs_real_test_after_coding(self):
-        skill = self.root / "skills" / "ui"
+    def _start_device(self) -> Path:
+        """启动真实节点并完成编码测试，返回本次安装的 Skill 文件。
+
+        Returns:
+            可用于模拟授权变化的配置路径。
+        """
+        skill = self.root / "skills" / "android-dialog"
         skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text(
-            "---\nid: ui\nname: UI\nroles: [real_test]\nrequires_device: true\ndevice_type: android_mumu\n"
-            "tools: [device_ui_tree]\n---\nCheck UI\n", encoding="utf8")
+        source = Path(__file__).resolve().parents[1] / "examples/verification-skills/android-dialog/SKILL.md"
+        (skill / "SKILL.md").write_bytes(source.read_bytes())
         self.engine.device.serial = "test-device"
-        self.engine.device.call = Mock(return_value="<hierarchy/>")
+        self.engine.device.call = Mock(side_effect=[CLOSED, "", OPENED, OPENED, "", CLOSED, CLOSED])
         steps = self.engine.view("task")["steps"]
-        steps[1]["skill"] = "ui"
+        steps[1]["skill"] = "android-dialog"
         steps[1]["prompt"] = "核对界面"
         self.engine.save_plan("task", steps)
         preview = self.engine.view("task")["prompts"]["real-test"]
-        self.assertIn("Check UI", preview)
+        self.assertIn("设备须已进入章节列表", preview)
         self.assertIn("核对界面", preview)
         self.engine.start("task")
-        (skill / "SKILL.md").unlink()
         self.assertEqual(self.run_step()["status"], "running")
         self.engine.device.call.assert_not_called()
+        self.assertEqual(self.engine.view("task")["run"]["prompts"]["real-test"], preview)
+        return skill / "SKILL.md"
+
+    def test_real_test_handoff(self) -> None:
+        """编码测试后由真实节点提交报告，平台复核原始证据再推进。"""
+        skill = self._start_device()
+        skill.write_text(skill.read_text(encoding="utf8") + "\n正文更新\n", encoding="utf8")
         run = self.run_step()
         self.assertEqual(run["status"], "verified", run["error"])
-        self.assertEqual(run["prompts"]["real-test"], preview)
+        self.assertNotIn("正文更新", run["prompts"]["real-test"])
         self.assertEqual([s["role"] for s in self.inputs], ["coding_test", "real_test"])
         self.assertEqual(self.inputs[1]["repositories"][0]["permissions"]["write_paths"], [])
-        self.engine.device.call.assert_called_once_with("device_ui_tree", {})
+        self.assertEqual([c.args[1] for c in self.engine.device.call.call_args_list if c.args[0] == "device_action"],
+                         [dict(action="tap", coordinates=[60, 35]), dict(action="tap", coordinates=[240, 150])])
+        ref = run["attempts"][-1]["output"]["evidence"][0]["references"][0]
+        data = json.loads(self.engine.read_artifact("task", ref)["content"])
+        self.assertEqual((data["result"], len(data["steps"])), ("pass", 3))
+        self.assertFalse(data["assertions"][0]["observed"])
+        self.assertTrue(all(self.engine.read_artifact("task", key) for key in data["references"]))
+
+    def test_revoked_device(self) -> None:
+        """即使已冻结节点，撤销设备授权后也不得发送命令。"""
+        self._start_device().unlink()
+        run = self.run_step()
+        self.assertEqual(run["status"], "failed_execution")
+        self.assertIn("授权已变化", run["error"])
+        self.engine.device.call.assert_not_called()
+
+    def test_device_disconnect(self) -> None:
+        """设备失联时保留已经执行的动作，不重复点击。"""
+        self._start_device()
+        self.engine.device.call.side_effect = [CLOSED, "", ValueError("设备断开")]
+        run = self.run_step()
+        self.assertEqual(run["status"], "failed_execution")
+        self.assertEqual(self.engine.device.call.call_count, 3)
+        self.assertEqual([a["kind"] for a in run["artifacts"]][-3:], ["vac_receipt", "vac_step", "vac_error"])
+
+    def test_device_evidence_scope(self) -> None:
+        """拒绝跨尝试和版本借用报告，提交事务内不得挑选成功记录。"""
+        self._start_device()
+        job = self.engine.claim()
+        config = json.loads(job["plan_snapshot_json"])[job["step_index"]]
+        task = {"assignmentId": job["id"]}
+        with self.store.transaction() as db:
+            run, step = self.engine.bound(db, "task", job["id"], "running")
+        repos = self.engine.verify_version("task", run)
+        tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.guard)
+        self.addCleanup(tools.close)
+        with self.assertRaisesRegex(ValueError, "确认清单"):
+            tools.call(task, "vac_device", dict(CHECK, criterion_id="AC-99"), "bad")
+        with patch("sa.verification.tools.REQUEST_TIMEOUT", 0), self.assertRaisesRegex(ValueError, "超时"):
+            tools.call(task, "vac_device", CHECK, "timeout")
+        self.engine.device.call.assert_not_called()
+        passed = tools.call(task, "vac_device", CHECK, "one")
+        output = report(passed["report_id"])
+        output["evidence"][0].update(criterion_id="AC-2", expected="界面正常", observed=passed["summary"])
+        output["uncovered"] = ["AC-1"]
+        with self.store.transaction() as db:
+            for changed_run, changed_step in [(dict(run, repo_commits_json="{}"), step), (run, dict(step, id="old"))]:
+                with self.assertRaisesRegex(ValueError, "引用不存在"):
+                    records.accept(db, changed_run, changed_step, output)
+        self.engine.device.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED]
+        failed = tools.call(task, "vac_device", CHECK, "two")
+        self.assertEqual(failed["result"], "fail")
+        with self.store.transaction() as db:
+            with self.assertRaisesRegex(ValueError, "全部"):
+                records.accept(db, run, step, output)
+            output["result"] = "fail"
+            output["evidence"][0].update(observed=failed["summary"], references=[failed["report_id"]])
+            records.accept(db, run, step, output)
+            self.assertEqual(records.latest(db, "task")["status"], "failed")
 
     def test_human_and_restart(self):
         self.engine.save_plan("task", [CODE | {"write": True}, HUMAN])
@@ -428,3 +519,24 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(set(run["commits"]), {"app", "api"})
         self.assertEqual({p["id"]: p["writable"] for p in run["testPaths"]}, {"app": True, "api": False})
         self.assertEqual({p["id"]: p["patterns"] for p in run["testPaths"]}, {"app": ["tests/**"], "api": []})
+
+    def test_direct_device_actions(self) -> None:
+        """即使 Skill 授权了手势，测试会话也只能直接读取设备状态。"""
+        self._start_device()
+        job = self.engine.claim()
+        config = json.loads(job["plan_snapshot_json"])[job["step_index"]]
+        self.assertIn("device_action", config["tools"])
+        task = {"assignmentId": job["id"]}
+        custom = dict(role="custom", execute=False, tools=config["tools"])
+        for node in (config, custom):
+            with self.subTest(role=node["role"]):
+                tools = TestTools(self.engine, job, {}, node, str(self.root), self.engine.guard)
+                self.addCleanup(tools.close)
+                names = {tool["name"] for tool in tools.definitions(task)}
+                self.assertNotIn("device_action", names)
+                self.assertIn("device_ui_tree", names)
+                self.assertEqual("vac_device" in names, node["role"] == "real_test")
+                for action, coords in (("tap", [20, 30]), ("swipe", [20, 30, 20, 80]), ("back", [])):
+                    with self.assertRaisesRegex(ValueError, "未授权工具"):
+                        tools.call(task, "device_action", dict(action=action, coordinates=coords), action)
+        self.engine.device.call.assert_not_called()

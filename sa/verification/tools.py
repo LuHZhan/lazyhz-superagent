@@ -1,13 +1,26 @@
 """验证工具只接受当前尝试的能力，不把宿主路径交给角色。"""
 
 import json
+import re
 import subprocess
 import threading
+import time
 from pathlib import Path
+from sqlite3 import Row
+from typing import TYPE_CHECKING
 
 from ..db import verification_dao as dbs
 from ..execution.docker import WorkspaceMount
-from .protocol import check, encode
+from ..vac.VaCAndroid import AndroidDriver
+from ..vac.VaCBindings import device_schema
+from ..vac.VaCEvidenceManager import VaCEvidenceManager
+from ..vac.VaCRuntime import run_check
+from .protocol import check, encode, skills
+
+if TYPE_CHECKING:
+    from .engine import Verification
+
+REQUEST_TIMEOUT = 90
 
 
 class Device:
@@ -17,13 +30,27 @@ class Device:
         self.serial = serial
         self.lock = threading.Lock()
 
-    def call(self, name, args):
+    def call(self, name: str, args: dict, *, timeout: float = 20) -> str | bytes | bool:
+        """仅向显式登记的设备发送固定 ADB 命令。
+
+        Args:
+            name: 已授权的操作或内部返回键前提检查。
+            args: 控制参数，不能指定设备或任意命令。
+            timeout: 单次操作剩余可用秒数。
+
+        Returns:
+            设备原始回执、截图或返回键前提是否满足。
+
+        Raises:
+            ValueError: 未配置设备、调用中断或回执无效。
+        """
         check(self.serial, "未配置专用测试设备 SA_VERIFY_ADB_SERIAL")
         commands = {
             "device_status": ["get-state"],
             "device_screenshot": ["exec-out", "screencap", "-p"],
             "device_ui_tree": ["exec-out", "uiautomator", "dump", "/dev/tty"],
             "device_logs": ["logcat", "-d", "-t", "200"],
+            "vac_back_ready": ["shell", "dumpsys", "input_method"],
         }
         if name == "device_action":
             action, points = args["action"], args["coordinates"]
@@ -33,10 +60,16 @@ class Device:
                   "仅支持点击、滑动和返回")
             commands[name] = ["shell", "input", *(["keyevent", "4"] if action == "back" else [action, *map(str, points)])]
         try:
-            output = subprocess.run(["adb", "-s", self.serial, *commands[name]], timeout=20,
+            output = subprocess.run(["adb", "-s", self.serial, *commands[name]], timeout=min(timeout, 20),
                                     capture_output=True, check=True).stdout
+        except subprocess.TimeoutExpired:
+            raise ValueError("设备操作超时，禁止重放本次手势") from None
         except (OSError, subprocess.SubprocessError):
             raise ValueError("无法操作已登记的测试设备，请核对 ADB 和设备状态") from None
+        if name == "vac_back_ready":
+            text = output.decode("utf-8", errors="replace")
+            focus = re.search(r"mCurFocusedWindow=[^\n]*?\s([\w.]+)/", text)
+            return bool(focus and focus[1] == args["package"] and re.search(r"\bmInputShown=false\b", text))
         if name == "device_screenshot":
             check(output.startswith(b"\x89PNG\r\n\x1a\n") and len(output) < 8_388_608, "设备未返回有效截图")
             return output
@@ -56,7 +89,18 @@ def definition(name, description, **fields):
 
 
 class TestTools:
-    def __init__(self, engine, job, repos, config, directory, lock):
+    def __init__(self, engine: "Verification", job: dict, repos: dict, config: dict, directory: str,
+                 lock: threading.Lock):
+        """为单次节点尝试绑定工具权限。
+
+        Args:
+            engine: 当前验证执行器。
+            job: 已领取的节点尝试。
+            repos: 已核对的候选仓库。
+            config: 冻结的节点配置。
+            directory: 隔离导出目录。
+            lock: 测试写入与中止共用的锁。
+        """
         self.engine, self.job, self.repos, self.config = engine, job, repos, config
         self.task_id, self.attempt = job["task_id"], job["id"]
         self.permissions = {r["id"]: r["permissions"] for r in json.loads(job["input_json"])["repositories"]}
@@ -64,10 +108,22 @@ class TestTools:
         self.directory = Path(directory).resolve()
         self.exported = set()
         self.lock, self.finished = lock, False
+        self.device_error: str | None = None
+        self.device_lock = threading.Lock()
+        self.serial = engine.device.serial
+        self.criteria = [c["id"] for c in json.loads(job["input_json"])["acceptance_criteria"]]
         if config.get("tools"):
             check(engine.device.serial, "该 Skill 需要专用设备，请配置 SA_VERIFY_ADB_SERIAL")
 
-    def definitions(self, task):
+    def definitions(self, task: dict) -> list[dict]:
+        """发布当前会话可直接调用的工具，设备手势仅供 VaC 驱动使用。
+
+        Args:
+            task: 当前会话任务。
+
+        Returns:
+            可用工具及本次允许的参数结构。
+        """
         offset = {"type": "integer", "minimum": 0}
         result = [
             definition("test_read", "读取受测文件，offset 从 0 开始", **REPO, path=STRING, offset=offset),
@@ -80,11 +136,15 @@ class TestTools:
             result.append(definition("test_write_tool", "提交单个白名单内的测试文件全文。提交后须重新执行测试。",
                                      **REPO, path=STRING, content=STRING))
         for name in self.config.get("tools", []):
+            # Skill 保留底层手势授权。call() 也按此清单拒绝直接提交的手势。
             if name == "device_action":
-                result.append(definition(name, "tap [x,y]、swipe [x1,y1,x2,y2] 或 back []", action=STRING,
-                                         coordinates={"type": "array", "items": {"type": "integer"}}))
-            else:
-                result.append(definition(name, "读取专用设备实际状态并保存原始记录"))
+                continue
+            result.append(definition(name, "读取专用设备实际状态并保存原始记录"))
+
+        if self.config["role"] == "real_test" and self.config.get("vac"):
+            result.append(definition(
+                "vac_device", "为一项验收条件提交完整步骤和最终断言。按顺序操作后独立核验并返回报告编号。",
+                criterion_id={"type": "string", "enum": self.criteria}, request=device_schema(self.config["vac"])))
         return result
 
     def _active(self, db):
@@ -130,7 +190,104 @@ class TestTools:
                 dbs.advance_version(db, commits, run)
             return {"commit_id": commits[key], "notice": "请按新版本重新执行测试"}
 
-    def call(self, task, name, arguments, call_id):
+    def _check_device(self, run: Row) -> None:
+        """核对实际使用时的尝试、版本、设备和仍有效的本地授权。
+
+        Args:
+            run: 调用开始时绑定的验证运行。
+
+        Raises:
+            ValueError: 尝试结束、授权撤销或设备与版本已变化。
+        """
+        check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
+        if self.config.get("vac"):
+            live = skills(self.engine.root).get(self.config["skill"])
+            check(live and "real_test" in live["roles"] and live.get("vac") == self.config["vac"]
+                  and live["tools"] == self.config["tools"], "真实测试设备授权已变化")
+        # Git 和 Skill 读取可能耗时，实际发令前再核对取消状态。
+        with self.engine.store.transaction() as db:
+            active, _ = self._active(db)
+            check(active["repo_commits_json"] == run["repo_commits_json"], "受测版本已改变")
+        check(not self.engine.closed and not self.finished and not self.device_error
+              and self.serial == self.engine.device.serial, "设备核验已停止或设备已变更")
+
+    def _run_vac(self, run: Row, criterion_id: str, request: dict) -> dict:
+        """在本节点独占的设备内完成一次核验并保存原始依据。
+
+        Args:
+            run: 已绑定的受测版本与运行。
+            criterion_id: 本次拟核验的已确认验收项。
+            request: Tester 提交的行为与预期。
+
+        Returns:
+            可提交给测试环节的判定与报告引用。
+
+        Raises:
+            ValueError: 授权、参数或执行异常，已开始的设备调用不得重放。
+        """
+        check(criterion_id in self.criteria, "验收项不在本次确认清单内")
+        deadline = time.monotonic() + REQUEST_TIMEOUT
+
+        def check_active() -> None:
+            """每次实际操作前检查中止、授权和总时限。"""
+            self._check_device(run)
+            check(time.monotonic() < deadline, "VaC 核验超时")
+
+        def call(name: str, args: dict) -> str | bool:
+            """限制单次 ADB 命令不能超过本次剩余时间。
+
+            Args:
+                name: 驱动选择的设备能力。
+                args: 已校验的调用参数。
+
+            Returns:
+                回执或返回键前提判定。
+            """
+            return self.engine.device.call(name, args, timeout=deadline - time.monotonic())
+
+        def write(kind: str, data: dict, key: str | None) -> str:
+            """逐条保存依据，取消后仍保留已发出操作的原始回执。
+
+            Args:
+                kind: 记录类型。
+                data: 结构化记录。
+                key: 预分配的报告编号，原始记录由存储层编号。
+
+            Returns:
+                已持久化的材料编号。
+            """
+            with self.engine.store.transaction() as db:
+                if kind in ("vac_request", "vac_report"):
+                    self._active(db)
+                return dbs.artifact(db, run, self.attempt, kind, encode(data), key=key,
+                                    tool="vac_device" if kind == "vac_report" else "vac_evidence",
+                                    mime="application/json")
+
+        evidence = VaCEvidenceManager(criterion_id, write)
+        driver = AndroidDriver(self.config["vac"], call, check_active, evidence)
+        try:
+            return run_check(request, driver, evidence)
+        except ValueError as error:
+            if evidence.references:
+                self.device_error = str(error)
+                evidence.save("error", {"reason": self.device_error})
+            raise
+
+    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+        """在绑定身份下分派工具，整份 VaC 请求与普通设备操作互斥。
+
+        Args:
+            task: 当前会话任务。
+            name: 已注册工具名。
+            arguments: 模型提交的参数。
+            call_id: 本回合的调用编号。
+
+        Returns:
+            回执或已保存的核验结果。
+
+        Raises:
+            ValueError: 尝试无效、权限不足或操作异常。
+        """
         check(not self.finished and task.get("assignmentId") == self.attempt, "工具尝试已结束")
         schema = next((d["inputSchema"] for d in self.definitions(task) if d["name"] == name), None)
         check(schema and isinstance(arguments, dict) and set(arguments) == set(schema["required"]), "未授权工具或参数无效")
@@ -138,15 +295,20 @@ class TestTools:
             run, _ = self._active(db)
         if name == "artifact_read":
             return self._read(arguments["id"], arguments["offset"])
-        check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
+        if name == "vac_device":
+            with self.device_lock:
+                return self._run_vac(run, **arguments)
         success, mime, kind = True, "text/plain; charset=utf-8", "tool_call"
         if name.startswith("device_"):
-            result = self.engine.device.call(name, arguments)
+            with self.device_lock:
+                self._check_device(run)
+                result = self.engine.device.call(name, arguments)
             if isinstance(result, bytes):
                 kind, mime, content = "screenshot", "image/png", result
             else:
                 content = result
         else:
+            check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
             key = arguments["repository_id"]
             check(isinstance(key, str) and key in self.repos, "仓库不可用")
             if name == "test_write_tool":
@@ -177,7 +339,10 @@ class TestTools:
             return self.engine.summarize(self.task_id, self.attempt, key, content) | {"success": success}
         return {"id": key, "success": success, "output": content, "length": len(content)}
 
-    def close(self):
+    def close(self) -> None:
+        """阻止后续调用，等待正在执行的设备命令退出后再释放节点资源。"""
         self.finished = True
+        with self.device_lock:
+            pass
         if self.exported:
             self.executor.stop_task(self.attempt)

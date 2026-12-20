@@ -23,6 +23,7 @@ packages = [
     "sa.sources",
     "sa.sources.coding",
     "sa.tasks",
+    "sa.vac",
     "sa.verification",
     "sa.workers",
     "sa.web_assets",
