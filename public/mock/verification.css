@@ -246,35 +246,35 @@ pre {background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;padding:
   animation:none;background:var(--blue);border-radius:5px;box-shadow:0 0 7px #4d6bfe77;
 }
 .node.drop-right::before {left:auto;right:-26px}
-body:has(#editor[open]) {overflow:hidden}
-body:has(#editor[open]) #diagram *,body:has(#editor[open]) .node::before {animation-play-state:paused}
-#editor {
+body:has(:is(#editor,#vacViewer)[open]) {overflow:hidden}
+body:has(:is(#editor,#vacViewer)[open]) #diagram *,body:has(:is(#editor,#vacViewer)[open]) .node::before {animation-play-state:paused}
+:is(#editor,#vacViewer) {
   margin:0 0 0 auto;border-radius:15px 0 0 15px;border:0;
   width:min(425px,100vw);height:100dvh;max-height:none;max-width:none;
   box-shadow:-8px 0 38px #1828481a;
 }
 @media (prefers-reduced-motion:no-preference) {
   /* Keep the dialog and its backdrop visible until the exit transition ends. */
-  #editor,#editor::backdrop {
+  :is(#editor,#vacViewer),:is(#editor,#vacViewer)::backdrop {
     opacity:0;
     transition:transform 220ms ease-in,opacity 220ms ease-in,
       display 220ms allow-discrete,overlay 220ms allow-discrete;
   }
-  #editor {transform:translateX(100%)}
-  #editor[open],#editor[open]::backdrop {
+  :is(#editor,#vacViewer) {transform:translateX(100%)}
+  :is(#editor,#vacViewer)[open],:is(#editor,#vacViewer)[open]::backdrop {
     opacity:1;
     transition-duration:300ms;
     transition-timing-function:cubic-bezier(.2,.75,.25,1);
   }
-  #editor[open] {transform:translateX(0)}
-  #editor:not([open]),#editor:not([open])::backdrop {pointer-events:none}
+  :is(#editor,#vacViewer)[open] {transform:translateX(0)}
+  :is(#editor,#vacViewer):not([open]),:is(#editor,#vacViewer):not([open])::backdrop {pointer-events:none}
   @starting-style {
-    #editor[open],#editor[open]::backdrop {opacity:0}
-    #editor[open] {transform:translateX(100%)}
+    :is(#editor,#vacViewer)[open],:is(#editor,#vacViewer)[open]::backdrop {opacity:0}
+    :is(#editor,#vacViewer)[open] {transform:translateX(100%)}
   }
 }
 #nodeForm {display:flex;flex-direction:column;height:100%}
-#editor .head {border-bottom:1px solid var(--line);min-height:64px;flex:none}
+:is(#editor,#vacViewer) .head {border-bottom:1px solid var(--line);min-height:64px;flex:none}
 #editor h2 {font-size:17px}
 .fields {display:flex;flex-direction:column;padding:22px 24px;gap:18px;overflow:auto;flex:1}
 .fields>* {flex:none}
@@ -383,3 +383,181 @@ button.property:hover {background:var(--soft);border-radius:5px}
 .optional-criteria textarea {min-height:84px;background:var(--paper);margin-bottom:2px}
 #newTaskDialog .head {border-bottom:1px solid var(--line)}
 #newTaskDialog .fields {padding:18px 22px;gap:14px}
+
+/* VaC runs inside the Android node. Keep its evidence separate from test settings. */
+.inconclusive {color:var(--amber)}
+.node.inconclusive {border-color:currentColor;box-shadow:0 0 0 5px color-mix(in srgb,currentColor 10%,transparent)}
+.glyph:has(.vac-mark) {position:relative}
+.vac-mark {
+  position:absolute;right:-14px;bottom:-2px;padding:1px 5px;
+  font:700 10px/14px var(--mono);letter-spacing:.2px;border-radius:6px;
+  color:var(--blue);background:var(--tint);box-shadow:0 0 0 2px var(--paper)
+}
+#vacTab,#vacDemo,.vac-title,.vac-step,.oracle-head,.oracle-head strong,.vac-foot,.vac-foot>span,#vacPolicy strong {
+  display:flex;align-items:center;gap:8px
+}
+#vacTab {gap:4px}
+#vacTab svg,.vac-foot svg,#vacPolicy svg,.vac-compare svg {width:15px;height:15px}
+#vacDemo {gap:5px;font-size:12px;color:var(--muted);border-left:1px solid var(--line);padding-left:12px}
+#vacDemo select {font-size:12px;height:28px;background:var(--soft);color:var(--ink);box-shadow:none;padding:0 5px}
+#vacDemo .icon {width:25px;height:28px}
+#vacDemo .icon svg {width:15px;height:15px}
+#vacDemo label,.tabs button {white-space:nowrap}
+.details .tabs {overflow-x:auto;scrollbar-width:thin}
+.details .tabs button {flex:none}
+.vac-view {padding:4px 0 1px}
+.vac-title {min-height:27px}
+.vac-title b,.vac-step b {font-weight:600;overflow-wrap:anywhere}
+.vac-title .btn-link,.vac-foot .btn-link {white-space:nowrap;flex:none}
+.vac-steps {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:19px;
+  margin:13px 0 17px
+}
+.vac-step {
+  position:relative;gap:10px;border:1px solid var(--line);padding:11px 10px;border-radius:9px;
+  min-width:0;transition:border-color .25s,background .25s
+}
+.vac-step:not(:last-child)::after {
+  content:"";position:absolute;right:-20px;top:50%;width:19px;border-top:1px dashed var(--dots)
+}
+.vac-step.pass:not(:last-child)::after {border-top:1px solid currentColor}
+.vac-step>i {border-radius:50%;width:22px;height:22px;background:var(--soft);font:600 12px var(--mono)}
+.vac-step svg {width:18px;height:18px}
+.vac-step.pass>i,.vac-step.run>i,.vac-step.inconclusive>i {background:color-mix(in srgb,currentColor 9%,transparent)}
+.vac-step.run,.vac-step.inconclusive {border-color:color-mix(in srgb,currentColor 46%,var(--line));background:color-mix(in srgb,currentColor 5%,var(--paper))}
+.vac-step>div {min-width:0}
+.vac-step b {display:block;font-size:12.5px}
+.vac-step.pass b {color:var(--ink)}
+.vac-step code {display:block;font-size:11.5px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.vac-compare {
+  border-radius:9px;background:var(--soft);padding:12px 15px;color:var(--muted);font-size:12px
+}
+.oracle-head strong {font-size:13px;font-weight:600;gap:5px;color:var(--ink);white-space:nowrap}
+.oracle-head strong svg {color:var(--blue)}
+.oracle-head>span:not(.badge) {min-width:0;overflow-wrap:anywhere;padding-left:10px;border-left:1px solid var(--line)}
+.oracle-head .badge {margin-left:auto;gap:5px;flex:none}
+.vac-compare code {font-size:12px}
+.oracle-values {
+  display:grid;grid-template-columns:auto auto 1fr;align-items:center;gap:8px 22px;
+  margin-top:9px;padding-top:9px;border-top:1px solid var(--line)
+}
+.oracle-values b {margin-left:5px;font-size:13px;font-weight:600}
+.oracle-values b:not(.pass,.fail,.inconclusive) {color:var(--ink)}
+.oracle-values code {margin-left:2px;color:var(--muted)}
+.oracle-values p {border-left:1px solid var(--line);padding-left:16px}
+.vac-foot {margin-top:11px;flex-wrap:wrap;gap:4px}
+.vac-foot>span {font-size:12px;color:var(--muted);overflow-wrap:anywhere;gap:6px}
+.vac-choice {
+  display:block;width:100%;position:relative;text-align:left;padding:13px 25px 13px 0;
+  overflow-wrap:anywhere;isolation:isolate
+}
+.vac-choice::before {
+  content:"";position:absolute;inset:4px -11px;border-radius:8px;z-index:-1
+}
+.vac-choice:hover::before {background:var(--soft)}
+.vac-choice[aria-pressed=true]::before {background:var(--tint)}
+.vac-choice[aria-pressed=true] .checkTitle {color:var(--blue);font-weight:600}
+.vac-choice[aria-pressed=true] .ac-id {background:var(--paper)}
+.vac-choice>svg {position:absolute;top:calc(50% - 7px);right:1px;color:var(--muted);width:14px;height:14px}
+.vac-choice[aria-pressed=true]>svg {color:var(--blue)}
+.check-desc {display:block;margin:4px 0 0 25px;font-size:12px;color:var(--muted)}
+.vac-choice:is(.fail,.inconclusive,.run) .check-desc {color:inherit}
+#vacPolicy {background:var(--tint);border-radius:9px;padding:11px 13px}
+#vacPolicy strong {color:var(--blue);font-weight:600}
+#vacPolicy p,#vacBody p {font-size:12.5px;line-height:1.75}
+#vacPolicy p {margin-top:6px;color:var(--ink)}
+#vacViewer {width:min(540px,100vw)}
+#vacViewer[open] {display:flex;flex-direction:column}
+#vacViewer .head {flex:none}
+#vacMeta,#vacBody {padding:16px 22px}
+#vacMeta {flex:none}
+#vacMeta .badge {margin-left:auto}
+#vacMeta .sub {margin-top:6px;overflow-wrap:anywhere}
+#vacViewer .tabs {gap:22px;flex:none}
+#vacCount {font:11px var(--mono);margin-left:3px}
+#vacBody {min-height:0;overflow:auto;padding-bottom:30px}
+#vacBody p {display:flex;flex-wrap:wrap;align-items:center;gap:4px;color:var(--muted);margin-bottom:10px}
+#vacBody p.pass {color:var(--green)}
+#vacBody p.fail {color:var(--red)}
+#vacBody p.inconclusive {color:var(--amber)}
+#vacBody pre {font-size:12px;line-height:1.68;max-height:none;padding:14px;border-radius:9px;overflow-wrap:anywhere}
+#vacBody details {border-bottom:1px solid var(--line)}
+#vacBody summary {padding:12px 0;cursor:pointer;font-size:12.5px;color:var(--ink)}
+#vacBody summary span {font:12px var(--mono);color:var(--muted);margin-right:8px}
+#vacBody summary code {font-size:11.5px;float:right;color:var(--muted)}
+#vacBody details[open] summary {color:var(--blue)}
+#vacBody details[open] pre {margin-bottom:12px}
+.details>article:first-child {container-type:inline-size}
+/* Leave the independent assertion visible below the flow on laptop screens. */
+@media(min-width:801px) and (max-height:930px) {
+  header {height:50px}
+  .heading {margin:15px 0}
+  #track {min-height:clamp(214px,calc(100vh - 660px),260px)}
+  .details {margin-top:14px}
+  .diagram .head,.details .head {min-height:48px;padding-block:7px}
+  .bar {min-height:40px;padding-block:6px}
+  .vac-steps {margin:9px 0 12px}
+  .vac-compare {padding-block:10px}
+}
+@container (max-width:620px) {
+  .oracle-values {grid-template-columns:1fr 1fr;column-gap:8px}
+  .oracle-values p {grid-column:1/-1;border:0;padding:0}
+  .vac-step {flex-direction:column;text-align:center;gap:5px;padding-inline:4px}
+  .vac-step code {font-size:11px}
+  .details .head {gap:8px}
+  #vacDemo label {display:none}
+  .details .tabs {gap:16px}
+}
+@container (max-width:525px) {
+  .details .head {flex-wrap:wrap}
+  #vacDemo {border:0;padding:0;order:2;flex-basis:100%;gap:7px}
+  #vacDemo label {display:block}
+  #vacDemo select {flex:auto}
+  .details .tabs {justify-content:space-between;gap:11px;padding-inline:12px}
+  .details .tabs button {font-size:12px}
+  .vac-steps {gap:12px}
+  .vac-step:not(:last-child)::after {width:12px;right:-13px}
+  .vac-compare {padding:12px}
+  .oracle-head {flex-wrap:wrap;row-gap:4px}
+  .oracle-head>span:not(.badge) {order:1;flex-basis:100%;border:0;padding:0}
+  #content:has(.vac-view) {max-height:none}
+}
+@container (max-width:415px) {
+  .vac-step code,#vacTab i {display:none}
+  .vac-step b {font-size:11.5px}
+  .vac-title {flex-wrap:wrap}
+  .vac-title b {flex:1;min-width:100px}
+  .vac-foot>span {font-size:11px}
+  .oracle-values b {display:block;margin:2px 0 0}
+  .details .tabs {gap:clamp(5px, calc(20cqw - 54px),14px)}
+  .details .tabs button {font-size:11.5px}
+  .details .tabs #amount {display:none}
+}
+@media(max-width:480px) {
+  #vacMeta,#vacBody {padding:13px}
+  #vacViewer .tabs {padding-inline:13px;gap:18px}
+  #vacBody pre {font-size:11.5px}
+  #vacBody summary code {display:none}
+}
+
+/* Preparation errors stop the node before VaC can issue a report. */
+.error {color:var(--amber)}
+.node.error {border-color:currentColor;box-shadow:0 0 0 5px color-mix(in srgb,currentColor 10%,transparent)}
+#preflight {
+  display:flex;align-items:center;flex-wrap:wrap;gap:5px 15px;padding:10px 21px;
+  background:var(--soft);font-size:11.5px;border-top:1px solid var(--line)
+}
+#preflight span,.interrupted strong {display:flex;align-items:center;gap:5px}
+#preflight svg {width:14px;height:14px}
+.interrupted,#skillIssue {
+  color:var(--amber);background:color-mix(in srgb,var(--amber) 7%,var(--paper));
+  border-radius:9px;padding:14px;line-height:1.7
+}
+.interrupted {margin-block:7px}
+.interrupted p {margin:5px 0 12px;color:var(--ink)}
+.interrupted .btn {color:var(--ink)}
+#skillIssue {font-size:12px;margin-top:-9px}
+#writeDemo {white-space:nowrap}
+@container (max-width:450px) {
+  #writeDemo {order:2;padding-left:0;flex-basis:100%}
+}

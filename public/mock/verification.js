@@ -36,10 +36,12 @@ const paths = {
   close:'M6 6l12 12M18 6 6 18',info:'M12 2a10 10 0 1 0 .01 0M12 11v6m0-10v.2',
   file:'M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h6',
   spark:'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z',
+  shield:'M12 2l8 3v6c0 5-3 8-8 11-5-3-8-6-8-11V5zM8.5 11.5l2.5 2.5 4.5-5',
+  inconclusive:'M12 2a10 10 0 1 0 .01 0M12 7v6m0 3v.1',
   stop:'M6 6h12v12H6z',
 };
 function icon(name) {
-  const mapped=name==='wait'?'clock':name==='draft'?'pen':name==='cancel'?'stop':name;
+  const mapped=name==='error'?'inconclusive':name==='wait'?'clock':name==='draft'?'pen':name==='cancel'?'stop':name;
   return `<svg aria-hidden="true" viewBox="0 0 24 24" class="${name==='run'?'spin':''}"><path d="${paths[mapped] || paths.idle}"/></svg>`;
 }
 document.querySelectorAll('[data-icon]').forEach(el => el.innerHTML=icon(el.dataset.icon));
@@ -58,7 +60,7 @@ const tasks = [
     suggestedChecks:['弹层内不显示操作按钮','点击空白处关闭弹层','向下滑动关闭弹层'],
     checks:['弹层内不显示操作按钮','点击空白处关闭弹层','向下滑动关闭弹层'],
     actions:['检查弹层内的按钮','点击弹层外的空白区域','向下滑动弹层'],
-    results:['未发现多余操作按钮','弹层已关闭，页面可正常操作','弹层已收起，滚动位置保持不变']},
+    results:['未发现多余操作按钮','弹层已关闭','弹层已收起']},
   {id:4726,title:'修复评论列表重复加载',commit:'a6de103',component:'CommentList',failedNode:'component-tests',
     requirement:'修复评论列表快速滚动触发重复分页请求',
     supplements:['返回页面需保留原滚动位置'],
@@ -94,14 +96,16 @@ tasks.forEach(initCriteria);
 const templates = [
   {kind:'code',name:'编码测试',icon:'code',actor:'Codex · 编码测试',duration:18,start:'准备单元测试环境',method:'加载单元测试',verb:'验证逻辑',file:'unit-tests'},
   {kind:'custom',name:'组件回归',icon:'layers',actor:'Skill · 组件回归',duration:22,start:'启动组件测试环境',method:'挂载待测组件',verb:'模拟交互',file:'component-tests'},
-  {kind:'real',name:'真机测试',icon:'phone',actor:'Skill · Android 真机',duration:36,start:'连接测试设备 Pixel 8 · Android 15',method:'启动应用并进入目标页面',verb:'执行操作',file:'device-tests'},
+  {kind:'real',name:'真机测试',icon:'phone',actor:'Skill · Android 真机',duration:36,start:'连接测试设备 Pixel 8 · Android 15',method:'启动应用并进入目标页面',verb:'VaC 核验',file:'device-tests'},
   {kind:'custom',name:'视觉比对',icon:'scan',actor:'Skill · 视觉比对',duration:18,start:'加载真机测试截图',method:'准备设计基准图',verb:'比对画面',file:'visual-diff'},
   {kind:'human',name:'人工验收',icon:'user',actor:'工作台用户',duration:0,file:'acceptance'},
 ];
 // Optional skills for the mock catalog.
 templates.push(
   {kind:'custom',name:'性能测试',icon:'gauge',actor:'Skill · 性能采样',duration:24,start:'加载性能采样工具',method:'启动帧耗时监控',verb:'采样交互',file:'performance'},
-  {kind:'real',name:'浏览器测试',icon:'monitor',actor:'Skill · 浏览器交互',duration:26,start:'启动浏览器',method:'打开预览页面',verb:'执行交互',file:'browser'}
+  {kind:'real',name:'浏览器测试',icon:'monitor',actor:'Skill · 浏览器交互',duration:26,start:'启动浏览器',method:'打开预览页面',verb:'执行交互',file:'browser',issue:'缺少浏览器 VaC 驱动和目标配置。请选择已配置的真实测试 Skill。'},
+  {kind:'real',name:'真机测试',actor:'Skill · Android 真机（旧配置）',file:'legacy-android',
+    issue:'缺少 VaC 目标与行为授权。请补齐 vac 配置及控件树读取权限，或选择 Android 真机。'}
 );
 const defaultPlan=templates.slice(0,5).map(t=>({
   ...t,id:t.file,skill:t.file,prompt:'',execute:t.kind!=='human',write:t.kind==='code'
@@ -120,7 +124,7 @@ function loadPlan() {
 }
 const human=i=>stages[i].kind==='human';
 const initial = (step,seconds=0,result='',reason='') => ({
-  step,seconds,result,notes:reason?{acceptance:reason}:{},paused:false
+  step,seconds,result,notes:reason?{acceptance:reason}:{},paused:false,reportIds:new Map()
 });
 const runs = [
   initial(0,0,'draft'),
@@ -130,7 +134,7 @@ const runs = [
 let current=0, selected=0, follow=true, tab='logs';
 const task=()=>tasks[current];
 const run=()=>runs[current];
-const labels={pass:'已通过',fail:'未通过',idle:'待执行',pause:'已暂停',run:'执行中',wait:'待验收',draft:'待确认清单',cancel:'已中止'};
+const labels={pass:'已通过',fail:'未通过',idle:'待执行',pause:'已暂停',run:'执行中',wait:'待验收',draft:'待确认清单',cancel:'已中止',inconclusive:'待定',error:'执行异常'};
 const note=i=>run().notes[stages[i].id] || '';
 function status(index=current) {
   const plan=plans[index], r=runs[index];
@@ -155,7 +159,7 @@ function renderTasks() {
     if(!('#'+t.id+t.title).includes(q)) return '';
     count++;
     const s=status(i);
-    return `<button class="task" data-task="${i}" aria-pressed="${i===current}">${t.title}
+    return `<button class="task" data-task="${i}" aria-pressed="${i===current}">${escapeText(t.title)}
       <small><code>#${t.id}</code><span class="${s}">${dot}${labels[s]}</span></small></button>`;
   }).join('') || '<p class="empty">没有匹配的任务</p>';
   $('count').textContent=count;
@@ -180,7 +184,7 @@ function buildTrack() {
       ${roleTag(step.kind)}
       ${i?`<i class="grip">${icon('grip')}</i>`:''}
       <span class="number">${pad(i+1)}</span><span class="state"></span>
-      <span class="glyph">${icon(step.icon)}</span><strong>${escapeText(step.name)}</strong>
+      <span class="glyph">${icon(step.icon)}${vacNode(i)?'<span class="vac-mark">VaC</span>':''}</span><strong>${escapeText(step.name)}</strong>
       <small></small><span class="fill" hidden><b></b></span>
     </button>`).join('');
 }
@@ -218,7 +222,8 @@ function renderTrack() {
   $('steps').textContent=s==='draft'?`0 / ${stages.length} · 请先确认验收清单`:`${r.step+Number(s==='pass')} / ${stages.length} 已通过`;
   $('toggle').innerHTML= s==='draft'?icon('list')+'去确认清单':s==='cancel'?icon('play')+'重新启动测试':
     s==='run'?icon('pause')+'暂停演示':s==='pause'?icon('play')+'继续演示':
-    s==='wait'?icon('user')+'去验收':icon('locate')+'查看结果';
+    s==='error'?icon('reset')+(r.step===0?'重置并重跑':'重新准备'):
+    s==='inconclusive'?icon('locate')+'查看原因':s==='wait'?icon('user')+'去验收':icon('locate')+'查看结果';
   $('abortRun').hidden=!(s==='run' || s==='pause' || s==='wait');
   $('restart').hidden=s==='draft';
   $('speed').disabled=!!r.result || human(r.step) || s==='draft';
@@ -228,7 +233,7 @@ function renderTrack() {
   nodes().forEach((el,i)=>{
     const st=state(i);
     el.className='node '+st;
-    el.title=stages[i].name+' · '+roleNames[stages[i].kind]+' · 双击编辑配置'+(i?' · 可拖动排序':' · 固定首位，不可删除');
+    el.title=stages[i].name+' · '+roleNames[stages[i].kind]+(vacNode(i)?' · VaC 独立核验':'')+' · 双击编辑配置'+(i?' · 可拖动排序':' · 固定首位，不可删除');
     el.querySelector('.state').innerHTML=icon(st);
     el.querySelector('small').innerHTML=labels[st]+(!human(i) && st!=='idle'?'<time></time>':'');
     el.querySelector('.fill').hidden=st!=='run' && st!=='pause';
@@ -239,7 +244,13 @@ function renderTrack() {
   renderCriteriaPanel();
 }
 function selectNode(i,auto,scroll=true) {
+  const changed=selected!==i;
+  if(changed || auto) vacFocus=null;
   selected=i;
+  $('vacTab').hidden=!vacNode(i);
+  if(!vacNode(i) && tab==='vac') tab='logs';
+  if(auto && vacNode(i) && tab==='logs') tab='vac';
+  syncTabs();
   follow=auto;
   $('follow').setAttribute('aria-pressed',auto);
   nodes().forEach((n,index)=>n.setAttribute('aria-pressed',i===index));
@@ -253,14 +264,139 @@ function selectNode(i,auto,scroll=true) {
 function elapsed(i) {
   return i<run().step?stages[i].duration:i===run().step?run().seconds:0;
 }
+// Only the Android Skill has a VaC driver. These fixtures never call a device.
+const vacNode=i=>stages[i].skill==='device-tests';
+// Device preparation precedes the first VaC request of each attempt.
+const prepFailures={cleanup:1,wrongBuild:2};
+function preparation(i) {
+  const r=run(), seconds=elapsed(i), st=state(i);
+  const scene=r.vacNodeId===stages[i].id?r.scene:null;
+  const progress=st==='pause'?'pause':st==='cancel'?'cancel':'run';
+  const clean=st==='idle'?'idle':seconds<1?progress:scene==='cleanup'?'error':'pass';
+  const version=clean!=='pass'?'idle':seconds<2?progress:scene==='wrongBuild'?'error':'pass';
+  const installed=version==='pass'?task().commit:version==='error'?'8a2d310':'—';
+  return {clean,version,installed};
+}
+function preparationView(i) {
+  const {clean,version,installed}=preparation(i);
+  const row=(status,text)=>`<span class="${status}">${icon(status)}${text}</span>`;
+  const first=clean==='pass'?'已清理上轮状态':clean==='error'?'前置清理失败':'前置清理 · '+labels[clean];
+  return row(clean,first)+row(version,'实装 '+installed+' / 目标 '+task().commit);
+}
+function interruptedView(i) {
+  const code=i===0;
+  const reason=code?'写入测试文件时中断':run().scene==='cleanup'?'未能清理上轮测试状态':'设备上的安装包与受测版本不符';
+  const detail=code
+    ?'仅丢弃这次未完成的测试写入，保留已确认的版本 '+task().commit+' 和中断记录。从编码测试开头重新运行。'
+    :'设备准备没有完成。尚未启动 Tester，也没有调用 VaC。可模拟排障后重新准备。';
+  return `<section class="interrupted"><strong>${icon('inconclusive')}${reason}</strong>
+    <p>${detail}</p><button class="btn" data-retry>${icon('reset')}${code?'重置并重跑':'重新准备'}</button></section>`;
+}
+const chapterCase=item=>task().id===4729 && item.id==='AC-2' && item.text===task().suggestedChecks[1];
+const terminal=s=>['pass','fail','inconclusive'].includes(s);
+let vacFocus=null, reportSerial=0;
+function vacPlan(item) {
+  const t=task(), n=t.suggestedChecks.indexOf(item.text);
+  if(t.id===4729 && n!==-1) {
+    const last=[
+      ['check_visibility','chapter_actions','检查操作按钮'],
+      ['tap_outside','chapter_dialog','点击弹层外部'],
+      ['swipe_down','chapter_dialog','向下滑动弹层']
+    ][n];
+    return {
+      steps:[['tap_element','chapter_entry','打开章节详情'],['wait_until_visible','chapter_dialog','确认弹层出现'],last],
+      rule:{target:last[1],property:'visible',expected:false},
+      target:n===0?'操作按钮':'章节弹层',sampleVisible:false
+    };
+  }
+  // Other tasks illustrate the same contract with synthetic result markers.
+  const key=item.id.toLowerCase().replace('-','_');
+  return {
+    steps:[['wait_until_visible','page_root','确认页面就绪'],['tap_element',key+'_entry',t.actions[n] || '触发测试操作'],
+      ['read_visibility',key+'_result','读取结果标记']],
+    rule:{target:key+'_result',property:'visible',expected:true},target:'模拟结果标记',sampleVisible:true
+  };
+}
+function vacWindow(stage,index) {
+  const span=stage.duration*.82/task().criteria.length;
+  const start=stage.duration*.13+index*span;
+  return {start,end:start+span};
+}
+function vacCheck(i,item,index) {
+  const stage=stages[i], st=state(i), plan=vacPlan(item);
+  const {start,end}=vacWindow(stage,index);
+  const demo=chapterCase(item);
+  const scene=demo && run().vacNodeId===stage.id ? run().scene : 'closed';
+  const progress=(elapsed(i)-start)/(end-start);
+  // Missing before tap is unknown. It cannot count as a successful dismissal.
+  const final=elapsed(i)>=end || st==='pass';
+  const observed=!final || scene==='missing'?null:scene==='visible' || plan.sampleVisible;
+  const verdict=observed===null?'inconclusive':observed===plan.rule.expected?'pass':'fail';
+  // The next criterion starts at the exact time the previous one finishes.
+  // A stopped node must leave that next criterion pending.
+  const pending=st==='idle' || progress<0 || (!final && terminal(st));
+  const s=pending?'idle':final?verdict:st==='cancel'?'cancel':st==='pause'?'pause':'run';
+  const limit=plan.steps.length-Number(scene==='missing');
+  const phase=final?limit:Math.min(limit,Math.max(0,Math.floor(progress*(plan.steps.length+1))));
+  const locating=scene==='missing' && phase===limit;
+  const desc={
+    pass:plan.target==='模拟结果标记'?'模拟结果标记已出现':plan.target+'已不可见',
+    fail:'已点击空白处，弹层仍然可见',
+    inconclusive:'点击前未找到弹层，未发送手势',
+    idle:'等待核验',pause:'演示已暂停',cancel:'核验已中止',
+    run:locating?'确认点击前的弹层位置':plan.steps[phase]?.[2] || '采集最终状态并核对预期'
+  }[s];
+  // One report per completed check. Repainting the view keeps the same references.
+  const ids=run().reportIds, key=stage.id+'/'+item.id;
+  if(terminal(s) && !ids.has(key)) ids.set(key,`vac-${task().id}-${pad(++reportSerial)}-${item.id}`);
+  return {id:item.id,name:item.text,start,end,s,desc,plan,phase,observed,demo,locating,reportId:ids.get(key)};
+}
+function focusedCheck(list) {
+  if(state(selected)==='error') return list.find(c=>c.demo) || list[0];
+  return list.find(c=>c.id===vacFocus) || list.find(c=>['run','pause','fail','inconclusive'].includes(c.s))
+    || list.find(c=>c.demo && c.s==='pass') || list.findLast(c=>c.s==='pass') || list[0];
+}
+function vacRequest(c) {
+  return {criterion_id:c.id,request:{
+    steps:c.plan.steps.map(([action,target])=>({action,target})),expect:[c.plan.rule]
+  }};
+}
+function vacReport(c) {
+  const request=vacRequest(c).request, records=[], steps=[];
+  function save(kind,title,data) {
+    const id=c.reportId+'-'+pad(records.length+1);
+    records.push({id,kind,title,data});
+    return id;
+  }
+  save('vac_request','核验请求',request);
+  for(const [index,step] of request.steps.entries()) {
+    const label=c.plan.steps[index][2];
+    const stopped=c.s==='inconclusive' && index===request.steps.length-1;
+    save('vac_source',(stopped?'点击前定位弹层':label)+' · 控件树', {target:step.target,matched:!stopped && step.action!=='check_visibility'});
+    if(stopped) break;
+    const gesture={tap_element:'tap',tap_outside:'tap',swipe_down:'swipe'}[step.action];
+    if(gesture) save('vac_receipt',label+' · 操作回执',{action:gesture,accepted:true});
+    const detail=gesture?{}:{visible:step.action==='wait_until_visible' || c.observed};
+    const ref=save('vac_step',label+' · 步骤记录',{step,detail});
+    steps.push({...step,ref});
+  }
+  if(c.observed!==null) {
+    for(const n of [1,2]) save('vac_source','最终控件树 · 第 '+n+' 次读取',{target:c.plan.rule.target,visible:c.observed});
+  }
+  const report={report_id:c.reportId,criterion_id:c.id,result:c.s,summary:c.desc,steps,
+    assertions:[{...c.plan.rule,observed:c.observed,result:c.s}],references:records.map(r=>r.id)};
+  return {report,records};
+}
+
 function checks(i) {
   const st=state(i), t=task(), stage=stages[i];
+  if(vacNode(i)) return t.criteria.map((item,j)=>vacCheck(i,item,j));
   return t.criteria.map((item,j)=>{
     const start=Math.floor(stage.duration*(.16+.27*Math.min(j,2)));
     const end=Math.floor(stage.duration*(.42+.27*Math.min(j,2)));
     let s='idle';
     if(st==='pass') s='pass';
-    else if(st==='cancel') s='idle';
+    else if(st==='cancel' || st==='error') s='idle';
     else if(human(i)) s=st;
     else if(st==='fail') s=(['pass','fail','idle'][j] || 'idle');
     else if(st!=='idle' && elapsed(i)>=start) s=elapsed(i)>=end?'pass':st;
@@ -277,13 +413,34 @@ function entries(i) {
   const st=state(i), stage=stages[i];
   if(st==='idle' || (st==='pause' && elapsed(i)===0)) return [];
   if(human(i)) return [[0,st,st==='wait'?'已汇总测试依据，等待人工验收':note(i)]];
-  const rows=[[0,'pass',stage.start],[Math.floor(stage.duration*.1),'pass',stage.method+' · '+task().component]];
+  const rows=[[0,'pass',stage.start]];
+  if(vacNode(i)) {
+    const {clean,version,installed}=preparation(i);
+    rows.push([1,clean,clean==='error'?'清理失败，停止设备准备':'已清理上轮测试会话与临时状态']);
+    if(version!=='idle') rows.push([2,version,'实装 '+installed+' / 目标 '+task().commit+
+      (version==='error'?' · 版本不符，未启动 Tester':' · 构建记录匹配')]);
+    if(st==='error') return rows;
+  }
+  if(i===0) {
+    if(st==='error') return [...rows,[elapsed(i),'error','写入中断，等待重置 · 未生成测试结论']];
+    if(run().resetLog) rows.unshift([0,'pass','已重置本次未完成的测试写入 · 基线 '+task().commit]);
+  }
+  rows.push([Math.floor(stage.duration*.1),'pass',stage.method+' · '+task().component]);
   checks(i).forEach((c,j)=>{
     if(c.s==='idle') return;
-    const done=c.s==='pass'||c.s==='fail';
-    rows.push([c.start,done?'pass':c.s,stage.verb+' · '+task().actions[j]]);
-    if(done) rows.push([c.end,c.s,c.desc]);
+    const done=terminal(c.s);
+    rows.push([c.start,done || c.plan?'pass':c.s,stage.verb+' · '+(c.plan?c.id+' · '+c.name:task().actions[j] || c.name)]);
+    if(c.plan) {
+      const gap=(c.end-c.start)/(c.plan.steps.length+1);
+      for(const [n,[action,,label]] of c.plan.steps.entries()) {
+        if(c.s==='inconclusive' && n===c.plan.steps.length-1) break;
+        if(n<=c.phase) rows.push([c.start+gap*n,n<c.phase?'pass':c.s,
+          c.locating && n===c.phase?c.desc:label+' · '+action]);
+      }
+      if(terminal(c.s)) rows.push([c.end,c.s,'VaC · '+labels[c.s]+' · '+c.desc+' · '+c.reportId]);
+    } else if(done) rows.push([c.end,c.s,c.desc]);
   });
+  if(st==='pass' && vacNode(i)) rows.push([stage.duration,'pass','SA 已复核本节点的全部 VaC 报告']);
   if(st==='pass') rows.push([stage.duration,'pass',i===last?'报告已保存，验证完成':'报告已保存，交接至'+stages[i+1].name]);
   return rows.filter(([sec])=>sec<=elapsed(i));
 }
@@ -292,7 +449,11 @@ function files(i) {
   if(st==='idle') return [];
   const lines=entries(i).map(([sec,,text])=>clock(starts[i]+sec)+'  '+text);
   const list=human(i) || !lines.length?[]:[['execution.log',lines.join('\n')]];
-  if(st==='pass'||st==='fail') {
+  if(i===0 && run().resetLog) list.push(['interrupted.log',run().resetLog]);
+  if(vacNode(i)) {
+    for(const c of checks(i).filter(c=>terminal(c.s))) list.push([c.reportId+'.json',null,c]);
+  }
+  if(terminal(st)) {
     list.push([stages[i].file+'.txt',[
       '#'+task().id+' · '+task().title, 'commit '+task().commit, stages[i].name+' · '+labels[st],'',
       ...checks(i).map(c=>`[${labels[c.s]}] ${c.name}`),
@@ -320,8 +481,15 @@ function nodeInfo(i) {
   }
   option(manual?'验收说明':'补充指令',step.prompt || '未填写','prompt');
   if(!manual) {
-    option('执行命令',step.execute?'允许':'关闭','execute');
-    if(step.kind==='real') read('文件写入','禁止写入');
+    if(fixed) read('执行命令','必需 · 禁网容器内运行');
+    else option('执行命令',step.execute?'允许':'关闭','execute');
+    if(step.kind==='real') {
+      read('文件写入','禁止写入');
+      if(vacNode(i)) {
+        read('独立核验','VaC · 自动启用');
+        read('设备手势','仅 VaC 驱动可执行');
+      }
+    }
     else option('测试写入',step.write?'允许 tests/**':'关闭','write');
     read('仓库读取','必需');
   }
@@ -332,17 +500,158 @@ function nodeInfo(i) {
     <section><h3>${icon('lock')}只读</h3>${locked.join('')}</section>
   </div>`;
 }
+// The selected criterion is shared by the VaC tab, its evidence and the checklist.
+function vacOracleView(c) {
+  const {rule,target}=c.plan;
+  const ready=terminal(c.s);
+  const value=v=>v===null?'未知':`${v?'可见':'不可见'} <code>${v}</code>`;
+  const reason={
+    pass:'实际观察与预期一致',
+    fail:'点击后弹层仍可见，与预期不符',
+    inconclusive:'点击前未定位到弹层，未执行点击，无法判定是否关闭',
+    idle:'等待执行核验步骤',run:'等待设备返回最终状态',
+    pause:'演示已暂停，尚未判定',cancel:'核验已中止，未生成判定'
+  }[c.s];
+  return `<section class="vac-compare" aria-label="VaCOracle 判定">
+    <div class="oracle-head">
+      <strong>${icon('shield')}VaCOracle 判定</strong>
+      <span>${target} · <code>${rule.target}.${rule.property}</code></span>
+      <span class="badge ${c.s}">${icon(ready?c.s:'clock')}${c.s==='run'?'待判定':labels[c.s]}</span>
+    </div>
+    <div class="oracle-values">
+      <div>预期值 <b>${value(rule.expected)}</b></div>
+      <div>实际观察 <b class="${ready?c.s:''}">${ready?value(c.observed):'—'}</b></div>
+      <p class="${c.s}">${reason}</p>
+    </div>
+  </section>`;
+}
+function vacView(c) {
+  const ready=terminal(c.s);
+  const steps=c.plan.steps.map(([action,,label],n)=>{
+    const blocked=c.s==='inconclusive' && n===c.plan.steps.length-1;
+    const state=blocked?'inconclusive':n<c.phase?'pass':n===c.phase?c.s:'idle';
+    return `<div class="vac-step ${state}">
+      <i title="${blocked?'前提不足，未执行':labels[state]}">${state==='idle'?n+1:icon(state)}</i>
+      <div><b>${blocked?'未点击弹层外部':escapeText(label)}</b><code>${action}</code></div>
+    </div>`;
+  }).join('');
+  const info=ready?`${c.reportId} · ${vacReport(c).records.length} 条依据`:
+    c.s==='idle'?'执行完成后生成报告':c.s==='run'?'VaC 正在执行 · '+c.desc:c.desc;
+  return `<div class="vac-view">
+    <div class="vac-title"><span class="ac-id">${c.id}</span><b>${escapeText(c.name)}</b>
+      <button class="btn-link push" data-vac-open="request">${icon('code')}核验请求</button>
+    </div>
+    <div class="vac-steps">${steps}</div>
+    ${vacOracleView(c)}
+    <div class="vac-foot"><span>${icon('file')}${info}</span>
+      ${ready?`<button class="btn-link push" data-vac-open="report">查看报告${icon('arrow')}</button>`:''}
+    </div>
+  </div>`;
+}
+function openVac(c,view) {
+  const result=terminal(c.s)?vacReport(c):null;
+  $('vacMeta').innerHTML=`<div class="vac-title"><span class="ac-id">${c.id}</span><b>${escapeText(c.name)}</b>
+    <span class="badge ${c.s}">${labels[c.s]}</span></div>
+    <div class="sub">#${task().id} · ${escapeText(stages[selected].name)} · ${task().commit}</div>`;
+  $('vacCount').textContent=result?.records.length || 0;
+  const tabs=$('vacViewer').querySelectorAll('[data-view]');
+  function display(section) {
+    tabs.forEach(b=>{
+      b.disabled=b.dataset.view!=='request' && !result;
+      b.setAttribute('aria-pressed',b.dataset.view===section);
+    });
+    const json=value=>`<pre>${escapeText(JSON.stringify(value,null,2))}</pre>`;
+    let html;
+    if(section==='request') {
+      const hint=c.s==='run'?'查看详情时演示暂停，关闭面板后继续。':c.s==='idle'?'该验收项还未执行，以下是拟提交的请求。':'';
+      html=`<p>Tester 通过 <code>vac_device</code> 提交步骤和预期，VaC 采集实测值。${hint}</p>${json(vacRequest(c))}`;
+    } else if(section==='report') {
+      html=`<p class="${c.s}">${icon(c.s)}VaC 调用已完成 · 验收${labels[c.s]} · ${c.desc}</p>
+        <p>Tester 引用下方报告编号，SA 在节点提交时复核本次报告。</p>${json(result.report)}`;
+    } else {
+      html=`<p>按执行顺序展示模拟依据。控件树仅列出与本次核验有关的字段。</p>`+
+        result.records.map((record,n)=>`<details><summary><span>${pad(n+1)}</span>${record.title}<code>${record.kind}</code></summary>
+          ${json(record)}</details>`).join('');
+    }
+    $('vacBody').innerHTML=html;
+    $('vacBody').scrollTop=0;
+  }
+  tabs.forEach(b=>b.onclick=()=>display(b.dataset.view));
+  display(view);
+  $('vacViewer').showModal();
+}
+$('closeVac').onclick=()=>$('vacViewer').close();
+function retainReports(previous,next,completed) {
+  if(completed.length) next.resetLog=previous.resetLog;
+  for(const [key,id] of previous.reportIds) {
+    if(completed.some(step=>key.startsWith(step.id+'/'))) next.reportIds.set(key,id);
+  }
+}
+function replayVac() {
+  const r=run(), index=task().criteria.findIndex(chapterCase);
+  if(index<0 || !vacNode(selected) || ['idle','cancel'].includes(state(selected))) return;
+  const step=stages[selected];
+  const {start}=vacWindow(step,index);
+  // Replaying the fixture discards the current and downstream outcomes only.
+  const scene=$('vacScene').value;
+  const redoPrep=scene in prepFailures || r.scene in prepFailures;
+  const next=initial(selected,redoPrep?0:start);
+  next.vacNodeId=step.id;
+  next.scene=scene;
+  retainReports(r,next,stages.slice(0,selected));
+  if(!redoPrep) {
+    for(const item of task().criteria.slice(0,index)) {
+      const key=step.id+'/'+item.id;
+      if(r.reportIds.has(key)) next.reportIds.set(key,r.reportIds.get(key));
+    }
+  }
+  for(const s of stages.slice(0,selected)) if(r.notes[s.id]) next.notes[s.id]=r.notes[s.id];
+  runs[current]=next;
+  vacFocus='AC-2';
+  follow=false;
+  renderTrack();
+  $('content').scrollIntoView({block:'nearest'});
+}
+$('vacScene').onchange=replayVac;
+$('replayVac').onclick=replayVac;
+$('checks').onclick=e=>{
+  const button=e.target.closest('[data-ac]');
+  if(!button) return;
+  vacFocus=button.dataset.ac;
+  follow=false;
+  $('follow').setAttribute('aria-pressed',false);
+  setTab('vac');
+  $('checks').querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+  $('content').scrollIntoView({block:'nearest'});
+};
+
 // Keep running SVG animations alive between clock ticks. Compare the source
 // markup because the browser serializes SVG tags differently in innerHTML.
-let checkMarkup='', contentMarkup='';
+let checkMarkup='', contentMarkup='', prepMarkup='';
 function renderDetails() {
   const i=selected, list=checks(i), report=files(i), st=state(i), t=task();
   const inDraft=t.criteriaState==='draft' || t.editingCriteria;
+  const vac=vacNode(i), focus=vac && focusedCheck(list);
+  $('preflight').hidden=!vac || inDraft;
+  if(vac && !inDraft) {
+    const markup=preparationView(i);
+    if(prepMarkup!==markup) {
+      $('preflight').innerHTML=markup;
+      prepMarkup=markup;
+    }
+  }
+  $('writeDemo').hidden=inDraft || i!==0 || !stages[0].write || st==='error';
+  $('vacDemo').hidden=inDraft || tab!=='vac' || !focus?.demo || ['idle','cancel'].includes(st);
+  $('vacScene').value=run().vacNodeId===stages[i].id?run().scene:'closed';
   $('coverage').textContent=inDraft?`${t.draftCriteria.length} 条草稿`:`${list.filter(c=>c.s==='pass').length} / ${list.length} 已通过`;
   if(!inDraft) {
-    const rows=list.map(c=>`<div class="check ${c.s}">
-      <div class="checkTitle"><i class="${c.s}">${icon(c.s)}</i><span class="ac-id">${escapeText(c.id)}</span><span>${escapeText(c.name)}</span></div>
-      <p>${escapeText(human(i) && note(i)?labels[c.s]:c.desc)}</p></div>`).join('');
+    const rows=list.map(c=>{
+      const title=`<span class="checkTitle"><i class="${c.s}">${icon(c.s)}</i><span class="ac-id">${escapeText(c.id)}</span><span>${escapeText(c.name)}</span></span>`;
+      const desc=escapeText(human(i) && note(i)?labels[c.s]:c.desc);
+      if(vac) return `<button class="check vac-choice ${c.s}" ${st==='error'?'disabled':''} data-ac="${c.id}" aria-pressed="${tab==='vac' && focus.id===c.id}">
+        ${title}<span class="check-desc">${desc}</span>${icon('arrow')}</button>`;
+      return `<div class="check ${c.s}">${title}<p>${desc}</p></div>`;
+    }).join('');
     if(rows!==checkMarkup) {
       $('checks').innerHTML=rows;
       checkMarkup=rows;
@@ -353,30 +662,34 @@ function renderDetails() {
   $('amount').textContent=report.length;
   const empty=text=>`<p class="empty">${text}</p>`;
   let html;
-  if(tab==='info') {
+  if(st==='error' && (tab==='vac' || tab==='info')) {
+    html=interruptedView(i);
+  } else if(tab==='vac') {
+    html=focus?vacView(focus):empty('确认验收清单后，按验收项查看 VaC 核验步骤');
+  } else if(tab==='info') {
     html=nodeInfo(i);
   } else if(tab==='logs') {
     const pending=status()==='draft'?'请先在右侧确认固定验收清单后启动测试':st==='cancel'?'当前验证已中止，可修改清单或计划后重新启动':
       st==='pause'?'演示已暂停，继续后开始执行':'等待前序节点通过';
     html=entries(i).map(([sec,s,text])=>`<div class="log ${s}"><time>00:${clock(starts[i]+sec)}</time>${icon(s)}<span>${escapeText(text)}</span></div>`).join('') || empty(pending);
   } else if(tab==='io') {
-    const output=st==='pass'||st==='fail'?`${labels[st]} · ${report.at(-1)[0]}`:'尚未提交结果';
+    const output=terminal(st)?`${labels[st]} · ${report.at(-1)[0]}`:st==='error'?'执行异常 · 无业务结论':'尚未提交结果';
     const input=i===0?'开发交接':state(i-1)==='pass'?stages[i-1].file+'.txt':'等待'+stages[i-1].name;
     const step=stages[i];
     const access=['读取仓库',step.execute && '执行命令',step.write && '写入 tests/**'].filter(Boolean).join('、');
     const acSummary=t.criteria.length?t.criteria.map(c=>`${c.id} ${c.text}`).join('；'):'尚未确认固定验收清单';
-    html=[['执行角色',step.actor],...(human(i)?[]:[['执行权限',access]]),
+    html=[['执行角色',step.actor],...(vac?[['核验工具','vac_device · 手势由 VaC 执行'],['判定报告',list.filter(c=>terminal(c.s)).map(c=>c.reportId).join('、') || '等待核验']]:[]),...(human(i)?[]:[['执行权限',access]]),
       ...(step.prompt?[[human(i)?'验收说明':'补充要求',step.prompt]]:[]),['任务要求',t.title],['验收清单',acSummary],['受测版本','castloop-app @ '+t.commit],
       ['上游输入',input],['节点输出',output]].map(([key,v])=>`<div class="value"><span>${key}</span>${escapeText(v)}</div>`).join('');
   } else {
-    html=report.map(([name],j)=>`<button class="file" data-file="${j}">${icon('file')}${name}<i class="push">${icon('arrow')}</i></button>`).join('') || empty('暂无测试产物');
+    html=report.map(([name],j)=>`<button class="file" data-file="${j}">${icon('file')}${escapeText(name)}<i class="push">${icon('arrow')}</i></button>`).join('') || empty('暂无测试产物');
   }
   if(contentMarkup!==html) {
     const body=$('content');
     const atBottom=body.scrollHeight-body.clientHeight-body.scrollTop<5;
     body.innerHTML=html;
     contentMarkup=html;
-    if(tab==='info') body.scrollTop=0;
+    if(tab==='info'||tab==='vac') body.scrollTop=0;
     else if(atBottom && follow && tab==='logs') body.scrollTop=body.scrollHeight;
   }
 }
@@ -388,7 +701,7 @@ function renderCriteriaPanel() {
   lock.className='readonly'+(editing?' is-draft':'');
   lock.innerHTML=editing?icon('pen')+'待确认草稿':icon('lock')+(s==='run'||s==='wait'?'运行中锁定':'已锁定');
   lock.title=editing?'确认后由 SA 自动分配 AC-N 编号并锁定':(s==='run'||s==='wait'?'运行期间禁止修改清单，如需调整请先点击顶部「中止验证」':'已由 SA 锁定的固定验收清单');
-  const canEdit=!editing && (s==='cancel' || s==='fail' || s==='pass' || s==='pause');
+  const canEdit=!editing && (s==='cancel' || s==='fail' || s==='pass' || s==='pause'||s==='inconclusive');
   $('editCriteria').hidden=!canEdit;
   $('criteriaDraft').hidden=!editing;
   $('checks').hidden=editing;
@@ -427,7 +740,9 @@ function renderTick() {
   $('nodeTime').textContent=!human(selected) && state(selected)!=='idle'?clock(elapsed(selected)):'';
   const text={run:active.name+' · '+entries(r.step).at(-1)?.[2],pause:'演示已暂停在'+active.name,
     wait:active.name+' · 等待用户提交验收依据',pass:'全部节点已通过，全链验收清单无漏测，验证完成',
-    fail:active.name+'未通过，已停止验证并释放编码写锁',
+    fail:vacNode(r.step)?active.name+' · 点击后弹层仍可见，核验未通过':active.name+'未通过，已停止验证并释放编码写锁',
+    inconclusive:active.name+' · 点击前未找到弹层，核验待定',
+    error:!r.step?'编码测试 · 写入中断，等待重置':active.name+' · '+(r.scene==='cleanup'?'清理失败':'实装版本不符')+'，未执行核验',
     draft:'等待在右侧「验收条件」确认固定清单后启动测试',
     cancel:'当前验证已中止，可修改测试计划或验收清单后重新启动'}[s];
   const activity=$('activity');
@@ -443,8 +758,14 @@ function switchTask(index) {
   buildTrack();
   checkMarkup='';
   $('notice').hidden=true;
-  selected=run().step;
   follow=true;
+  selected=run().step;
+  vacFocus=null;
+  if(vacNode(selected) && task().criteria.some(chapterCase) && !['idle','cancel'].includes(state(selected))) {
+    vacFocus='AC-2';
+    follow=false;
+    tab='vac';
+  }
   $('reason').value=note(selected);
   $('reason').setCustomValidity('');
   renderTrack();
@@ -455,13 +776,21 @@ function advance(dt) {
   if(status()!=='run') return;
   const before=Math.floor(r.seconds);
   r.seconds+=dt;
-  const fails=task().failedNode===stages[r.step].id;
-  const duration=stages[r.step].duration;
-  const finish=fails?Math.floor(duration*.69):duration;
+  const stage=stages[r.step];
+  const failure=task().failedNode===stage.id && !vacNode(r.step);
+  const fixture=r.vacNodeId===stage.id && r.scene!=='closed';
+  const prepStop=fixture && prepFailures[r.scene];
+  const duration=stage.duration;
+  let finish=duration;
+  if(prepStop) finish=prepStop;
+  else if(fixture) finish=vacWindow(stage,task().criteria.findIndex(chapterCase)).end;
+  else if(failure) finish=Math.floor(duration*.69);
   if(r.seconds>=finish) {
-    if(fails) {
+    if(failure || fixture) {
       r.seconds=finish;
-      r.result='fail';
+      if(prepStop) r.result='error';
+      else if(fixture) r.result=checks(r.step).find(c=>c.demo).s;
+      else r.result='fail';
     } else if(r.step===last) {
       r.seconds=finish;
       r.result='pass';
@@ -469,7 +798,10 @@ function advance(dt) {
       r.seconds=0;
       r.step++;
     }
-    if(follow) selected=r.step;
+    if(follow) {
+      selected=r.step;
+      if(vacNode(selected)) tab='vac';
+    }
     renderTrack();
     if(!r.result) animateHandoff(r.step);
   } else if(Math.floor(r.seconds)!==before) renderTick();
@@ -496,9 +828,12 @@ function decide(result) {
   setTab('logs');
   renderTrack();
 }
+function syncTabs() {
+  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===tab));
+}
 function setTab(next) {
   tab=next;
-  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.tab===tab));
+  syncTabs();
   renderDetails();
 }
 function closeMenu() {
@@ -525,11 +860,11 @@ $('track').onclick=e=>{
   const el=e.target.closest('.node');
   if(!el) return;
   selectNode(Number(el.dataset.index),false,false);
-  setTab('info');
+  setTab(vacNode(selected)?'vac':'info');
   if(document.body.classList.contains('expanded')) return openEditor(selected);
   // Show details immediately, but keep the card under the pointer for the second click.
   const scrollToInfo=()=>{
-    if(!el.isConnected || nodes()[selected]!==el || tab!=='info' || dragging || $('editor').open) return;
+    if(!el.isConnected || nodes()[selected]!==el || !['info','vac'].includes(tab) || dragging || $('editor').open) return;
     reveal(selected);
     $('content').scrollIntoView({block:'nearest'});
   };
@@ -548,8 +883,30 @@ $('restart').onclick=()=>{
   switchTask(current);
   setTab('logs');
 };
+$('writeDemo').onclick=()=>{
+  runs[current]=initial(0,1,'error');
+  switchTask(current);
+  setTab('info');
+};
+function retryInterrupted() {
+  const r=run();
+  if(status()!=='error') return;
+  if(r.step===0) {
+    const previous=files(0)[0][1];
+    runs[current]=initial(0);
+    run().resetLog=previous;
+    switchTask(current);
+    setTab('logs');
+  } else {
+    selectNode(r.step,false);
+    setTab('vac');
+    $('vacScene').value='closed';
+    replayVac();
+  }
+}
 $('toggle').onclick=()=>{
   const r=run(), s=status();
+  if(s==='error') return retryInterrupted();
   if(s==='draft') {
     $('criteriaPanel').scrollIntoView({behavior:'smooth',block:'nearest'});
     notify('请先在右侧生成或填写验收清单，点击「确认清单并开始测试」');
@@ -559,7 +916,7 @@ $('toggle').onclick=()=>{
     task().editingCriteria=false;
     runs[current]=initial(0);
     switchTask(current);
-    setTab('logs');
+    setTab(vacNode(selected)?'vac':'logs');
     notify(`#${task().id} 已重新启动验证`);
     return;
   }
@@ -697,6 +1054,9 @@ $('newTaskForm').onsubmit=e=>{
 };
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 $('content').onclick=e=>{
+  if(e.target.closest('[data-retry]')) return retryInterrupted();
+  const view=e.target.closest('[data-vac-open]')?.dataset.vacOpen;
+  if(view) return openVac(focusedCheck(checks(selected)),view);
   const field=e.target.closest('[data-field]')?.dataset.field;
   if(field) {
     openEditor(selected);
@@ -707,7 +1067,8 @@ $('content').onclick=e=>{
   }
   const el=e.target.closest('[data-file]');
   if(!el) return;
-  const [name,text]=files(selected)[Number(el.dataset.file)];
+  const [name,text,check]=files(selected)[Number(el.dataset.file)];
+  if(check) return openVac(check,'report');
   $('filename').textContent=name;
   $('report').textContent=text;
   $('preview').showModal();
@@ -731,7 +1092,7 @@ $('menu').onclick=()=>{
 $('scrim').onclick=$('closeMenu').onclick=closeMenu;
 $('expand').onclick=()=>expand(!document.body.classList.contains('expanded'));
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape' && !$('preview').open) {closeMenu();expand(false);}
+  if(e.key==='Escape' && !document.querySelector('dialog[open]')) {closeMenu();expand(false);}
 });
 window.addEventListener('resize',()=>{closeMenu();reveal(selected);});
 // Editing a task never mutates the shared template or any other task's plan.
@@ -753,6 +1114,7 @@ function commitPlan(next,focus) {
   const unaffected=resume===old.step && shared>old.step && old.result!=='pass';
   const updated=unaffected?old:initial(resume);
   if(!unaffected) {
+    retainReports(old,updated,next.slice(0,resume));
     for(const step of next.slice(0,resume)) {
       if(step.kind==='human') updated.notes[step.id]=old.notes[step.id];
     }
@@ -762,7 +1124,7 @@ function commitPlan(next,focus) {
   runs[current]=updated;
   switchTask(current);
   if(focus!==resume) selectNode(focus,false);
-  const message={fail:'验证仍被失败节点阻断',wait:'等待人工验收',pause:'演示已暂停，可以继续'}[status()];
+  const message={inconclusive:'核验待定，可选择演示场景重试',fail:'验证仍被失败节点阻断',wait:'等待人工验收',pause:'演示已暂停，可以继续'}[status()];
   notify(`#${task().id} 已更新 · 保留 ${resume} 个已通过节点 · ${message}`);
 }
 function updateKind(kind,skill) {
@@ -777,10 +1139,20 @@ function updateKind(kind,skill) {
   const choices=templates.filter(t=>t.kind===kind);
   $('skill').replaceChildren(...choices.map(t=>new Option(t.actor.replace('Skill · ',''),t.file)));
   $('skill').value=skill || (kind==='custom'?'performance':choices[0].file);
+  updateSkill();
+  $('execute').disabled=fixed;
+  $('executeLock').hidden=!fixed;
   $('write').disabled=kind==='real';
   $('writeLock').hidden=!$('write').disabled;
   $('write').checked=fixed;
   $('execute').checked=!manual;
+}
+function updateSkill() {
+  const template=templates.find(t=>t.file===$('skill').value);
+  $('vacPolicy').hidden=template.file!=='device-tests';
+  $('skillIssue').hidden=!template.issue;
+  $('skillIssue').textContent=template.issue || '';
+  $('save').disabled=!!template.issue;
   proposeName();
 }
 function proposeName() {
@@ -808,7 +1180,7 @@ function openEditor(index,adding=false) {
   updateKind(step?.kind || 'custom',step?.skill);
   if(step) {
     $('nodeName').value=step.name;
-    $('execute').checked=step.execute;
+    $('execute').checked=step.kind==='code' || step.execute;
     $('write').checked=step.write;
   }
   $('prompt').value=step?.prompt || '';
@@ -818,7 +1190,7 @@ function openEditor(index,adding=false) {
   $('nodeForm').querySelector('.fields').scrollTop=0;
 }
 $('types').onchange=e=>updateKind(e.target.value);
-$('skill').onchange=proposeName;
+$('skill').onchange=updateSkill;
 $('nodeName').oninput=()=>{
   editing.named=!!$('nodeName').value.trim();
   $('nodeName').setCustomValidity('');
@@ -834,8 +1206,9 @@ $('nodeForm').onsubmit=e=>{
   }
   const pos=step?.kind==='code'?0:Number($('position').value);
   const base=templates.find(t=>t.file===$('skill').value);
+  if(base.issue) return;
   const config={name,skill:base.file,prompt:$('prompt').value.trim(),
-    execute:$('execute').checked,write:$('write').checked};
+    execute:base.kind==='code' || $('execute').checked,write:$('write').checked};
   const id=step?.id || 'step-'+(++serial);
   const same=step && Object.keys(config).every(key=>config[key]===step[key]);
   const value=same?step:{...base,...config,id,file:step?.file || base.file+'-'+serial};
@@ -907,11 +1280,12 @@ track.ondrop=e=>{
   commitPlan(next,to);
 };
 
-switchTask(0);
+// Open the chapter dialog example with AC-2 pinned while playback continues.
+switchTask(tasks.findIndex(t=>t.id===4729));
 let previous;
 document.addEventListener('visibilitychange',()=>{previous=undefined;});
 function playbackFrame(now) {
-  if(previous!==undefined && !document.hidden && !$('preview').open && !$('editor').open && !$('newTaskDialog').open && !dragging) {
+  if(previous!==undefined && !document.hidden && !document.querySelector('dialog[open]') && !dragging) {
     advance(Math.min(1,(now-previous)/1000)*Number($('speed').value));
   }
   previous=now;
