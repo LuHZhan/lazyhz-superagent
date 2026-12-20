@@ -1,6 +1,6 @@
 # VaC · 技术实现 · AI
 
-2026-12-20 · 首版方案已确认，尚未编码或联调。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
+2026-12-21 · 本地已接入，真机待联调。下文的伪代码说明职责，函数签名以源码为准。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
 
 ## 本次要验证什么
 
@@ -33,7 +33,7 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
 
 **JSON 字段定义与示例**
 
-示例使用带中文注释的 JSONC，实际传输使用无注释的标准 JSON。`criterion_id` 和 `request` 并列传参仅为演示，正式工具签名待定。一次调用对应一个已确认的验收项。
+示例使用带中文注释的 JSONC，实际传输使用无注释的标准 JSON。Tester 调用 `vac_device(criterion_id, request)`。一次调用对应一个已确认的验收项。
 
 **① Test → Tester · 节点输入节选**
 
@@ -95,7 +95,7 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
 
 **③ VaC 写入 SA 存储 · 单次核验报告（模拟数据）**
 
-步骤的 `ref` 追溯操作和采集依据，`assertions` 按请求中的顺序逐项记录结果。以下是报告内容示例，SA 另行关联固定请求、版本和本次尝试。
+每个 `steps[].ref` 指向一次已完成的步骤记录。`references` 按执行顺序列出原请求、界面树、手势回执和步骤记录，版本与尝试由 SA 绑定。下面以 11 条模拟依据为例，实际数量随采集次数变化。Trace 后续可直接关联这些记录。
 
 ```jsonc
 {
@@ -103,9 +103,9 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
   "criterion_id": "AC-2",             // 与请求绑定的验收项一致
   "result": "fail",                   // 模拟反例，点击成功但弹层仍可见
   "steps": [                          // 按实际顺序关联动作和原始证据
-    {"action": "tap_element", "target": "chapter_entry", "ref": "open-receipt"},
-    {"action": "wait_until_visible", "target": "chapter_dialog", "ref": "dialog-open"},
-    {"action": "tap_outside", "target": "chapter_dialog", "ref": "tap-receipt"}
+    {"action": "tap_element", "target": "chapter_entry", "ref": "step-open"},
+    {"action": "wait_until_visible", "target": "chapter_dialog", "ref": "step-wait"},
+    {"action": "tap_outside", "target": "chapter_dialog", "ref": "step-outside"}
   ],
   "assertions": [                     // 每条声明的断言对应一条结果
     {
@@ -116,8 +116,10 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
       "result": "fail"                // 预期与实测不符
     }
   ],
-  "references": [                     // 逐步证据及最后一次实际观测
-    "open-receipt", "dialog-open", "tap-receipt", "dialog-after"
+  "references": [                     // 本次调用留存的原始依据
+    "request", "entry-tree", "open-receipt", "step-open",
+    "dialog-open", "step-wait", "before-tap", "tap-receipt", "step-outside",
+    "dialog-settling", "dialog-after"
   ]
 }
 ```
@@ -158,7 +160,7 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
 
 `scope` 由 SA 绑定任务、运行、节点尝试、受测版本、设备和权限。Tester 只提供验收项编号、行为列表和预期。节点证据的 `expected`、`observed` 为文字，`references` 指向报告。报告的 `assertions` 保存逐条实测，报告的 `references` 指向原始记录。
 
-**行为清单 · Android 首版提案，待实现**
+**行为清单 · Android 首版，按 Skill 授权开放**
 
 SA 通过 `vac_device` 的工具定义向 Tester 告知本次可用的行为、目标和参数。Tester 可以在同一份 `steps` 中混合排列两类行为，每项都用 `action` 选择函数。高级行为复用基础行为，不能借此扩大设备权限。具体开放的子集由项目和本次授权决定。
 
@@ -188,7 +190,7 @@ SA 通过 `vac_device` 的工具定义向 Tester 告知本次可用的行为、�
 
 **行为与断言分开**　行为清单列出可用能力，具体执行哪些由 `steps` 决定。`expect` 独立声明要核对的结果。仅当验收条件明确需要前后对比时，才在请求中安排相应采集步骤，并由已授权的读取函数使用本次记录。
 
-**已有设备工具**　`device_action` 已有 `tap / swipe / back`。驱动还可按权限复用 `device_status`（连接状态）、`device_ui_tree`（控件树）、`device_screenshot`（截图）和 `device_logs`（日志）。这些底层工具的存在不代表 VaC 已实现。普通设备回执单独不足以证明验收项通过。
+**设备手势暂限 VaC 内部使用**。`TestTools.definitions` 不发布 `device_action`，`TestTools.call` 按相同清单拒绝直调。Skill 的 `tools` 保留底层手势授权，`AndroidDriver` 才能在执行已授权步骤时调用它。Tester 可按授权读取状态、界面树、截图和日志，普通回执不能单独证明通过。
 
 </details>
 
@@ -231,7 +233,7 @@ def run_check(request, scope):
 
 ## 示例 · AC-2 如何得到判定
 
-以下为模拟失败分支。Tester 先用普通工具进入章节列表，然后一次提交第 ② 组请求。`chapter_entry` 和 `chapter_dialog` 都是项目绑定的示例标识，驱动须在当前设备上确认目标。
+以下为模拟失败分支。设备已停在章节列表，Tester 一次提交第 ② 组请求。`chapter_entry` 和 `chapter_dialog` 都是项目绑定的示例标识，驱动须在当前设备上确认目标。
 
 | 行为 | 设备上的操作 | 本次记录 | 证据 ID |
 | --- | --- | --- | --- |
@@ -260,12 +262,12 @@ def run_check(request, scope):
 
 ## 附录 · 按模块查阅伪代码
 
-以下函数用于说明设计，省略通用校验、部分行为函数和系统异常处理。首版尚未接入项目。
+以下伪代码说明设计，省略通用校验、部分行为函数和系统异常处理。真实工具入口见 [TestTools](../../../../sa/verification/tools.py)。
 
 <details>
 <summary>Test · 准备会话、授权工具和绑定设备</summary>
 
-这里提取 `run_pipeline` 和 `run_agent_step` 中需要设备的真实测试分支。Test 负责排队、重置、核对受测版本和退出清理。`preparation_tools` 提供场景准备工具，`authorized_vac_tools` 追加获准的核验工具。VaC 复用本次独占的设备。
+这里提取 `run_pipeline` 和 `run_agent_step` 中需要设备的真实测试分支。Test 负责独占设备，前置清理和实装版本核对为待接入步骤。任一步失败都应在 Tester 启动前停止。`preparation_tools` 只提供已授权的设备观察工具和其他非手势工具，`authorized_vac_tools` 追加获准的核验工具。VaC 复用本次独占的设备。
 
 注册工具时保留节点信息。调用时，`current_attempt_context` 从 SA 查回本次任务和运行，只允许选择已确认清单内的验收项。
 
@@ -273,7 +275,9 @@ def run_check(request, scope):
 # 仅展示 real_test 中 Skill 需要设备的分支，省略建会话和格式自纠
 def run_real_test(run, step, session):
     step_input = build_two_layer_input(run, step)
-    with device_pool.acquire(step.device_id):
+    with device_pool.acquire(step.device_id) as device:
+        clear_test_state(device, step)
+        check_installed_build(device, run.tested_commit)
         tools = preparation_tools(step)
         tools.extend(authorized_vac_tools(step))
         raw = session.run(input=step_input, tools=tools)  # 此处发生工具调用
@@ -299,13 +303,13 @@ def authorized_vac_tools(step):
 <details>
 <summary>Tester · 选择验收项并引用报告</summary>
 
-`choose_criterion` 从固定清单选择一项，`prepare_scene` 只准备测试环境。`design_check` 结合验收条件、开发交接与授权行为生成请求。`call_tool` 等待本次报告，返回后再构建节点输出。
+`choose_criterion` 从固定清单选择一项，`observe_scene` 只读取初始状态。准备场景需要的手势也写入 `steps`。`design_check` 结合验收条件、开发交接与授权行为生成请求。`call_tool` 等待本次报告，返回后再构建节点输出。
 
 ```python
 # 展开同一会话内对一个验收项的核验
 def tester_turn(step_input, call_tool):
     ac = choose_criterion(step_input.acceptance_criteria)
-    prepare_scene(step_input, ac, call_tool)  # 普通工具只准备场景
+    observe_scene(step_input, ac, call_tool)  # 只观察，手势交给 VaC
     request = design_check(ac, step_input.coding_handoff)
     reply = call_tool("vac_device", criterion_id=ac.id, request=request)
 
@@ -465,39 +469,40 @@ class VaCOracle:
 
 `record` 关联 `scope` 和 `plan`。`save_receipt` 与 `save_source` 保存原始依据，`save_step` 返回每步的引用。`finish` 汇总 `ctx.history`、`assertions` 和 `verdict`，把报告与已有依据关联。中止或异常退出时保留已完成的步骤、最后一次操作和终止原因。报告保存失败时不能返回通过。
 
-`parse_step_output` 把会话返回的节点输出解析成 `output`。所有结果先核对节点协议、验收项和引用归属。真实测试声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。
+`parse_step_output` 把会话返回的节点输出解析成 `output`。所有结果先核对节点协议、验收项和引用归属。SA 对真实测试的每种结论都查回已有 VaC 记录。声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。
 
 ```python
 def verify_output(run, step, output):
     validate_node_contract_and_references(run, step, output)
-    if step.role == "real_test" and output.result == "pass":
-        require_vac_evidence(run, step, output)
+    if step.role == "real_test":
+        review_reports(load_vac_records(run, step), output, run.fixed_ac_ids)
 
-def require_vac_evidence(run, step, output):
-    # 按任务、运行、节点、尝试和受测版本查全，不能只查 Tester 挑出的报告
-    reports = load_current_vac_reports(run, step)
-    if not output.evidence or not reports:
-        raise RejectOutput("缺少本次核验依据")
-    for report in reports:
-        if report.result != "pass" or not valid_originals(report, run, step):
-            raise RejectOutput("存在未通过的核验或原始依据不完整")
+def review_reports(records, output, criteria):
+    reports = check_originals_and_collect_reports(records, criteria)
+    if any(r.result == "fail" for r in reports) and output.result != "fail":
+        raise RejectOutput("不能忽略已记录的核验失败")
+    if output.result == "pass" and (not reports or any(r.result != "pass" for r in reports)):
+        raise RejectOutput("本次核验没有全部通过")
     for ev in output.evidence:
-        matched = any(r.criterion_id == ev.criterion_id and r.report_id in ev.references
-                      for r in reports)
-        if not matched:
+        matches = [r for r in reports if r.report_id in ev.references]
+        if any(r.criterion_id != ev.criterion_id for r in matches):
+            raise RejectOutput("报告与验收项不符")
+        if output.result == "pass" and not matches:
             raise RejectOutput("验收项缺少对应的本次报告")
 ```
 
-`valid_originals` 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，异常按节点重试。重试或更换版本后，旧报告只供查阅。
+`check_originals_and_collect_reports` 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，异常按节点重试。重试或更换版本后，旧报告只供查阅。
+
+当前通过必须引用报告。截图或日志仍可说明失败、待定。是否对业务失败也强制要求对应的 VaC 失败报告，待确认。工具故障单独记执行异常，不产生业务判定。
 
 </details>
 
-### 现有代码与待接入位置
+### 现有代码与接入位置
 
-| 现有接入位置 | 待接入的变化 |
+| 现有接入位置 | 接入职责 |
 | --- | --- |
-| [设备工具](../../../../sa/verification/tools.py) | 在 `TestTools.definitions` 和 `TestTools.call` 接入授权工具，复用设备操作能力 |
-| [角色与结果协议](../../../../sa/verification/protocol.py) | 现有 `validate` 尚不接受单独的 VaC 报告。接入后校验报告类型与归属，普通回执不能单独证明通过 |
+| [设备工具](../../../../sa/verification/tools.py) | 按授权发布 `vac_device`，`device_action` 仅供 VaC 内部使用 |
+| [角色与结果协议](../../../../sa/verification/protocol.py) | `validate` 校验举证类型，真实测试通过须引用本次 VaC 报告 |
 | [节点执行](../../../../sa/verification/engine.py) | `execute` 持有设备锁，`_run_agent` 运行会话并提交输出。沿用隔离、中止和超时控制 |
 | [证据存储](../../../../sa/db/verification_dao.py) | 复用 `artifact` 留存依据，`accept` 在保存节点结果和推进前完成核对，区分工具调用成功与业务断言通过 |
 

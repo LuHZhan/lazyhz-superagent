@@ -513,8 +513,8 @@
     <div class="topbar">
       <div class="meta-tags">
         <a class="top-link" href="../overview.human.html">← 返回项目总览</a>
-        <span class="badge badge-ok">本地验证已接入 · VaC 待实现 · 真实模型与设备待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-20</span>
+        <span class="badge badge-ok">本地验证与 VaC 已接入 · 真实模型与设备待联调</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-21</span>
       </div>
       <div class="actions">
         <a class="top-link" href="decision-ac-coverage.html">防漏测决策页</a>
@@ -597,13 +597,14 @@
             <tr><th style="width:18%;">角色</th><th style="width:42%;">可调整项</th><th>固定项或限制</th></tr>
           </thead>
           <tbody>
-            <tr><td><strong>编码测试</strong></td><td>名称、补充指令、执行命令、允许写入指定测试文件（默认关闭，独立于开发写权限）</td><td>首位、类型和平台基础指令固定，不可删除</td></tr>
-            <tr><td><strong>真实测试</strong></td><td>名称、Skill、补充指令、执行命令</td><td>只读仓库（面板禁用文件写入）</td></tr>
+            <tr><td><strong>编码测试</strong></td><td>名称、补充指令、授权测试文件写入（默认关闭）</td><td>首位、类型和平台指令固定，不可删除。执行测试命令必开</td></tr>
+            <tr><td><strong>真实测试</strong></td><td>名称、Skill、补充指令、执行命令</td><td>只读仓库。选择 Skill 时提示缺少的 VaC 配置，旧配置不能启动</td></tr>
             <tr><td><strong>自定义 Agent</strong></td><td>名称、Skill、补充指令、执行命令</td><td>只读仓库（仅首位编码测试可写测试），不可靠 Skill 扩权</td></tr>
             <tr><td><strong>人工验收</strong></td><td>名称、验收说明</td><td>无 Skill 和执行权限，由本人填写真实依据提交结论</td></tr>
           </tbody>
         </table>
-
+        <p class="muted">首版设计已在 Mock 中演示。执行命令必开、Skill 提前提示、设备前置准备和中断写入重置仍待正式接入。</p>
+        <p><strong>在 Mock 里体验</strong>　进入 #4729 的真机测试，切换「前置清理失败」或「实装版本不符」，查看准备记录后点「重新准备」。选中编码测试，点「模拟写入中断」再点「重置并重跑」。演示只改变页面数据。</p>
         <div class="callout callout-warn">
           <strong>正式运行期间禁止修改测试计划：</strong>开始执行后编辑入口锁定为只读；若需调整，必须先中止当前运行，改完再重新启动。Mock 中的“暂停改计划并保留前置结果”仅用于演示界面交互。
         </div>
@@ -611,7 +612,8 @@
 
       <section class="card" id="sec-product-outcomes">
         <h2><span class="num">3</span>需要用户介入的情况 &amp; 完成标准</h2>
-        <div class="callout" id="sec-product-vac">选用真实测试后，节点内的 <strong>VaC（验证即代码，待接入）</strong> 将独立核对实际结果，用户无需另加节点。<div class="link-row"><a class="link-btn" href="../vac/overview.human.html#product">查看核验示例 →</a></div></div>
+        <div class="callout" id="sec-product-vac">选用真实测试后，节点内的 <strong>VaC（验证即代码）</strong> 独立核对实际结果，用户无需另加节点。普通设备工具暂时仅供观察，手势由 VaC 执行。<div class="link-row"><a class="link-btn" href="../vac/overview.human.html#product">查看核验示例 →</a></div></div>
+        <p><strong>如何分辨失败原因</strong>　动作已执行但弹层仍可见，业务未通过。找不到目标、缺少判定条件时显示待定。设备断开或设备上的应用版本不符时记执行异常，保留排障信息。</p>
         <div class="grid-2">
           <div class="box">
             <h3>四类介入情况</h3>
@@ -649,12 +651,12 @@
           <ul>
             <li><strong>流程编排</strong>。编码测试固定在首位，真实测试、自定义 Agent 和人工验收按需配置。用户确认计划和验收清单后，SA 锁定计划，按顺序逐个派发节点。</li>
             <li><strong>节点隔离</strong>。每个 Agent 使用独立会话，接收固定任务信息和前序交接材料。仅首位编码测试可按授权写入测试文件，后续节点只读同一受测版本。</li>
-            <li><strong>并发与资源管理</strong>。不同 Task 的编码测试可在独立容器中并行执行。共享设备按实例排队独占，使用前重置环境并核对版本，结束或中止后清理并释放。</li>
+            <li><strong>并发与资源管理</strong>。不同任务的编码测试可独立运行。SA 独占设备后先清理测试状态，再核对实装版本，准备成功才启动 Tester。</li>
             <li><strong>防作弊与防漏测</strong>。各节点只能用本阶段的实测记录举证，并列出未覆盖项。所有必需节点通过、整条链路的有效证据覆盖全部验收项后，SA 才标记验证完成。</li>
-            <li><strong>状态与恢复</strong>。SA 用 SQLite 事务保存节点结果和下一步状态。中断后保留已完成节点的有效结果，从异常节点开头重试。</li>
+            <li><strong>中断后重跑</strong>。保留已通过节点和原始记录。编码测试写入中断时只重置本次可归属的改动，从节点开头重跑。</li>
           </ul>
-          <p id="sec-arch-vac" style="margin-bottom:6px;"><strong>核心亮点 · VaC（Verification as Code，验证即代码）</strong> <span class="muted">待实现</span></p>
-          <p>在真实测试节点中，Tester 描述要做的操作和预期结果，SA 负责实际执行、独立判定并保存证据。例如，点击回执只能说明操作已发送，还要检查弹窗是否真的关闭。</p>
+          <p id="sec-arch-vac" style="margin-bottom:6px;"><strong>核心亮点 · VaC（Verification as Code，验证即代码）</strong> <span class="muted">本地已接入</span></p>
+          <p>在真实测试节点中，Tester 描述要做的操作和预期结果，SA 负责实际执行、独立判定并保存证据。真实测试和自定义 Agent 均不能直接调用 <code>device_action</code>。只有真实测试节点能通过 <code>vac_device</code> 请求已授权的手势。</p>
           <div class="link-row"><a class="link-btn" href="../vac/overview.human.html#architecture">查看 VaC 独立模块 →</a></div>
         </div>
         <p class="muted">目标架构 · 四类节点按已确认的计划逐个执行。虚线表示可选的 Trace 观察。</p>
@@ -687,10 +689,10 @@
             <path d="M550 102 V122" fill="none" stroke="var(--accent)" stroke-width="1.7" marker-end="url(#arrow-main)"/>
             <rect x="8" y="125" width="208" height="68" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
             <text x="112" y="156" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">编码测试 · 首位</text>
-            <text x="112" y="178" font-size="13" text-anchor="middle" class="svg-muted">项目测试框架出具报告</text>
+            <text x="112" y="178" font-size="13" text-anchor="middle" class="svg-muted">必跑测试命令，写入另授权</text>
             <rect x="227" y="125" width="208" height="68" rx="11" fill="var(--accent-soft)" stroke="var(--accent-border)" stroke-width="1.5"/>
             <text x="331" y="156" font-size="16" text-anchor="middle" fill="var(--accent)" font-weight="700">真实测试 · 可选</text>
-            <text x="331" y="178" font-size="13" text-anchor="middle" class="svg-muted">选用后必须经过 VaC</text>
+            <text x="331" y="178" font-size="13" text-anchor="middle" class="svg-muted">清理 → 核对版本 → VaC</text>
             <rect x="446" y="125" width="208" height="68" rx="11" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
             <text x="550" y="156" font-size="16" text-anchor="middle" class="svg-label" font-weight="700">自定义 Agent · 可选</text>
             <text x="550" y="178" font-size="13" text-anchor="middle" class="svg-muted">按授权工具提供依据</text>
@@ -825,7 +827,7 @@ SA 核验本步结论与真实依据并落盘
             <h3>节点级进度存储、重启恢复与轻量重试</h3>
             <ul>
               <li><strong>SQLite 事务落盘</strong>：主体 SQLite 按节点保存计划、状态、受测 commit 与输入输出；本步结果与下步就绪在同一事务提交后再启动下游，等待模型与命令不占事务。</li>
-              <li><strong>节点级恢复（不断点续测）</strong>：<strong>不提供节点内断点续测</strong>。中途中断或重启后，已完成的前置节点结果保留（不重跑整链）；中断时正在跑的节点直接标为中断/异常，继续时从该节点开头重跑（首位编码测试重跑前先清掉未提交的半成品测试改动）。</li>
+              <li><strong>重置并重跑</strong>　保留已通过的前置节点。编码测试写入中断时，按最后确认的受测版本重置本次未完成的测试改动，从节点开头重跑。归属不明时停止，保留开发修改与已确认的测试提交。</li>
               <li><strong>轻量容错动作</strong>：支持中止当前运行（Cancel）、原地重试异常节点（Retry），以及模型输出缺字段等格式错误时的有限次自动纠错（如 1 次，仍失败再记执行异常）。</li>
             </ul>
           </div>
@@ -834,8 +836,8 @@ SA 核验本步结论与真实依据并落盘
             <ul>
               <li><strong>代码隔离与外部能力分离</strong>：源码读取仍走禁网只读 Docker 隔离；操作真机、MuMu 模拟器或外部测试服走 SA 注册的<strong>受控测试工具桥接</strong>，不给代码容器开网或提权，Skill 也不能扩权。</li>
               <li><strong>共享资源串行排队</strong>：多任务代码测试保持并发；但访问真机、模拟器、测试账号等共享有状态外部资源时，按设备/环境 ID 串行排队，一次只给一个任务用。</li>
-              <li><strong>共享环境重置（待实现）</strong> 取得独占使用权后重置环境并核对版本。完成、中止或异常时保存证据，清理后再释放。重置或清理失败的设备暂停分配，恢复后才能复用。</li>
-              <li><strong>Trace 可选观察</strong>：证据与进度归 SA 主体保存，卸载或关闭 Trace 不影响测试推进与证据查阅。</li>
+              <li><strong>前置清理与版本核对（待接入）</strong>　仅清理授权测试范围内的上次会话和临时状态。对照本次提交的构建记录，核对设备上实际安装的应用。失败时不启动 Tester。退出时保存记录并释放占用，测试后自动清理后续再做。</li>
+              <li><strong>Trace 回看</strong>　SA 逐条保存请求、控件树、动作回执、步骤和报告。后续 Trace 可串起这些依据。关闭 Trace 仍可复核，回看不会操作设备。</li>
             </ul>
           </div>
         </div>
@@ -861,12 +863,16 @@ SA 核验本步结论与真实依据并落盘
             <div class="qa-answer">可以。节点需声明哪些项未覆盖，并为本步通过项提供有效依据。最终缺少任何固定验收项的证据，SA 都会阻止完成。编号齐全也不代表检查已充分表达业务要求。</div>
           </details>
           <details class="qa-item">
-            <summary><span class="qa-q">Q4</span><span>多个任务共用一台模拟器，怎么避免互相影响？</span></summary>
-            <div class="qa-answer">编码测试可在独立容器中并行。需要同一设备的节点排队独占，使用前重置环境并确认版本，退出时清理。重置或清理失败的设备暂停分配。</div>
+            <summary><span class="qa-q">Q4</span><span>如何确保真机测的是本次修改？</span></summary>
+            <div class="qa-answer">前置清理只能消除上一轮留下的状态。SA 还要用构建记录把受测提交和安装包对应起来，再核对设备上的实装版本。若仓库是新提交、手机仍装旧包，或没有记录可核对，都应停在准备阶段。</div>
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">Q5</span><span>服务中断、代码变更和查看历史分别怎么处理？</span></summary>
             <div class="qa-answer">重启后先核对资源归属。已完成且仍有效的节点保留，从中断节点开头重试。版本变化后重验受影响的结果，不能沿用旧证据。查看历史只读取记录，不会再次操作设备。</div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q6</span><span>VaC 调用成功，为什么测试还会失败？</span></summary>
+            <div class="qa-answer">点击动作有回执，弹层却仍然可见，说明 VaC 完成了核验，业务预期没有满足。Tester 上报对应验收项、预期、实测和报告编号。设备断线要说明中断原因，不能据此让 Worker 改代码。是否要求所有业务失败都必须有对应的失败报告，待确认。</div>
           </details>
         </div>
       </section>
@@ -878,21 +884,18 @@ SA 核验本步结论与真实依据并落盘
 
       <section class="card" id="sec-impl-pseudocode">
         <h2><span class="num">1</span>核心架构实现伪代码（语言无关骨架）</h2>
-        <p class="muted" id="sec-impl-vac">以下为节点执行伪代码。现有设备工具可提供原始回执。第 ② 步展开 Test 与 VaC 的交接，第 ③ 步核对提交结果。VaC 工具与报告校验待实现。</p>
+        <p class="muted" id="sec-impl-vac">以下为节点执行伪代码。普通设备工具只提供观察记录。第 ② 步展开 Test 与 VaC 的交接，第 ③ 步核对提交结果。</p>
         <div class="link-row"><a class="link-btn" href="../vac/overview.human.html#implementation">查看 VaC 伪代码与 5 组 JSON 定义 →</a></div>
 
         <h3 style="margin:12px 0 6px; font-size:15px;">① 有序串行管道（<code>TestPipeline</code>）与三段式事务推进</h3>
         <pre><code data-lang="python"># 核心数据结构：有序节点列表（SA 统一按顺序派活，节点彼此不持有下一步）
 TestPlan  = { task_id, tested_commit, steps: list[StepConfig], locked: bool }
-StepState = { step_id, attempt_id, status, result, covered_ac }
+StepState = { step_id, attempt_id, status, result, covered_ac, reset_requested }
 
 def run_pipeline(run):
     for step in run.plan.steps:
         if step.status == "completed" and step.result == "pass":
             continue                             # 节点级恢复：已完成的前置步直接跳过
-
-        if step.role == "coding_test":
-            clean_uncommitted_test_files(run)    # 重跑前清掉未提交半成品，回到交接 commit
 
         if step.role == "human":
             with sqlite.transaction():
@@ -904,9 +907,13 @@ def run_pipeline(run):
             mark_step_running(run, step)
 
         # 【事务外执行（几分钟，绝不锁数据库）】：组装两层输入并运行测试节点
+        if step.role == "coding_test" and step.reset_requested:
+            reset_owned_test_writes(step, run.tested_commit)  # 仅重置可归属写入，归属不明则停止
         step_input = build_two_layer_input(run, step)
         if step.requires_device:
-            with device_pool.acquire(step.device_id):   # 按资源需求独占，入场重置，退出清理
+            with device_pool.acquire(step.device_id) as device:
+                clear_test_state(device, step)                # 仅清理测试会话及授权范围内的临时状态
+                check_installed_build(device, run.tested_commit)  # 未匹配则记执行异常
                 output = run_agent_step(step, step_input)
         else:
             output = run_agent_step(step, step_input)   # 编码测试等无共享设备节点直接跑
@@ -945,11 +952,11 @@ def run_pipeline(run):
     if step.role == "coding_test":
         if step.write_paths:
             tools.append(test_write_tool(step.write_paths))
-        tools.append(docker_exec_tool(network=False))        # 禁网 Docker 容器跑单测
+        tools.append(test_exec(network=False))                # 编码测试必开，限定在禁网容器内
     if step.requires_device:
-        tools.append(host_device_tool(step.device_id))       # 普通工具用于准备场景
+        tools.extend(authorized_device_reads(step))          # 仅发布已授权的只读设备工具
     if step.role == "real_test":
-        tools.extend(authorized_vac_tools(step))             # VaC 设计，按授权提供核验入口
+        tools.extend(authorized_vac_tools(step))             # 按授权提供核验入口
 
     # 3) 执行测试；每次真实工具调用自动生成本步回执编号（tool-call-xx）存入库中
     raw = session.run(input=step_input, tools=tools)
@@ -978,7 +985,7 @@ def run_pipeline(run):
 # 展开同一会话内对一个验收项的核验
 def tester_turn(step_input, call_tool):
     ac = choose_criterion(step_input.acceptance_criteria)
-    prepare_scene(step_input, ac, call_tool)  # 普通工具只准备场景
+    observe_scene(step_input, ac, call_tool)  # 只观察，手势交给 VaC
     request = design_check(ac, step_input.coding_handoff)
     reply = call_tool("vac_device", criterion_id=ac.id, request=request)
 
@@ -989,7 +996,7 @@ def tester_turn(step_input, call_tool):
         "references": [reply.report_id]
     }
     return build_step_output(step_input, result=reply.result, evidence=[evidence])</code></pre>
-        <div class="callout">模拟失败分支中，<code>vac-report-02</code> 记录 AC-2 点击空白处后弹层仍可见。照实提交时保存失败并停止推进。若 Tester 改报通过，<code>require_vac_evidence</code> 会查回本次尝试和受测版本的全部判定与原始依据，拒绝这份输出。</div>
+        <div class="callout">模拟失败分支中，<code>vac-report-02</code> 记录 AC-2 点击空白处后弹层仍可见。照实提交时保存失败并停止推进。若 Tester 改报通过，<code>review_reports</code> 会查回本次尝试和受测版本的全部判定与原始依据，拒绝这份输出。</div>
 
         <h3 style="margin:16px 0 6px; font-size:15px;">③ 单步收卷检查（<code>verify_output</code>）与链尾总对账（<code>check_all_ac_covered</code>）</h3>
         <pre><code data-lang="python">def verify_output(run, step, output):
@@ -1010,8 +1017,8 @@ def tester_turn(step_input, call_tool):
                 or rec.commit_id != run.tested_commit):  # 必须是当前这版代码
                 raise RejectOutput("证据归属不合法或伪造")
 
-    if step.role == "real_test" and output.result == "pass":
-        require_vac_evidence(run, step, output)              # 逐项核对本次 VaC 判定，拒绝空证据
+    if step.role == "real_test":
+        review_reports(load_vac_records(run, step), output, run.fixed_ac_ids)
 
 def check_all_ac_covered(run):
     # 把所有已通过步骤“有真凭实据查过”的验收项拼成合集
@@ -1102,7 +1109,7 @@ def retry_step(run, step_id):
 }</code></pre>
 
         <h3 style="margin:16px 0 6px; font-size:15px;">阶段输出（当前测试节点 → SA）</h3>
-        <p class="muted">以下为真实测试接入 VaC 后的示例。现有协议尚不支持只引用 VaC 报告。前序节点已测 AC-1 和 AC-3，本节点只测 AC-2「点击空白处关闭弹层」。此处展示模拟失败分支。</p>
+        <p class="muted">以下为真实测试引用 VaC 报告的示例。前序节点已测 AC-1 和 AC-3，本节点只测 AC-2「点击空白处关闭弹层」。此处展示模拟失败分支。</p>
         <pre><code data-lang="jsonc">{
   "result": "fail",                // 模拟失败分支，当前节点只核验 AC-2
   "description": "在真机上点击章节详情弹层外的空白处",  // 本节点实际测试范围
@@ -1179,7 +1186,7 @@ def retry_step(run, step_id):
             <h3>节点级 SQLite 事务与重启恢复</h3>
             <ul>
               <li><strong>事务边界</strong>：本步已接受结果与下步就绪状态在同一 SQLite 事务内提交后再启动下游；等待模型与工具不占事务。</li>
-              <li><strong>不断点续测</strong>：重启读取持久进度，保留已完成前置步；中断时处于 <code>running</code> 的节点直接标为 <code>failed_execution</code>，重跑时从该步开头执行（首位编码测试重跑前清理工作区未提交半成品，还原至开发交接 commit）。</li>
+              <li><strong>重置并重跑</strong>　运行中断记为 <code>failed_execution</code>。编码测试重跑前，只重置该次可归属的写入。若没有已确认的测试提交，以开发交接版本为基线。出现不明提交或外部修改时阻断重置。</li>
             </ul>
           </div>
         </div>
@@ -1217,16 +1224,17 @@ role = "mobile"
 test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts"]</code></pre>
           </div>
           <div style="min-width:0;">
-            <h3 style="margin:0 0 6px; font-size:14.5px;">Skill 配置示例（<code>SKILL.md</code>）</h3>
+            <h3 style="margin:0 0 6px; font-size:14.5px;">Skill 设备权限节选（<a href="../../../../examples/verification-skills/android-dialog/SKILL.md">完整示例</a>）</h3>
+            <p class="muted">以下只列设备权限。真实测试还需声明 <code>vac</code> 目标和行为。选择时提示缺项，启动时由 SA 校验。编码测试固定 <code>execute=true</code>，写入单独授权。</p>
             <pre><code data-lang="yaml">---
 id: mumu-app-verification
 name: MuMu 真机交互验证
 roles: [real_test, custom]
 requires_device: true         # 显式触发共享设备排队
 device_type: android_mumu
-tools: [device_status, device_screenshot, device_action, device_logs]
+tools: [device_status, device_screenshot, device_ui_tree, device_action, device_logs]
 ---
-# 正文：注入到节点会话的检查方法与步骤说明</code></pre>
+# 正文：注入到节点会话的检查方法与步骤说明</code></pre><p class="muted">真实测试还需配置 <code>vac</code> 的行为和目标。<code>device_action</code> 只授权 VaC 驱动，SA 暂不向测试会话发布该工具，直接调用也会被拒绝。</p>
           </div>
         </div>
 
