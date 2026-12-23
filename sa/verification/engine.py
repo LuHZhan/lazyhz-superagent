@@ -1,34 +1,145 @@
 """TaskService 的串行验证入口。SQLite 只覆盖领取与提交，不包裹外部执行。"""
 
 import json
+import logging
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import asdict
 from tempfile import TemporaryDirectory
 
 from ..db import verification_dao as dbs
 from ..db.store import identifier
+from ..errors import BackendError
+from ..execution.docker import DockerExecutor
 from ..observability import safe_emit
+from ..tasks.permissions import config_identity
 from ..workers.worker import Workers
+from . import mumu
+from .plans import DEVICE_FIELDS, RepositoryPlans, selections
 from .protocol import build_prompt, check, encode, nonempty, plan, skills
-from .tools import Device, TestTools
+from .tools import TestTools
 from .workspace import candidates, describe_paths
+
+logger = logging.getLogger(__name__)
+DEVICE_PLAN_REQUIRED = "真实测试和设备观察需要仓库方案，请切换方案或移除需要设备的节点"
 
 
 class Verification:
-    def __init__(self, service, root, workspace, serial=None):
+    def __init__(self, service, root, workspace):
+        """为本地服务建立验证执行器并回收中断的设备资源。
+
+        Args:
+            service: 任务服务。
+            root: Skill 目录。
+            workspace: 已授权的工作区工具。
+        """
         self.service, self.store = service, service.store
         self.workspace, self.root = workspace, root
-        self.device = Device(serial)
+        self.plans = RepositoryPlans(root, service.workspaces, workspace, self._busy_instances)
         self.guard = threading.Lock()
         self.active = {}
         self.writes = {}
         self.closed = False
+        self.instances = {}
+        self.waiting = set()
+        if workspace is not None and isinstance(workspace.executor, DockerExecutor):
+            mumu.recover(workspace.executor)
+
+    def _busy_instances(self) -> set:
+        """读取此时已取得设备锁的实例，不将等待者计为占用者。
+
+        Returns:
+            执行端使用的管理程序路径与实例编号组合。
+        """
+        with self.guard:
+            return {key for key, gate in self.instances.items() if gate.locked()}
+
+    def _scope(self, db, task_id):
+        """获取当前任务已经批准读取的仓库。
+
+        Args:
+            db: 当前事务。
+            task_id: 任务编号。
+
+        Returns:
+            项目 ID 和可选的仓库配置。
+        """
+        task = dbs.task_row(db, task_id)
+        workspaces = self.service.workspaces
+        project = workspaces.source_projects.get(task["source_instance"])
+        catalog = workspaces._repositories(task)
+        repos = {}
+        for key, row in dbs.ready_repositories(db, task).items():
+            repo = catalog.get(key)
+            grant = {"access": "read", "decision": row["granted_decision"]}
+            if (repo and row["granted_access"] and row["config"] == config_identity(repo)
+                    and workspaces._permitted(db, task, repo, grant)):
+                repos[key] = repo
+        return project, repos
+
+    def select_plans(self, task_id, groups, revision):
+        """保存按仓库分组的选择，空选择不会创建验证运行。
+
+        Args:
+            task_id: 任务编号。
+            groups: 有序的仓库与方案选择。
+            revision: 用户开始编辑时的计划版本。
+
+        Raises:
+            ValueError: 权限、方案或草稿版本失效。
+        """
+        with self.store.transaction() as db:
+            dbs.ensure_editable(db, task_id)
+            scope = self._scope(db, task_id)
+        check(type(revision) is int, "缺少计划版本")
+        steps = self.plans.resolve(*scope, groups)
+        with self.store.transaction() as db:
+            check(scope == self._scope(db, task_id), "任务仓库已变化，请刷新")
+            dbs.save_plan(db, task_id, steps, revision)
+
+    @staticmethod
+    def _paths(repos, steps):
+        """每组的测试写入开关只作用于本仓库。
+
+        Args:
+            repos: 已交接的仓库。
+            steps: 有序验证节点。
+
+        Returns:
+            仓库对应的实际写入范围。
+        """
+        if not steps:
+            return []
+        if "repository_id" not in steps[0]:
+            return describe_paths(repos, steps[0]["write"])
+        rows = []
+        for step in steps:
+            key = step["repository_id"]
+            if step["role"] == "coding_test" and key in repos:
+                rows.extend(describe_paths({key: repos[key]}, step["write"]))
+        return rows
 
     def view(self, task_id, run_id=None):
+        """组装任务验证视图，历史记录沿用冻结配置。
+
+        Args:
+            task_id: 任务编号。
+            run_id: 指定历史运行，缺省时展示当前计划。
+
+        Returns:
+            工作台需要的计划、运行和证据信息。
+        """
         with self.store.transaction() as db:
             data = dbs.snapshot(db, task_id, run_id)
             row = dbs.latest(db, task_id)
+            scope = self._scope(db, task_id) if not run_id and not data["locked"] else None
+        data["project"] = scope[0] if scope else None
+        data["choices"] = self.plans.choices(*scope) if scope else []
+        data["selections"] = selections(data["steps"])
         run = data["run"]
+        if run and run["status"] == "running" and run["attempts"]:
+            with self.guard:
+                run["waitingDevice"] = run["attempts"][-1]["id"] in self.waiting
         if run and run["status"] == "verified" and not run["stale"]:
             try:
                 check(row["id"] == run["id"], "历史验证")
@@ -37,27 +148,32 @@ class Verification:
                 run["stale"] = True
         if run_id is None and (not run or (run["stale"] and not data["locked"])):
             steps = data["steps"]
+            if not steps:
+                return data | {"prompts": {}, "testPaths": []}
             catalog = skills(self.root) if any(s.get("skill") for s in steps) else {}
             data["prompts"] = {s["id"]: build_prompt(s, catalog) for s in steps if s["role"] != "human"}
             with self.store.transaction() as db:
                 task = dbs.task_row(db, task_id)
                 try:
-                    repos = candidates(self.workspace, db, task)
+                    selected = [g["repository_id"] for g in data["selections"]]
+                    repos = candidates(self.workspace, db, task, selected or None)
                 except (ValueError, OSError) as error:
                     # 开发尚未交接或授权已变化时，仍可查看配置，不读取工作区。
                     data["pathNotice"] = str(error) if isinstance(error, ValueError) else "暂时无法读取任务工作区"
                     catalog = self.service.workspaces._repositories(task)
-                    data["testPaths"] = [dict(id=k, patterns=list(catalog[k].test_paths), directories=[], writable=False)
-                                         for k in dbs.ready_repositories(db, task) if k in catalog]
+                    data["testPaths"] = [
+                        {"id": k, "patterns": list(catalog[k].test_paths), "directories": [], "writable": False}
+                        for k in dbs.ready_repositories(db, task) if k in catalog
+                    ]
                 else:
-                    data["testPaths"] = describe_paths(repos, steps[0]["write"])
+                    data["testPaths"] = self._paths(repos, steps)
         return data
 
     def verified_candidate(self, task_id):
         """只向交付方提供仍有效的版本和验证引用，不执行交付。"""
         run = self.view(task_id)["run"]
         check(run and run["status"] == "verified" and not run["stale"], "当前版本尚未验证通过")
-        return dict(task_id=task_id, verification_run_id=run["id"], repositories=run["commits"])
+        return {"task_id": task_id, "verification_run_id": run["id"], "repositories": run["commits"]}
 
     def read_artifact(self, task_id, key):
         with self.store.transaction() as db:
@@ -69,11 +185,24 @@ class Verification:
         Returns:
             可在工作台选择的 Skill 元数据。
         """
-        return [{k: v for k, v in entry.items() if k not in ("body", "vac")} for entry in skills(self.root).values()]
+        return [{k: entry[k] for k in ("id", "name", "roles", "tools", "requires_device")}
+                for entry in skills(self.root).values() if entry["enabled"]]
 
     def save_plan(self, task_id, steps, revision=None):
+        """仅更新已有的旧版独立计划，新任务通过仓库方案选择节点。
+
+        Args:
+            task_id: 任务编号。
+            steps: 旧版自定义步骤。
+            revision: 当前计划版本。
+
+        Raises:
+            ValueError: 没有可编辑的旧计划或节点配置无效。
+        """
         clean = plan(steps, skills(self.root))
         with self.store.transaction() as db:
+            saved, _ = dbs.get_plan(db, task_id)
+            check(saved and not selections(saved), "请通过仓库方案调整本次选择")
             dbs.save_plan(db, task_id, clean, revision)
 
     def save_criteria(self, task_id, items, confirm=False, revision=None):
@@ -88,8 +217,10 @@ class Verification:
             check(not self.closed, "后台已停止")
             self.active[attempt] = registry
         try:
-            task = dict(id=task_id, workerId=identifier(), assignmentId=attempt, runId=attempt,
-                        issue=task_id, title="任务验证", verificationPrompt=prompt)
+            task = {
+                "id": task_id, "workerId": identifier(), "assignmentId": attempt, "runId": attempt,
+                "issue": task_id, "title": "任务验证", "verificationPrompt": prompt,
+            }
             yield registry.get(task), task
         finally:
             with self.guard:
@@ -121,46 +252,126 @@ class Verification:
                     result = worker.execute(task, content[offset:offset+48000], lambda *_: None)
                     check(result.kind == "result" and nonempty(result.text), "摘要无效")
                     pieces.append(result.text)
-        except Exception:
+        except (BackendError, OSError, ValueError):
             error = "摘要未生成，请按记录 ID 查看完整原文"
         summary = None if error else "\n".join(pieces)
         with self.store.transaction() as db:
             self.bound(db, task_id, attempt, "running")
             dbs.save_summary(db, attempt, ref, summary, error)
-        return dict(summary=summary, summary_error=error, id=ref, length=len(content))
+        return {"summary": summary, "summary_error": error, "id": ref, "length": len(content)}
 
-    def start(self, task_id, expected_revision=None, expected_plan=None):
-        """绑定开发交接。慢速 Git 操作前后复核计划、授权及任务输入。"""
+    def preview_commits(self, task_id):
+        """确认前读取所选仓库的版本，不启动 Worker 或创建运行。
+
+        Args:
+            task_id: 任务编号。
+
+        Returns:
+            受测版本、草稿版本号、未选仓库和当前被占用的设备。
+
+        Raises:
+            ValueError: 计划为空、未交接或工作区状态无效。
+        """
+        with self.store.transaction() as db:
+            last = dbs.latest(db, task_id)
+            if not last or last["status"] != "inconclusive":
+                dbs.ensure_editable(db, task_id)
+            steps, revision = dbs.get_plan(db, task_id)
+            groups = selections(steps)
+            check(groups, "请先选择仓库方案")
+            scope = self._scope(db, task_id)
+            keys = [group["repository_id"] for group in groups]
+            repos = candidates(self.workspace, db, dbs.task_row(db, task_id), keys)
+        frozen = self.plans.confirmed_steps(*scope, steps)
+        busy = self.plans.preview_resources(frozen)
+        return {"commits": {key: repos[key].head() for key in keys}, "planRevision": revision,
+                "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}
+
+    def start(self, task_id, expected_revision=None, expected_plan=None, expected_commits=None,
+              *, clarify_run_id=None, clarification=""):
+        """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
+
+        Args:
+            task_id: 当前任务。
+            expected_revision: 已确认的验收清单版本。
+            expected_plan: 已确认的计划版本。
+            expected_commits: 分仓库确认页展示的受测版本。
+            clarify_run_id: 需要补充说明的待定运行。
+            clarification: 带给新一轮各节点的澄清。
+
+        Returns:
+            新建的验证运行 ID。
+
+        Raises:
+            ValueError: 计划、授权、版本或交接条件不再满足。
+        """
         def capture(db):
-            dbs.ensure_editable(db, task_id)
+            previous = dbs.latest(db, task_id)
+            if previous and previous["status"] == "inconclusive":
+                check(previous["id"] == clarify_run_id and nonempty(clarification) and len(clarification) <= 12000,
+                      "请为当前待定验证补充说明，限 12000 字")
+            else:
+                check(clarify_run_id is None and not clarification, "待定验证已变化，请刷新")
+                dbs.ensure_editable(db, task_id)
             task = dbs.task_row(db, task_id)
             items, revision, confirmed = dbs.criteria(db, task_id)
             check(confirmed, "请先确认验收清单")
             handoff = dbs.development_message(db, task_id)
-            return (dbs.get_plan(db, task_id), items, revision, candidates(self.workspace, db, task),
-                    dbs.requirement(db, task), handoff[0] if handoff else "", self.service.materials.view(db, task_id))
+            steps, version = dbs.get_plan(db, task_id)
+            check(steps, "未选择测试方案，不启动验证")
+            scope = self._scope(db, task_id)
+            selected = [g["repository_id"] for g in selections(steps)]
+            check(selected or not any(s["role"] == "real_test" for s in steps), DEVICE_PLAN_REQUIRED)
+            repos = candidates(self.workspace, db, task, selected or None)
+            return ((steps, version), items, revision, repos, scope,
+                    dbs.requirement(db, task), handoff, self.service.materials.view(db, task_id))
 
         with self.store.transaction() as db:
             captured = capture(db)
-        (steps, version), items, revision, repos, source, handoff, materials = captured
+        (steps, version), items, revision, repos, scope, source, handoff, materials = captured
         check(expected_revision in (None, revision) and expected_plan in (None, version), "验收清单或计划已变化，请刷新")
-        frozen = plan(steps, skills(self.root), freeze=True)
+        groups = selections(steps)
+        if groups:
+            frozen = self.plans.confirmed_steps(*scope, steps)
+            check(expected_commits is not None, "请先核对所选仓库的受测版本")
+            for step in frozen:
+                if step.get("tools"):
+                    step["runtime"] = mumu.freeze(self.root.parent, step, self.workspace.executor)
+        else:
+            frozen = plan(steps, skills(self.root), freeze=True)
+            self._check_device_plan(frozen)
         self.workspace.executor.stop_task(task_id)
         commits = {k: repo.head() for k, repo in repos.items()}
+        check(expected_commits is None or expected_commits == commits, "受测版本已变化，请重新确认")
         patches = {k: repo.diff(commits[k]) for k, repo in repos.items()}
         check(any(patches.values()), "没有已提交的候选改动，请先完成开发交接")
         run_id = identifier()
-        with self.store.transaction() as db:
+        with self.plans.edit_lock, self.store.transaction() as db:
+            self._check_resources(frozen)
             check(captured == capture(db), "任务或计划已变化，请刷新后重新启动")
+            if clarify_run_id:
+                dbs.finish_inconclusive(db, clarify_run_id)
             dbs.create_run(db, run_id, task_id, version, revision, frozen, commits)
             run = dbs.latest(db, task_id)
-            refs = [dbs.artifact(db, run, None, "coding_patch", f"{k}\n{patch}") for k, patch in patches.items() if patch]
-            context = dict(**source, task_id=task_id, acceptance_criteria=items,
-                           test_paths=describe_paths(repos, frozen[0]["write"]),
-                           paths={k: repo.patterns for k, repo in repos.items()},
-                           attachments=[m["id"] for m in materials if m["status"] == "ready"],
-                           coding_handoff=dict(description="开发任务分支已交接", artifacts=refs, summary=handoff))
+            refs = {k: dbs.artifact(db, run, None, "coding_patch", f"{k}\n{patch}",
+                                    repository=k if groups else None) for k, patch in patches.items() if patch}
+            context = {
+                **source, "task_id": task_id, "acceptance_criteria": items, "patches": refs,
+                "skipped": [k for k in scope[1] if k not in repos],
+                "test_paths": self._paths(repos, frozen),
+                "paths": {k: repo.patterns for k, repo in repos.items()},
+                "attachments": [m["id"] for m in materials if m["status"] == "ready"],
+                "coding_handoff": {"description": "开发任务分支已交接", "artifacts": list(refs.values()),
+                                   "summary": handoff["text"] if handoff else ""},
+            }
+            if handoff:
+                # 补测可以推进受测版本。Chat 保留启动验证时的提交。
+                context["chat_handoff"] = {"message_id": handoff["id"], "commits": commits}
+            if clarify_run_id:
+                context["clarification"] = {"message_id": identifier(), "text": clarification.strip()}
             dbs.start_steps(db, task_id, run_id, context)
+        safe_emit(self.service.trace, "verification.run.started", task_id=task_id, run_id=run_id,
+                  data={"repositories": list(commits), "stepCount": len(frozen), "status": "running"})
         return run_id
 
     @staticmethod
@@ -172,9 +383,23 @@ class Verification:
         return run, step
 
     def verify_version(self, task_id, run):
+        """核对本次验证涉及的仓库及其最新受测版本。
+
+        Args:
+            task_id: 任务编号。
+            run: 本次验证运行。
+
+        Returns:
+            仍匹配的候选仓库。
+
+        Raises:
+            ValueError: 仓库授权失效或受测版本已改变。
+        """
+        expected = json.loads(run["repo_commits_json"])
+        grouped = json.loads(run["plan_snapshot_json"])[0].get("repository_id")
         with self.store.transaction() as db:
-            repos = candidates(self.workspace, db, dbs.task_row(db, task_id))
-        check({k: repo.head() for k, repo in repos.items()} == json.loads(run["repo_commits_json"]),
+            repos = candidates(self.workspace, db, dbs.task_row(db, task_id), expected if grouped else None)
+        check({k: repo.head() for k, repo in repos.items()} == expected,
               "受测 commit 已改变，请中止并重新验证")
         return repos
 
@@ -182,38 +407,181 @@ class Verification:
         with self.store.transaction() as db:
             return dbs.claim_step(db)
 
+    @contextmanager
+    def _reserve(self, job, config):
+        """按实例互斥，等待期间仍能响应任务中止。
+
+        Args:
+            job: 已领取的尝试。
+            config: 冻结的节点参数。
+
+        Yields:
+            设备独占时间段，非设备节点直接继续。
+        """
+        runtime = config.get("runtime")
+        if not runtime:
+            yield
+            return
+        key = (runtime["manager"].casefold(), runtime["index"])
+        with self.guard:
+            gate = self.instances.setdefault(key, threading.Lock())
+            self.waiting.add(job["id"])
+        try:
+            while not gate.acquire(timeout=0.5):
+                check(not self.closed, "验证服务已关闭")
+                with self.store.transaction() as db:
+                    self.bound(db, job["task_id"], job["id"], "running")
+        finally:
+            with self.guard:
+                self.waiting.discard(job["id"])
+        try:
+            yield
+        finally:
+            gate.release()
+
     def execute(self, job):
-        attempt, task_id = job["id"], job["task_id"]
-        config = json.loads(job["plan_snapshot_json"])[job["step_index"]]
+        """连续设备节点在同一调度线程中交接。每次只领取本次运行的下一步。
+
+        Args:
+            job: 已由调度器领取的节点。
+        """
+        task_id = job["task_id"]
+        steps = json.loads(job["plan_snapshot_json"])[job["step_index"]:]
+        config = steps[0]
+        self._trace_step(task_id, job, config, "running")
+
+        def check_active():
+            """交接后使用当前尝试的身份核对取消状态和设备配置。"""
+            check(not self.closed, "验证服务已关闭")
+            with self.store.transaction() as db:
+                self.bound(db, task_id, job["id"], "running")
+            mumu.check_access(self.root.parent, config)
+
+        try:
+            self._check_device_plan(steps)
+            with self._reserve(job, config), ExitStack() as session:
+                with self.store.transaction() as db:
+                    run, _ = self.bound(db, task_id, job["id"], "running")
+                repos = self.verify_version(task_id, run)
+                if "runtime" not in config:
+                    output = self._execute_attempt(job, config, repos)
+                    with self.store.transaction() as db:
+                        run, step = self.bound(db, task_id, job["id"], "running")
+                        state, waiting = dbs.accept(db, run, step, output)
+                    self._trace_step(task_id, job, config, output["result"], state, waiting)
+                    return
+
+                check_active()
+                session_id = job["id"]
+                repo_id = config["repository_id"]
+                commit = json.loads(run["repo_commits_json"])[repo_id]
+                directory = session.enter_context(TemporaryDirectory(prefix="sa-metro-"))
+                device, receipt = session.enter_context(mumu.session(
+                    self.workspace.executor, config, session_id, repos[repo_id], commit, directory, check_active))
+                check(receipt["commit_id"] == commit, "设备加载的版本与受测版本不一致")
+
+                for index, config in enumerate(steps):
+                    check_active()
+                    if index:
+                        self._check_resources([config])
+                        check(self.verify_version(task_id, run) == repos, "仓库权限已变化")
+                        if device.verify:
+                            device.verify()
+                    proof = dict(receipt, session_id=session_id, reused=bool(index))
+                    if index:
+                        proof.update(app_restarted=False, recovered_sessions=0)
+                    with self.store.transaction() as db:
+                        run, _ = self.bound(db, task_id, job["id"], "running")
+                        dbs.artifact(db, run, job["id"], "device_session", encode(proof), tool="device_session",
+                                     mime="application/json")
+
+                    output = self._execute_attempt(job, config, repos, device)
+                    share = (output["result"] == "pass" and index+1 < len(steps)
+                             and self._same_session(config, steps[index+1]))
+                    if share:
+                        if device.verify:
+                            device.verify()
+                    else:
+                        # 最后一步要等转发和容器成功回收后才能通过。
+                        session.close()
+                    self.verify_version(task_id, run)
+                    with self.store.transaction() as db:
+                        run, step = self.bound(db, task_id, job["id"], "running")
+                        state, waiting = dbs.accept(db, run, step, output)
+                        if share:
+                            following = dbs.claim_step(db, job["run_id"])
+                            check(following and following["step_index"] == job["step_index"]+1, "设备节点交接失败")
+                    self._trace_step(task_id, job, config, output["result"], state, waiting)
+                    if not share:
+                        break
+                    job = following
+                    self._trace_step(task_id, job, steps[index+1], "running")
+        except Exception as error:
+            with self.store.transaction() as db:
+                failed = dbs.record_error(db, job, job["id"], error)
+            if failed:
+                self._trace_step(task_id, job, config, "failed_execution", "failed")
+            else:
+                self._trace_step(task_id, job, config, "cancelled")
+            if not isinstance(error, (BackendError, OSError, ValueError)):
+                logger.exception("验证节点发生未预期异常，任务 %s，尝试 %s", task_id, job["id"])
+
+    @staticmethod
+    def _same_session(current, following):
+        """只有同一仓库、应用和设备配置完全一致的相邻节点才保留现场。"""
+        return all(current[k] == following.get(k) for k in DEVICE_FIELDS | {"repository_id", "runtime"})
+
+    def _execute_attempt(self, job, config, repos, device=None):
+        """节点之间只共享已核验的设备，临时目录、工具和 Worker 都单独创建。"""
+        attempt = job["id"]
         with self.guard:
             lock = self.writes.setdefault(attempt, threading.Lock())
         try:
-            with self.device.lock if config.get("tools") else nullcontext():
-                with self.store.transaction() as db:
-                    run, _ = self.bound(db, task_id, attempt, "running")
-                repos = self.verify_version(task_id, run)
-                with TemporaryDirectory(prefix="sa-test-") as directory:
-                    tools = TestTools(self, job, repos, config, directory, lock)
-                    try:
-                        self._run_agent(job, tools, config)
-                    finally:
-                        tools.close()
-        except Exception as error:
-            with self.store.transaction() as db:
-                dbs.record_error(db, job, attempt, error)
+            with TemporaryDirectory(prefix="sa-test-") as directory:
+                tools = TestTools(self, job, repos, config, directory, lock, device)
+                try:
+                    return self._run_agent(job, tools, config)
+                finally:
+                    tools.close()
         finally:
             with self.guard:
                 self.writes.pop(attempt, None)
-            safe_emit(self.service.trace, "verification.step.finished", component="worker", task_id=task_id,
-                      run_id=job["run_id"], data={"stepId": job["step_id"], "attemptId": attempt})
 
-    def _run_agent(self, job: dict, tools: TestTools, config: dict) -> None:
+    def _trace_step(self, task_id, step, config, status, run_status=None, waiting=None):
+        """按真实执行记录写入 Trace，不将 Prompt、设备配置和证据原文带入事件。
+
+        Args:
+            task_id: 当前任务。
+            step: 持久化的节点尝试。
+            config: 本轮冻结的节点定义。
+            status: 节点执行状态或已接受的业务结论。
+            run_status: 事务提交后的整轮状态，未推进时省略。
+            waiting: 本次推进后新建的人工验收尝试及配置。
+        """
+        kind = "verification.step.started" if status == "running" else "verification.step.finished"
+        safe_emit(self.service.trace, kind, component="sa" if step["role"] == "human" else "worker",
+                  task_id=task_id, run_id=step["run_id"],
+                  data={"stepId": step["step_id"], "attemptId": step["id"], "role": step["role"],
+                        "name": config.get("name"), "repositoryId": config.get("repository_id"), "status": status})
+        if waiting:
+            attempt_id, human = waiting
+            safe_emit(self.service.trace, "verification.step.waiting", task_id=task_id, run_id=step["run_id"],
+                      data={"stepId": human["id"], "attemptId": attempt_id, "role": "human", "name": human.get("name"),
+                            "repositoryId": human.get("repository_id"), "status": "waiting_human"})
+        if run_status and run_status != "running":
+            safe_emit(self.service.trace, "verification.run.finished", task_id=task_id, run_id=step["run_id"],
+                      data={"status": run_status})
+
+    def _run_agent(self, job: dict, tools: TestTools, config: dict) -> dict:
         """运行节点会话，只有输出协议错误允许一次格式自纠。
 
         Args:
             job: 已领取的尝试。
             tools: 本次尝试的工具集。
             config: 冻结的节点定义。
+
+        Returns:
+            返回已校验的输出。执行器在资源回收或设备交接成功后再推进。
 
         Raises:
             ValueError: 设备核验中断或节点输出仍然无效。
@@ -229,14 +597,12 @@ class Verification:
         with self.worker(task_id, attempt, config["instructions"], tools) as (worker, task):
             with self.store.transaction() as db:
                 self.bound(db, task_id, attempt, "running")
-            safe_emit(self.service.trace, "verification.step.started", component="worker", task_id=task_id,
-                      run_id=job["run_id"], data={"stepId": job["step_id"], "attemptId": attempt, "role": job["role"]})
             task["attachments"], task["inputImages"] = self.service.materials.worker_input(task_id)
             text = job["input_json"]
             for correction in range(2):
                 response = worker.execute(task, text, record)
-                if tools.device_error:
-                    raise ValueError(tools.device_error)
+                if tools.execution_error:
+                    raise ValueError(tools.execution_error)
                 with self.store.transaction() as db:
                     run, step = self.bound(db, task_id, attempt, "running")
                 self.verify_version(task_id, run)
@@ -245,8 +611,8 @@ class Verification:
                     output = json.loads(response.text)
                     with self.store.transaction() as db:
                         run, step = self.bound(db, task_id, attempt, "running")
-                        dbs.accept(db, run, step, output)
-                    return
+                        dbs.check_output(db, run, step, output)
+                    return output
                 except ValueError as error:
                     if correction or "threadId" not in task:
                         raise
@@ -262,34 +628,81 @@ class Verification:
             lock = self.writes.get(attempt)
         with lock or nullcontext(), self.store.transaction() as db:
             check(dbs.is_verification_locked(db, task_id) and dbs.latest(db, task_id)["id"] == run_id, "验证已结束")
+            current = dbs.current(db, run_id)
             dbs.cancel(db, run_id)
+        if current["status"] == "waiting_human":
+            config = json.loads(run["plan_snapshot_json"])[current["step_index"]]
+            self._trace_step(task_id, current, config, "cancelled")
+        safe_emit(self.service.trace, "verification.run.finished", task_id=task_id, run_id=run_id,
+                  data={"status": "cancelled"})
         with self.guard:
             active = self.active.get(attempt)
         if active:
             active.close()
             self.workspace.executor.stop_task(attempt)
 
+    @staticmethod
+    def _check_device_plan(steps: list[dict]) -> None:
+        """升级前排队的真实测试也必须绑定仓库和受控设备会话。
+
+        Args:
+            steps: 本次尚待执行的冻结节点。
+        """
+        for step in steps:
+            if step["role"] == "real_test" or step.get("tools"):
+                check(step.get("repository_id") and step.get("runtime"), DEVICE_PLAN_REQUIRED)
+
+    def _check_resources(self, steps: list[dict]) -> None:
+        """在启动或设备交接前核对所用环境。
+
+        Args:
+            steps: 即将执行的节点。
+
+        Raises:
+            ValueError: 资源已停用，或 Metro 环境与准备时不一致。
+        """
+        self._check_device_plan(steps)
+        methods = skills(self.root) if any(step.get("skill") for step in steps) else {}
+        for step in steps:
+            if step.get("skill"):
+                method = methods.get(step["skill"])
+                check(method and method["enabled"] and step["role"] in method["roles"]
+                      and method["tools"] == step["tools"]
+                      and (step["role"] != "real_test" or method.get("vac") == step.get("vac"))
+                      and build_prompt(step, methods) == step["instructions"],
+                      f"Skill「{step['skill']}」已变化或停用，请重新确认测试方案")
+            if "environment" in step:
+                self.workspace.executor.catalog.get(step["environment"])
+            if "runtime" in step:
+                mumu.check_access(self.root.parent, step)
+                runtime = step["runtime"]
+                current = self.workspace.executor.catalog.get(runtime["environment"])
+                check(asdict(current) == runtime["profile"], "Metro 环境配置已变更，请重新确认方案")
+
     def step_action(self, task_id, key, action, data):
+        check(action == "human-submit", "不支持节点重试，请从编码测试重新验证")
         attempt = data.get("attemptId")
         check(nonempty(attempt), "需要当前节点的尝试 ID")
         with self.store.transaction() as db:
             run = dbs.latest(db, task_id)
             step = run and dbs.current(db, run["id"])
-            if action == "human-submit" and dbs.already_submitted(db, task_id, attempt, key):
+            if dbs.already_submitted(db, task_id, attempt, key):
                 return
             check(step and step["step_id"] == key and step["id"] == attempt, "节点或尝试已失效")
-        self.verify_version(task_id, run)
-        with self.store.transaction() as db:
-            if action == "human-submit" and dbs.already_submitted(db, task_id, attempt, key):
+            self.bound(db, task_id, attempt, "waiting_human")
+        config = json.loads(run["plan_snapshot_json"])[step["step_index"]]
+        try:
+            self.verify_version(task_id, run)
+        except (ValueError, OSError, BackendError) as error:
+            with self.store.transaction() as db:
+                failed = dbs.record_error(db, step, attempt, error)
+            if failed:
+                self._trace_step(task_id, step, config, "failed_execution", "failed")
+            raise
+        with self.plans.edit_lock, self.store.transaction() as db:
+            if dbs.already_submitted(db, task_id, attempt, key):
                 return
             check(dbs.latest(db, task_id) == run and dbs.current(db, run["id"]) == step, "节点已变化")
-            if action == "retry":
-                note = data.get("clarification", "")
-                check(isinstance(note, str) and len(note) <= 12000, "澄清请填写 12000 字以内文本")
-                check(run["status"] == "failed_execution" or run["status"] == "inconclusive" and nonempty(note),
-                      "只能重试异常节点或补充澄清后的待定节点")
-                dbs.retry(db, run, step, note)
-                return
             self.bound(db, task_id, attempt, "waiting_human")
             situation = data.get("evidence")
             check(nonempty(situation) and data.get("result") in ("pass", "fail"), "需要人工结论和实际验收依据")
@@ -297,11 +710,16 @@ class Verification:
             items = json.loads(step["input_json"])["acceptance_criteria"]
             covered = data.get("covered", [])
             check(isinstance(covered, list) and covered and all(k in [i["id"] for i in items] for k in covered), "请选择实测项")
-            evidence = [dict(criterion_id=i["id"], expected=i["description"], observed=situation, references=[ref])
-                        for i in items if i["id"] in covered]
-            dbs.accept(db, run, step, dict(result=data["result"], description=situation, summary=situation,
-                       evidence=evidence, artifacts=[ref], uncertainty=None,
-                       uncovered=[i["id"] for i in items if i["id"] not in covered]))
+            evidence = [
+                {"criterion_id": i["id"], "expected": i["description"], "observed": situation, "references": [ref]}
+                for i in items if i["id"] in covered
+            ]
+            state, waiting = dbs.accept(db, run, step, {
+                "result": data["result"], "description": situation, "summary": situation,
+                "evidence": evidence, "artifacts": [ref], "uncertainty": None,
+                "uncovered": [i["id"] for i in items if i["id"] not in covered],
+            })
+        self._trace_step(task_id, step, config, data["result"], state, waiting)
 
     def close(self):
         with self.guard:

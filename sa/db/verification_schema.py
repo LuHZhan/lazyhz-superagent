@@ -27,8 +27,9 @@ CREATE TABLE IF NOT EXISTS verification_runs (
     context_json TEXT NOT NULL, status TEXT NOT NULL, error TEXT, started_at TEXT NOT NULL, finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS verification_history ON verification_runs(task_id);
-CREATE UNIQUE INDEX IF NOT EXISTS active_verification ON verification_runs(task_id)
-    WHERE status IN ('running','failed_execution','inconclusive');
+DROP INDEX IF EXISTS active_verification;
+CREATE UNIQUE INDEX IF NOT EXISTS active_verification_run ON verification_runs(task_id)
+    WHERE status IN ('running','inconclusive') AND finished_at IS NULL;
 CREATE TABLE IF NOT EXISTS verification_steps (
     id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES verification_runs(id), step_id TEXT NOT NULL,
     step_index INTEGER NOT NULL, role TEXT NOT NULL, attempt_no INTEGER NOT NULL, status TEXT NOT NULL,
@@ -91,9 +92,14 @@ def migrate_acceptance_sets(db: Connection) -> None:
 
 def recover_steps(db, timestamp):
     """重启只标记被打断的执行，等待人工和未领取节点保持原状。"""
-    message = "后台在验证期间中断，请从本节点重试"
-    db.execute("""UPDATE verification_runs SET status='failed_execution',error=? WHERE status='running'
-                  AND id IN (SELECT run_id FROM verification_steps WHERE status='running')""", (message,))
+    message = "后台在验证期间中断，请从编码测试重新验证"
+    # 旧版执行异常曾锁住整轮并等待节点重试。保留当时的错误与节点证据。
+    db.execute("""UPDATE verification_runs SET status='failed',
+                  finished_at=coalesce(finished_at,(SELECT max(finished_at) FROM verification_steps
+                     WHERE run_id=verification_runs.id AND status='failed_execution'),?)
+                  WHERE status='failed_execution'""", (timestamp,))
+    db.execute("""UPDATE verification_runs SET status='failed',error=?,finished_at=? WHERE status='running'
+                  AND id IN (SELECT run_id FROM verification_steps WHERE status='running')""", (message, timestamp))
     db.execute("""UPDATE verification_steps SET status='failed_execution',error=?,finished_at=?
                   WHERE status='running'""", (message, timestamp))
 
@@ -101,4 +107,4 @@ def recover_steps(db, timestamp):
 def is_verification_locked(db: Connection, task_id: str) -> bool:
     """判断任务是否因未结束的验证而锁定，不改变任务状态。"""
     return db.execute("""SELECT 1 FROM verification_runs WHERE task_id=?
-                         AND status IN ('running','failed_execution','inconclusive')""", (task_id,)).fetchone() is not None
+                         AND status IN ('running','inconclusive') AND finished_at IS NULL""", (task_id,)).fetchone() is not None

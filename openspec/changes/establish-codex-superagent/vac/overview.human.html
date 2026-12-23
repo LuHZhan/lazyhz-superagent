@@ -574,11 +574,11 @@
             <tr><td>通过</td><td>实际点击、操作前后画面和每项符合预期的测量结果</td><td>由 SA 继续核对节点和清单</td></tr>
             <tr><td>失败</td><td>有明确证据的差异，例如点击后弹层仍然显示</td><td>保留依据，交给用户发起修复</td></tr>
             <tr><td>待定</td><td>未能确认弹层出现，或无法可靠读取最终状态</td><td>说明缺口与继续条件</td></tr>
-            <tr><td>执行异常</td><td>设备断开、采集超时等错误和最后完成的操作</td><td>排障后重试当前节点</td></tr>
-            <tr><td>执行异常（准备阶段）</td><td>Mock 演示清理失败或实装版本不符。未启动 Tester，VaC 未调用，没有判定报告</td><td>排障后重新准备设备</td></tr>
+            <tr><td>执行异常</td><td>设备断开、采集超时等错误和最后完成的操作</td><td>本轮验证失败，排障后从编码测试重新验证</td></tr>
+            <tr><td>执行异常（准备阶段）</td><td>MuMu 应用重启失败或加载版本不符。未启动 Tester，VaC 未调用，没有判定报告</td><td>本轮验证失败，排障后重新验证</td></tr>
           </tbody>
         </table>
-        <p><strong>调用状态与业务结果分开看</strong>　VaC 完成判定后，Tester 上报验收项、预期、实测和报告编号。通过和失败都能追溯依据。是否禁止仅凭截图或日志报业务失败，待确认。</p>
+        <p><strong>调用状态与业务结果分开看</strong>　通过必须有对应的 VaC 通过报告。失败可用本次截图、界面树或日志说明预期与实测差异。设备故障记执行异常。</p>
         <div class="callout"><strong>适用范围</strong>　真实测试可在启动前移除。选用后必须在节点内核验，无需添加新节点。编码测试继续使用项目测试框架，人工验收仍由本人确认。</div>
         <p>步骤越权或缺少必要依赖时，SA 在设备操作前拒绝请求并说明原因。首版面向 Android，程序只能核对已表达且可观察的条件，主观体验仍可交给人工验收。</p>
         <div class="source-bar">
@@ -707,7 +707,7 @@
         <div class="grid-2">
           <div class="box">
             <h3>测试环节负责环境和节点</h3>
-            <p>SA 独占设备后，先清理上轮测试状态、核对实装应用与受测提交，再启动 Tester。准备失败时 VaC 尚未运行，记录执行异常。前置检查待接入，测试后自动清理后续再做。</p>
+        <p>SA 独占 MuMu 后恢复本轮所需的连接，重启目标应用并核对受测版本。应用数据保留。准备失败时不启动 Tester，记录执行异常，不产生 VaC 判定。</p>
           </div>
           <div class="box">
             <h3>VaC 负责本次检查</h3>
@@ -1114,14 +1114,14 @@
             <details id="vac-code-1" style="padding:10px 0;border-top:1px solid var(--border);">
               <summary style="cursor:pointer;font-size:14px;font-weight:700;">Test · 准备会话、授权工具和绑定设备</summary>
               <div class="qa-answer">
-              <p style="margin:8px 0;">这里提取 <code>run_pipeline</code> 和 <code>run_agent_step</code> 中需要设备的真实测试分支。Test 负责独占设备。前置清理与实装版本核对待接入，任一步失败都应在 Tester 启动前停止。<code>preparation_tools</code> 只提供已授权的设备观察工具和其他非手势工具，<code>authorized_vac_tools</code> 追加获准的核验工具。VaC 复用本次独占的设备。</p>
+              <p style="margin:8px 0;">这里提取 <code>run_pipeline</code> 和 <code>run_agent_step</code> 中需要设备的真实测试分支。Test 负责独占设备。MuMu 的应用重启与版本核对由 SA 执行，任一步失败都在 Tester 启动前停止。<code>preparation_tools</code> 只提供已授权的设备观察工具和其他非手势工具，<code>authorized_vac_tools</code> 追加获准的核验工具。VaC 复用本次独占的设备。</p>
               <p style="margin:8px 0;">注册工具时保留节点信息。调用时，<code>current_attempt_context</code> 从 SA 查回本次任务和运行，只允许选择已确认清单内的验收项。</p>
               <pre><code data-lang="python"># 仅展示 real_test 中 Skill 需要设备的分支，省略建会话和格式自纠
 def run_real_test(run, step, session):
     step_input = build_two_layer_input(run, step)
     with device_pool.acquire(step.device_id) as device:
-        clear_test_state(device, step)
-        check_installed_build(device, run.tested_commit)
+        prepare_mumu_session(device, step)
+        verify_loaded_commit(device, run.tested_commit)
         tools = preparation_tools(step)
         tools.extend(authorized_vac_tools(step))
         raw = session.run(input=step_input, tools=tools)  # 此处发生工具调用
@@ -1197,7 +1197,7 @@ def tester_turn(step_input, call_tool):
             <details id="vac-code-4" style="padding:10px 0;border-top:1px solid var(--border);">
               <summary style="cursor:pointer;font-size:14px;font-weight:700;">03 VaCRuntime · 按序执行，隔离每次调用的状态</summary>
               <div class="qa-answer">
-              <p style="margin:8px 0;">运行时只负责分派。<code>args</code> 是当前步骤除 <code>action</code> 外的参数。基础行为与高级行为使用相同的调用方式。需要复用中间结果的行为按自身约定写入 <code>ctx.state</code>，重试时创建全新的上下文。</p>
+              <p style="margin:8px 0;">运行时只负责分派。<code>args</code> 是当前步骤除 <code>action</code> 外的参数。基础行为与高级行为使用相同的调用方式。需要复用中间结果的行为按自身约定写入 <code>ctx.state</code>，重新验证时创建全新的上下文。</p>
               <pre><code data-lang="python">class VaCContext:
     def __init__(self, scope, evidence):
         self.scope = scope
@@ -1239,7 +1239,7 @@ def run_steps(ctx, steps):
         source = self.scope.adapter.capture(fields)
         self.evidence.save_source(source)  # 原始依据交给证据管理器
         return source</code></pre>
-              <p style="margin:8px 0;">前提不成立时停止剩余动作并记录待定。设备失联、采集故障和请求总超时按执行异常处理，中止沿用节点协议。禁止自动重放已产生副作用的动作。</p>
+              <p style="margin:8px 0;">前提不成立时停止剩余动作并记录待定。设备失联、采集故障或请求超时会导致本轮验证失败。用户重新验证时从编码测试开始。SA 保留旧证据，不自动重复设备操作。</p>
               </div>
             </details>
             <details id="vac-code-6" style="padding:10px 0;border-top:1px solid var(--border);">
@@ -1301,13 +1301,17 @@ def review_reports(records, output, criteria):
         if any(r.criterion_id != ev.criterion_id for r in matches):
             raise RejectOutput("报告与验收项不符")
         if output.result == "pass" and not matches:
-            raise RejectOutput("验收项缺少对应的本次报告")</code></pre>
-              <p style="margin:8px 0;"><code>check_originals_and_collect_reports</code> 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，异常按节点重试。重试或更换版本后，旧报告只供查阅。</p>
+            raise RejectOutput("验收项缺少对应的本次报告")
+    if output.result == "fail":
+        supported = criteria_with_failed_reports_or_observations(output, records)
+        if not supported or not failed_criteria(reports).issubset(supported):
+            raise RejectOutput("业务失败缺少本次依据")</code></pre>
+              <p style="margin:8px 0;"><code>check_originals_and_collect_reports</code> 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清。执行异常结束本轮，重新验证从编码测试开始。旧报告仅供追溯。</p>
               </div>
             </details>
           </div>
         </details>
-        <p class="muted" style="margin-top:12px;font-size:13px;">当前 <code>real_test</code> 通过必须引用本次 VaC 报告。截图或日志仍可说明失败或待定。业务失败是否也强制引用失败报告，待确认。设备故障单独记执行异常。</p>
+        <p class="muted" style="margin-top:12px;font-size:13px;">首版方案 A 允许引用本次失败报告或有效的现场记录。每个已判失败的验收项都要有同一尝试、同一受测版本的依据。只引用通过或待定报告不能报失败。</p>
         <div class="source-bar">
           <span>AI 文档 · <a href="implementation.ai.md">implementation.ai.md</a></span>
           <a href="../task-verification/overview.human.html#implementation">返回测试环节 · 技术实现 →</a>

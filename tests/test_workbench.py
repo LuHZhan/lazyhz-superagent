@@ -76,7 +76,11 @@ class WorkbenchTest(unittest.TestCase):
             self.assertFalse(draft["confirmed"])
             self.assertEqual([c["id"] for c in draft["criteria"]], ["AC-1", "AC-2"])
             self.assertEqual(request(server, base + "/verification/start", {})[0], 400)
+            self.assertEqual(request(server, base + "/verification/steps/code/retry", {"attemptId": "old"})[0], 400)
             self.assertEqual(request(server, base + "/verification/plan", {"steps": []})[0], 400)
+            self.assertEqual(draft["steps"], [])
+            steps = [{"role": "coding_test", "id": "code"}]
+            self.assertEqual(request(server, base + "/verification/plan", {"steps": steps, "revision": 0})[0], 400)
             status, data = request(server, base + "/acceptance-criteria",
                                    {"criteria": draft["criteria"][1:], "confirm": True, "revision": draft["revision"]})
             self.assertEqual(status, 200)

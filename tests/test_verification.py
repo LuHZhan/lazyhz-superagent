@@ -1,16 +1,19 @@
 """用临时 Git 任务分支测试真实调度、协议和权限，模型使用可控回复。"""
 
+import hashlib
 import json
 import os
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from sa.db import verification_dao as records
 from sa.db.store import Store
+from sa.errors import BackendError
 from sa.execution.docker import DockerExecutor
 from sa.execution.environments import Environment, EnvironmentCatalog
 from sa.repositories.catalog import Repository, RepositoryCatalog
@@ -19,9 +22,10 @@ from sa.tasks.scheduler import Scheduler
 from sa.tasks.service import TaskService
 from sa.tasks.workspace_tools import WorkspaceTools
 from sa.tasks.workspaces import _config_identity
+from sa.verification import mumu
 from sa.verification.engine import Verification
 from sa.verification.protocol import encode, plan, validate
-from sa.verification.tools import TestTools
+from sa.verification.tools import Device, TestTools
 from sa.verification.workspace import allowed_path
 from sa.workers.runtime import WorkerOutput
 from sa.workers.worker import Workers
@@ -42,6 +46,82 @@ CHECK = dict(criterion_id="AC-2", request=dict(
            dict(action="wait_until_visible", target="chapter_dialog"),
            dict(action="tap_outside", target="chapter_dialog")],
     expect=[dict(target="chapter_dialog", property="visible", expected=False)]))
+
+
+def select_device_plan(case, skill, *, write=False):
+    """在临时仓库选择带 MuMu 和 Metro 的方案。
+
+    Args:
+        case: 已建好任务和临时仓库的测试实例。
+        skill: 已安装的真实测试 Skill。
+        write: 是否开启编码测试写入。
+    """
+    case.executor.state_dir = case.root / "state"
+    manager = case.root / "nx_main" / "MuMuManager.exe"
+    manager.parent.mkdir()
+    manager.touch()
+    case.enterContext(patch.object(mumu.shutil, "which", return_value="adb"))
+    case.file = case.root / "environments.toml"
+    case.settings = f"""
+[environments.default]
+image = "test/expo:1"
+[services.metro]
+environment = "default"
+driver = "expo_metro"
+container_port = 8081
+publish_host = "127.0.0.1"
+allow_outbound = false
+[devices.mumu]
+type = "android_mumu"
+root = '{case.root}'
+vm_index = 0
+adb_server_port = 5038
+"""
+    case.file.write_text(case.settings, encoding="utf8")
+    case.executor.catalog = EnvironmentCatalog.load(case.file)
+    case.executor.image_id.return_value = "sha256:" + "e" * 64
+    config = f"""
+project = "demo"
+repository = "app"
+default_plan = "basic"
+[plans.basic]
+name = "快速验证"
+steps = ["code","android"]
+[steps.code]
+role = "coding_test"
+write = {json.dumps(write)}
+prompt = "回归"
+[steps.android]
+role = "real_test"
+service = "metro"
+device = "mumu"
+skill = "{skill}"
+prompt = "核对界面"
+package = "com.example.reader"
+scheme = "exp+reader"
+execute = false
+"""
+    case.engine.plans.save("demo", "app", config, hashlib.sha256(b"").hexdigest())
+    revision = case.engine.view("task")["planRevision"]
+    case.engine.select_plans("task", [{"repository_id": "app", "plan_id": "basic"}], revision)
+    case.client = Device("127.0.0.1:16416", 5038)
+    case.client.call = Mock(side_effect=[CLOSED, "", OPENED, OPENED, "",
+                                         CLOSED, CLOSED])
+
+
+def simulate_session(case):
+    """用当前测试的专用设备模拟已加载受测版本的会话。
+
+    Args:
+        case: 已选择设备方案的测试实例。
+    """
+    @contextmanager
+    def session(executor, step, attempt, repo, version, directory, check):
+        check()
+        case.assertEqual(version, case.head)
+        yield case.client, {"commit_id": version}
+
+    case.enterContext(patch.object(mumu, "session", session))
 
 
 def report(ref, result="pass"):
@@ -81,6 +161,15 @@ class ProtocolTests(unittest.TestCase):
 
 class VerificationTests(unittest.TestCase):
     def setUp(self):
+        """模拟升级前已保存的独立任务计划，覆盖原有编辑和执行流程。"""
+        VerificationTests.setup_task(self)
+        legacy = plan([{"role": "coding_test", "id": "code-test"},
+                       {"role": "real_test", "id": "real-test"}], {})
+        with self.store.transaction() as db:
+            records.save_plan(db, "task", legacy, 0)
+
+    def setup_task(self):
+        """创建已交接、未选择测试方案的任务。"""
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
         self.root = Path(root.name).resolve()
@@ -146,6 +235,8 @@ class VerificationTests(unittest.TestCase):
                     return WorkerOutput("result", "bad")
             else:
                 value = "pass"
+            if context["role"] == "custom" and any(t["name"] == "device_screenshot" for t in tools.definitions(task)):
+                return WorkerOutput("result", encode(self.compare(task, tools)))
             if context["role"] == "real_test":
                 self.assertIn("vac_device", [d["name"] for d in tools.definitions(task)])
                 result = tools.call(task, "vac_device", CHECK, "vac")
@@ -187,7 +278,66 @@ class VerificationTests(unittest.TestCase):
         self.engine.execute(job)
         return self.engine.view("task")["run"]
 
-    def test_default_plan_requires_skill_and_respects_removal(self):
+    def test_commit_error_ends_run(self):
+        """测试文件提交失败时，撤销本次写入并停止验证。"""
+        self.engine.save_plan("task", [CODE | {"write": True}, HUMAN])
+        self.engine.start("task")
+
+        def reject_commit(directory, *args, **kwargs):
+            if "commit" in args:
+                raise ValueError("Git 提交失败")
+            return _git(directory, *args, **kwargs)
+
+        with patch("sa.verification.workspace._git", side_effect=reject_commit):
+            run = self.run_step()
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("Git 提交失败", run["error"])
+        self.assertFalse((self.path / "tests/test.py").exists())
+        self.executor.execute.assert_not_called()
+        self.assertIsNone(self.engine.claim())
+
+    def test_command_timeout_ends_run(self):
+        """首个节点超时，不能交给模型重试或转入人工验收。"""
+        self.engine.save_plan("task", [CODE, HUMAN])
+        self.executor.execute.return_value["status"] = "timed_out"
+        self.engine.start("task")
+        run = self.run_step()
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("超时", run["error"])
+        self.assertEqual(len(run["attempts"]), 1)
+        self.assertIsNone(self.engine.claim())
+
+    def test_cleanup_error_prevents_advance(self):
+        """即使模型已报告通过，容器回收失败时也不能推进。"""
+        self.engine.save_plan("task", [CODE, HUMAN])
+        self.engine.start("task")
+        self.executor.stop_task.side_effect = BackendError("容器回收失败")
+        run = self.run_step()
+        self.executor.stop_task.side_effect = None
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("容器回收失败", run["error"])
+        self.assertEqual(len(run["attempts"]), 1)
+        self.assertIsNone(self.engine.claim())
+
+    def test_disabled_commands_in_legacy_plan(self):
+        """旧计划明确关闭命令时，读取保留原值，保存和启动均需本人先启用。"""
+        with self.store.transaction() as db:
+            steps, revision = records.get_plan(db, "task")
+            steps[0]["execute"] = False
+            records.save_plan(db, "task", steps[:1], revision)
+        saved = self.engine.view("task")["steps"]
+        self.assertFalse(saved[0]["execute"])
+        with self.assertRaisesRegex(ValueError, "编码测试必须开启"):
+            self.engine.save_plan("task", saved)
+        with self.assertRaisesRegex(ValueError, "编码测试必须开启"):
+            self.engine.start("task")
+        self.assertIsNone(self.engine.view("task")["run"])
+        saved[0]["execute"] = True
+        self.engine.save_plan("task", saved)
+        self.assertTrue(self.engine.view("task")["steps"][0]["execute"])
+
+    def test_saved_legacy_plan(self):
+        """旧计划可以查看和编辑，只有移除真实测试或改选仓库方案后才能启动。"""
         draft = self.engine.view("task")
         steps = draft["steps"]
         self.assertEqual([s["role"] for s in steps], ["coding_test", "real_test"])
@@ -198,13 +348,51 @@ class VerificationTests(unittest.TestCase):
         steps[0]["prompt"] = "执行回归"
         self.assertEqual(self.engine.view("task")["steps"][0]["prompt"], "")
         self.engine.save_plan("task", steps)
-        with self.assertRaisesRegex(ValueError, "真实测试.*Skill"):
+        with self.assertRaisesRegex(ValueError, "真实测试.*仓库方案"):
             self.engine.start("task")
         self.assertIsNone(self.engine.view("task")["run"])
+        self.engine.device = Mock(serial="test-device")
+        skill = self.root / "skills" / "android-dialog"
+        skill.mkdir(parents=True)
+        source = Path(__file__).resolve().parents[1] / "examples/verification-skills/android-dialog/SKILL.md"
+        (skill / "SKILL.md").write_bytes(source.read_bytes())
+        steps[1]["skill"] = "android-dialog"
+        self.engine.save_plan("task", steps)
+        with self.assertRaisesRegex(ValueError, "真实测试.*仓库方案"):
+            self.engine.start("task")
+        self.engine.device.call.assert_not_called()
+        self.assertIsNone(self.engine.claim())
         self.engine.save_plan("task", steps[:1])
         self.store.close()
         self.open()
         self.assertEqual(self.engine.view("task")["steps"], steps[:1])
+        self.engine.start("task")
+        self.assertEqual(self.run_step()["status"], "blocked_uncovered")
+
+    def test_pending_legacy_device_after_restart(self):
+        """升级前排队的旧节点不能直连设备，失败后只能从头验证。"""
+        self._start_device()
+        with self.store.transaction() as db:
+            run = records.latest(db, "task")
+            frozen = json.loads(run["plan_snapshot_json"])
+            frozen[1].pop("runtime")
+            for node in frozen:
+                node.pop("repository_id")
+            db.execute("UPDATE verification_runs SET plan_snapshot_json=? WHERE id=?", (encode(frozen), run["id"]))
+        self.store.close()
+        self.open()
+        self.engine.device = Mock(serial="test-device")
+        result = self.run_step()
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("仓库方案", result["error"])
+        attempt = result["attempts"][-1]
+        with self.assertRaisesRegex(ValueError, "不支持节点重试"):
+            self.engine.step_action("task", attempt["step_id"], "retry", {"attemptId": attempt["id"]})
+        self.assertIsNone(self.engine.claim())
+        self.engine.device.call.assert_not_called()
+        self.assertFalse(self.engine.view("task")["locked"])
+        history = self.engine.view("task", result["id"])["run"]
+        self.assertEqual(history["attempts"][0]["result"], "pass")
 
     def test_prompt_and_test_paths(self):
         """预览区分已有目录与写入规则，历史详情不受后续计划和工作区变化影响。"""
@@ -283,34 +471,34 @@ class VerificationTests(unittest.TestCase):
         skill.mkdir(parents=True)
         source = Path(__file__).resolve().parents[1] / "examples/verification-skills/android-dialog/SKILL.md"
         (skill / "SKILL.md").write_bytes(source.read_bytes())
-        self.engine.device.serial = "test-device"
-        self.engine.device.call = Mock(side_effect=[CLOSED, "", OPENED, OPENED, "", CLOSED, CLOSED])
-        steps = self.engine.view("task")["steps"]
-        steps[1]["skill"] = "android-dialog"
-        steps[1]["prompt"] = "核对界面"
-        self.engine.save_plan("task", steps)
-        preview = self.engine.view("task")["prompts"]["real-test"]
+        select_device_plan(self, "android-dialog")
+        simulate_session(self)
+        preview = self.engine.view("task")["prompts"]["app:android"]
         self.assertIn("设备须已进入章节列表", preview)
         self.assertIn("核对界面", preview)
-        self.engine.start("task")
+        self.engine.start("task", expected_commits={"app": self.head})
         self.assertEqual(self.run_step()["status"], "running")
-        self.engine.device.call.assert_not_called()
-        self.assertEqual(self.engine.view("task")["run"]["prompts"]["real-test"], preview)
+        self.client.call.assert_not_called()
+        self.assertEqual(self.engine.view("task")["run"]["prompts"]["app:android"], preview)
         return skill / "SKILL.md"
 
     def test_real_test_handoff(self) -> None:
         """编码测试后由真实节点提交报告，平台复核原始证据再推进。"""
+        self.service.trace = Mock()
         skill = self._start_device()
         skill.write_text(skill.read_text(encoding="utf8") + "\n正文更新\n", encoding="utf8")
         run = self.run_step()
         self.assertEqual(run["status"], "verified", run["error"])
-        self.assertNotIn("正文更新", run["prompts"]["real-test"])
+        self.assertNotIn("正文更新", run["prompts"]["app:android"])
         self.assertEqual([s["role"] for s in self.inputs], ["coding_test", "real_test"])
         self.assertEqual(self.inputs[1]["repositories"][0]["permissions"]["write_paths"], [])
-        self.assertEqual([c.args[1] for c in self.engine.device.call.call_args_list if c.args[0] == "device_action"],
+        self.assertEqual([c.args[1] for c in self.client.call.call_args_list if c.args[0] == "device_action"],
                          [dict(action="tap", coordinates=[60, 35]), dict(action="tap", coordinates=[240, 150])])
         ref = run["attempts"][-1]["output"]["evidence"][0]["references"][0]
         data = json.loads(self.engine.read_artifact("task", ref)["content"])
+        reports = [c.kwargs["data"] for c in self.service.trace.emit.call_args_list
+                   if c.args[0] == "verification.vac.report"]
+        self.assertEqual([(item["reportId"], item["status"]) for item in reports], [(ref, "pass")])
         self.assertEqual((data["result"], len(data["steps"])), ("pass", 3))
         self.assertFalse(data["assertions"][0]["observed"])
         self.assertTrue(all(self.engine.read_artifact("task", key) for key in data["references"]))
@@ -319,18 +507,28 @@ class VerificationTests(unittest.TestCase):
         """即使已冻结节点，撤销设备授权后也不得发送命令。"""
         self._start_device().unlink()
         run = self.run_step()
-        self.assertEqual(run["status"], "failed_execution")
+        self.assertEqual(run["status"], "failed")
         self.assertIn("授权已变化", run["error"])
-        self.engine.device.call.assert_not_called()
+        self.client.call.assert_not_called()
 
     def test_device_disconnect(self) -> None:
         """设备失联时保留已经执行的动作，不重复点击。"""
         self._start_device()
-        self.engine.device.call.side_effect = [CLOSED, "", ValueError("设备断开")]
+        self.client.call.side_effect = [CLOSED, "", ValueError("设备断开")]
         run = self.run_step()
-        self.assertEqual(run["status"], "failed_execution")
-        self.assertEqual(self.engine.device.call.call_count, 3)
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(self.client.call.call_count, 3)
         self.assertEqual([a["kind"] for a in run["artifacts"]][-3:], ["vac_receipt", "vac_step", "vac_error"])
+
+    def test_vac_timeout_ends_run(self):
+        """VaC 超时后结束本轮，不再驱动设备。"""
+        self._start_device()
+        with patch("sa.verification.tools.REQUEST_TIMEOUT", 0):
+            run = self.run_step()
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("超时", run["error"])
+        self.client.call.assert_not_called()
+        self.assertIsNone(self.engine.claim())
 
     def test_device_evidence_scope(self) -> None:
         """拒绝跨尝试和版本借用报告，提交事务内不得挑选成功记录。"""
@@ -341,22 +539,21 @@ class VerificationTests(unittest.TestCase):
         with self.store.transaction() as db:
             run, step = self.engine.bound(db, "task", job["id"], "running")
         repos = self.engine.verify_version("task", run)
-        tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.guard)
+        tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.guard, self.client)
         self.addCleanup(tools.close)
         with self.assertRaisesRegex(ValueError, "确认清单"):
             tools.call(task, "vac_device", dict(CHECK, criterion_id="AC-99"), "bad")
-        with patch("sa.verification.tools.REQUEST_TIMEOUT", 0), self.assertRaisesRegex(ValueError, "超时"):
-            tools.call(task, "vac_device", CHECK, "timeout")
-        self.engine.device.call.assert_not_called()
+        self.client.call.assert_not_called()
         passed = tools.call(task, "vac_device", CHECK, "one")
         output = report(passed["report_id"])
         output["evidence"][0].update(criterion_id="AC-2", expected="界面正常", observed=passed["summary"])
         output["uncovered"] = ["AC-1"]
         with self.store.transaction() as db:
-            for changed_run, changed_step in [(dict(run, repo_commits_json="{}"), step), (run, dict(step, id="old"))]:
+            other_version = dict(run, repo_commits_json=encode({"app": self.base}))
+            for changed_run, changed_step in [(other_version, step), (run, dict(step, id="old"))]:
                 with self.assertRaisesRegex(ValueError, "引用不存在"):
                     records.accept(db, changed_run, changed_step, output)
-        self.engine.device.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED]
+        self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED]
         failed = tools.call(task, "vac_device", CHECK, "two")
         self.assertEqual(failed["result"], "fail")
         with self.store.transaction() as db:
@@ -368,6 +565,7 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(records.latest(db, "task")["status"], "failed")
 
     def test_human_and_restart(self):
+        trace = self.service.trace = Mock()
         self.engine.save_plan("task", [CODE | {"write": True}, HUMAN])
         self.engine.start("task")
         with self.assertRaises(ValueError):
@@ -382,10 +580,15 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(run["attempts"][-1]["input"]["prior_steps"][0]["covered_criteria"], ["AC-1"])
         self.store.close()
         self.open()
+        self.service.trace = trace
         self.assertIsNone(self.engine.claim())
         data = dict(attemptId=run["attempts"][-1]["id"], result="pass", evidence="已实测界面", covered=["AC-2"])
         for _ in range(2):
             self.engine.step_action("task", "review", "human-submit", data)
+        events = [c for c in trace.emit.call_args_list if c.kwargs["data"].get("role") == "human"]
+        self.assertEqual([(c.args[0], c.kwargs["data"]["attemptId"]) for c in events], [
+            ("verification.step.waiting", data["attemptId"]), ("verification.step.finished", data["attemptId"]),
+        ])
         self.assertEqual(self.engine.view("task")["run"]["status"], "verified")
         self.assertEqual(self.engine.verified_candidate("task")["repositories"], run["commits"])
         self.assertEqual(self.store.tasks()[0]["status"], "completed")
@@ -422,6 +625,8 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "commit"):
             self.engine.step_action("task", "review", "human-submit",
                                     dict(attemptId=attempt, covered=["AC-3"], evidence="ok", result="pass"))
+        self.assertEqual(self.engine.view("task")["run"]["status"], "failed")
+        self.assertFalse(self.engine.view("task")["locked"])
 
     def test_interrupted(self):
         self.engine.save_plan("task", [CODE])
@@ -429,28 +634,60 @@ class VerificationTests(unittest.TestCase):
         job = self.engine.claim()
         self.store.close()
         self.open()
-        self.assertEqual(self.engine.view("task")["run"]["status"], "failed_execution")
-        self.engine.step_action("task", "code", "retry", {"attemptId": job["id"]})
+        view = self.engine.view("task")
+        self.assertFalse(view["locked"])
+        self.assertEqual(view["run"]["status"], "failed")
+        self.assertEqual(view["run"]["attempts"][0]["status"], "failed_execution")
+        self.assertTrue(view["history"][0]["finished_at"])
+        self.assertIsNone(self.engine.claim())
+        with self.assertRaisesRegex(ValueError, "不支持节点重试"):
+            self.engine.step_action("task", "code", "retry", {"attemptId": job["id"]})
+        self.assertNotEqual(self.engine.start("task"), key)
         self.assertEqual(self.run_step()["status"], "blocked_uncovered")
-        self.assertEqual(self.engine.view("task")["history"][0]["id"], key)
+        self.assertEqual(self.engine.view("task")["history"][1]["id"], key)
 
-    def test_inconclusive_and_retry(self):
+    def test_legacy_error_releases_lock(self):
+        """旧版等待重试的记录完成迁移，旧证据和错误仍可查。"""
+        self.engine.save_plan("task", [CODE])
+        key = self.engine.start("task")
+        self.engine.claim()
+        with self.store.transaction() as db:
+            db.execute("UPDATE verification_steps SET status='failed_execution', error='旧错误' WHERE run_id=?", (key,))
+            db.execute("UPDATE verification_runs SET status='failed_execution', error='旧错误' WHERE id=?", (key,))
+        self.store.close()
+        self.open()
+        view = self.engine.view("task")
+        self.assertFalse(view["locked"])
+        self.assertEqual(view["run"]["error"], "旧错误")
+        self.assertEqual(view["run"]["status"], "failed")
+        self.assertTrue(view["history"][0]["finished_at"])
+        self.assertNotEqual(self.engine.start("task"), key)
+
+    def test_inconclusive_and_new_run(self):
         self.engine.save_plan("task", [CODE, HUMAN])
         self.responses.extend(["inconclusive", "invalid", "fail"])
-        self.engine.start("task")
+        first = self.engine.start("task")
         run = self.run_step()
         self.assertEqual(run["status"], "inconclusive", run["error"])
-        data = {"attemptId": run["attempts"][-1]["id"]}
-        with self.assertRaises(ValueError):
-            self.engine.step_action("task", "code", "retry", data)
-        self.engine.step_action("task", "code", "retry", data | {"clarification": "按最新设计"})
+        self.assertTrue(self.engine.view("task")["locked"])
+        with self.assertRaisesRegex(ValueError, "补充说明"):
+            self.engine.start("task", clarify_run_id=first)
+        second = self.engine.start("task", clarify_run_id=first, clarification="按最新设计")
         run = self.run_step()
-        self.assertEqual(run["status"], "failed_execution")
+        self.assertNotEqual(first, second)
         self.assertEqual(self.inputs[1]["supplements"][-1]["text"], "按最新设计")
-        self.engine.step_action("task", "code", "retry", {"attemptId": run["attempts"][-1]["id"]})
+        self.assertFalse(run["stale"])
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["attempts"][0]["status"], "failed_execution")
+        self.assertIsNone(run["attempts"][0]["result"])
+        self.assertFalse(self.engine.view("task")["locked"])
+        self.assertEqual(self.engine.view("task", first)["run"]["status"], "inconclusive")
+        self.engine.start("task")
         run = self.run_step()
         self.assertEqual(run["status"], "failed")
-        self.assertEqual(len({a["native_session"] for a in run["attempts"]}), 3)
+        self.assertEqual(run["attempts"][0]["result"], "fail")
+        self.assertEqual(len(run["attempts"]), 1)
+        self.assertEqual(len(self.engine.view("task")["history"]), 3)
         self.assertIsNone(self.engine.claim())
 
     def test_cancel_and_changed_commit(self):
@@ -464,7 +701,7 @@ class VerificationTests(unittest.TestCase):
         self.engine.start("task")
         _git(self.path, "commit", "--allow-empty", "-m", "external")
         run = self.run_step()
-        self.assertEqual(run["status"], "failed_execution")
+        self.assertEqual(run["status"], "failed")
         self.assertIn("commit", run["error"])
 
     def test_scheduler_skill(self):
@@ -528,9 +765,12 @@ class VerificationTests(unittest.TestCase):
         self.assertIn("device_action", config["tools"])
         task = {"assignmentId": job["id"]}
         custom = dict(role="custom", execute=False, tools=config["tools"])
+        self.engine.device = Mock(serial="legacy-device")
+        with self.assertRaisesRegex(ValueError, "真实测试.*仓库方案"):
+            TestTools(self.engine, job, {}, config, str(self.root), self.engine.guard)
         for node in (config, custom):
             with self.subTest(role=node["role"]):
-                tools = TestTools(self.engine, job, {}, node, str(self.root), self.engine.guard)
+                tools = TestTools(self.engine, job, {}, node, str(self.root), self.engine.guard, self.client)
                 self.addCleanup(tools.close)
                 names = {tool["name"] for tool in tools.definitions(task)}
                 self.assertNotIn("device_action", names)
@@ -539,4 +779,4 @@ class VerificationTests(unittest.TestCase):
                 for action, coords in (("tap", [20, 30]), ("swipe", [20, 30, 20, 80]), ("back", [])):
                     with self.assertRaisesRegex(ValueError, "未授权工具"):
                         tools.call(task, "device_action", dict(action=action, coordinates=coords), action)
-        self.engine.device.call.assert_not_called()
+        self.client.call.assert_not_called()

@@ -103,6 +103,9 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 query = parse_qs(urlsplit(self.path).query)
                 self._json(200, engine.view(task_id, query.get("run", [None])[0]))
                 return
+            if action == "verification/preview":
+                self._json(200, engine.preview_commits(task_id))
+                return
             artifact = re.fullmatch(r"verification/artifacts/([\w-]+)", action)
             if artifact:
                 row = engine.read_artifact(task_id, artifact[1])
@@ -118,13 +121,17 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 return
             engine.save_criteria(task_id, data["criteria"], data.get("confirm", False), data.get("revision"))
         elif action == "verification/plan":
-            engine.save_plan(task_id, data["steps"], data.get("revision"))
+            if "selections" in data:
+                engine.select_plans(task_id, data["selections"], data["revision"])
+            else:
+                engine.save_plan(task_id, data["steps"], data.get("revision"))
         elif action == "verification/start":
-            engine.start(task_id, data.get("revision"), data.get("planRevision"))
+            engine.start(task_id, data.get("revision"), data.get("planRevision"), data.get("commits"),
+                         clarify_run_id=data.get("clarifyRunId"), clarification=data.get("clarification", ""))
         elif action == "verification/cancel":
             engine.cancel(task_id, required(data, "runId"))
-        elif step := re.fullmatch(r"verification/steps/([\w-]+)/(retry|human-submit)", action):
-            engine.step_action(task_id, step[1], step[2], data)
+        elif step := re.fullmatch(r"verification/steps/([\w.:-]+)/human-submit", action):
+            engine.step_action(task_id, step[1], "human-submit", data)
         else:
             raise ValueError("未知验证操作")
         app.scheduler.wake()
@@ -151,6 +158,19 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             return
         if self.headers.get("Origin", self.server.origin) != self.server.origin:
             self._json(403, {"error": "仅允许从本地工作台访问"})
+            return
+        if path == "/api/verification/skills/preview" and self.command == "POST" and app.mode in ("live", "worker"):
+            self._json(200, app.service.verification.plans.preview_skill(self._body()))
+            return
+        if path == "/api/verification/resources" and self.command == "POST" and app.mode in ("live", "worker"):
+            self._json(200, app.service.verification.plans.save_resource(self._body()))
+            return
+        if path == "/api/verification/plans" and app.mode in ("live", "worker"):
+            plans = app.service.verification.plans
+            if self.command == "GET":
+                self._json(200, plans.inventory())
+            else:
+                self._json(200, plans.save_form(self._body()))
             return
         if self.command == "GET" and path == "/api/verification/skills":
             self._json(200, {"skills": app.service.verification.list_skills()})

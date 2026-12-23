@@ -267,7 +267,7 @@ def run_check(request, scope):
 <details>
 <summary>Test · 准备会话、授权工具和绑定设备</summary>
 
-这里提取 `run_pipeline` 和 `run_agent_step` 中需要设备的真实测试分支。Test 负责独占设备，前置清理和实装版本核对为待接入步骤。任一步失败都应在 Tester 启动前停止。`preparation_tools` 只提供已授权的设备观察工具和其他非手势工具，`authorized_vac_tools` 追加获准的核验工具。VaC 复用本次独占的设备。
+这里提取 `run_pipeline` 和 `run_agent_step` 中需要设备的真实测试分支。Test 负责独占设备，MuMu 节点重启应用并核对实际加载的版本。任一步失败都应在 Tester 启动前停止。`preparation_tools` 只提供已授权的设备观察工具和其他非手势工具，`authorized_vac_tools` 追加获准的核验工具。VaC 复用本次独占的设备。
 
 注册工具时保留节点信息。调用时，`current_attempt_context` 从 SA 查回本次任务和运行，只允许选择已确认清单内的验收项。
 
@@ -276,8 +276,8 @@ def run_check(request, scope):
 def run_real_test(run, step, session):
     step_input = build_two_layer_input(run, step)
     with device_pool.acquire(step.device_id) as device:
-        clear_test_state(device, step)
-        check_installed_build(device, run.tested_commit)
+        prepare_mumu_session(device, step)
+        verify_loaded_commit(device, run.tested_commit)
         tools = preparation_tools(step)
         tools.extend(authorized_vac_tools(step))
         raw = session.run(input=step_input, tools=tools)  # 此处发生工具调用
@@ -366,7 +366,7 @@ def validate_and_bind(request, scope):
 <details>
 <summary>03 VaCRuntime · 按序执行，隔离每次调用的状态</summary>
 
-运行时只负责分派。`args` 是当前步骤除 `action` 外的参数。基础行为与高级行为使用相同的调用方式。需要复用中间结果的行为按自身约定写入 `ctx.state`，重试时创建全新的上下文。
+运行时只负责分派。`args` 是当前步骤除 `action` 外的参数。基础行为与高级行为使用相同的调用方式。需要复用中间结果的行为按自身约定写入 `ctx.state`，重新验证时创建全新的上下文。
 
 ```python
 class VaCContext:
@@ -489,11 +489,15 @@ def review_reports(records, output, criteria):
             raise RejectOutput("报告与验收项不符")
         if output.result == "pass" and not matches:
             raise RejectOutput("验收项缺少对应的本次报告")
+    if output.result == "fail":
+        supported = criteria_with_failed_reports_or_observations(output, records)
+        if not supported or not failed_criteria(reports).issubset(supported):
+            raise RejectOutput("业务失败缺少本次依据")
 ```
 
-`check_originals_and_collect_reports` 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，异常按节点重试。重试或更换版本后，旧报告只供查阅。
+`check_originals_and_collect_reports` 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，执行异常结束本轮。重新验证从编码测试开始，VaC 在新一轮重新操作并取证。
 
-当前通过必须引用报告。截图或日志仍可说明失败、待定。是否对业务失败也强制要求对应的 VaC 失败报告，待确认。工具故障单独记执行异常，不产生业务判定。
+首版采用方案 A。通过必须引用对应报告。失败须有同一尝试和版本的 VaC 失败报告或有效现场记录（截图、界面树、日志）。每个已判失败的验收项都必须有上述依据。仅有通过或待定报告不能判失败。工具故障单独记执行异常。
 
 </details>
 

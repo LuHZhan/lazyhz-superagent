@@ -193,16 +193,32 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
     return result
 
 
-DEFAULT = plan([
-    {"role": "coding_test", "id": "code-test"},
-    {"role": "real_test", "id": "real-test"},
-], {})
-
-
 def ids(value, allowed):
     check(isinstance(value, list) and all(isinstance(v, str) and v in allowed for v in value)
           and len(value) == len(set(value)), "引用不存在、重复或不属于本次验证")
     return set(value)
+
+
+def check_failure(output: dict, records: dict, failures: dict[str, str]) -> None:
+    """业务失败可由现场观察支持，每个已判失败的验收项都要有依据。
+
+    Args:
+        output: 已完成通用校验和 VaC 复核的节点结论。
+        records: 本次尝试、当前受测版本的工具记录。
+        failures: 本次 VaC 失败报告 ID 到验收项 ID 的映射。
+
+    Raises:
+        ValueError: 只引用通过或待定报告，或遗漏已判失败的验收项。
+    """
+    supported = set()
+    for entry in output["evidence"]:
+        criterion = entry["criterion_id"]
+        for key in entry["references"]:
+            record = records[key]
+            if failures.get(key) == criterion or (record["tool"] in OBSERVATIONS and record["success"]):
+                supported.add(criterion)
+                break
+    check(supported and set(failures.values()) <= supported, "业务失败须逐项引用本次失败报告、截图、界面树或日志")
 
 
 def validate(output: dict, criteria: set[str], records: dict, role: str) -> list[str]:
@@ -215,7 +231,7 @@ def validate(output: dict, criteria: set[str], records: dict, role: str) -> list
         role: 当前节点角色。
 
     Returns:
-        有依据的验收项编号。
+        有依据的验收项编号，不包含自定义 Agent 的独立证据。
 
     Raises:
         ValueError: 协议无效或引用超出本次授权。
@@ -231,16 +247,19 @@ def validate(output: dict, criteria: set[str], records: dict, role: str) -> list
     covered = set()
     for entry in output["evidence"]:
         check(isinstance(entry, dict) and set(entry) == {"criterion_id", "expected", "observed", "references"}
-              and nonempty(entry["expected"]) and nonempty(entry["observed"])
-              and nonempty(entry["criterion_id"]) and entry["criterion_id"] in criteria, "验收项或观察记录无效")
+              and nonempty(entry["expected"]) and nonempty(entry["observed"]), "验收项或观察记录无效")
+        criterion = entry["criterion_id"]
+        if criterion is None:
+            check(role == "custom", "仅自定义 Agent 可以提交独立证据")
+        else:
+            check(nonempty(criterion) and criterion in criteria, "验收项或观察记录无效")
+            covered.add(criterion)
         refs = ids(entry["references"], records)
         allowed = {"coding_test": {"test_exec"}, "human": {"human"},
-                   "real_test": {"vac_device"} if result == "pass" else
-                   {"vac_device", "device_screenshot", "device_ui_tree", "device_logs"},
-                   "custom": {"test_exec", "test_read", "device_screenshot", "device_ui_tree", "device_logs"}}
+                   "real_test": {"vac_device"} if result == "pass" else {"vac_device", *OBSERVATIONS},
+                   "custom": {"test_exec", "test_read", *OBSERVATIONS}}
         check(refs and any(records[k]["tool"] in allowed[role] for k in refs), "需要本步实际执行、设备观察或人工验收的依据")
         check(result != "pass" or all(records[k]["success"] for k in refs), "失败回执不能证明通过")
-        covered.add(entry["criterion_id"])
     check(not covered & uncovered and covered | uncovered == criteria, "请逐项举证或列入 uncovered")
     unknown = output["uncertainty"]
     if result == "inconclusive":
@@ -248,5 +267,5 @@ def validate(output: dict, criteria: set[str], records: dict, role: str) -> list
               and nonempty(unknown["reason"]) and nonempty(unknown["resume_condition"])
               and ids(unknown["references"], records), "待定需要原因、真实依据和继续条件")
     else:
-        check(unknown is None and covered, "通过或失败需要有效证据，且 uncertainty 为 null")
+        check(unknown is None and output["evidence"], "通过或失败需要有效证据，且 uncertainty 为 null")
     return sorted(covered)

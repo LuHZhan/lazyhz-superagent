@@ -1,6 +1,6 @@
 # 测试环节 · 技术实现 · AI
 
-2026-12-21 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
+2026-12-22 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
 
 ## 模块接入
 
@@ -8,7 +8,15 @@
 
 ## 前端交互与验收（VERIFY-09）
 
-以工作区中的 [页面](../../../../public/mock/verification.html)、[交互逻辑](../../../../public/mock/verification.js) 和 [样式](../../../../public/mock/verification.css) 为准。角色可编辑范围见[产品矩阵](product.ai.md#角色与自定义)。以下约束不扩展 Agent 输入输出协议。
+交互参考[整合工作台 Mock](../../../../public/mock/verification-workbench.html)。正式入口见 [app.js](../../../../public/app.js) 和 [verification.js](../../../../public/verification.js)。角色可编辑范围见[产品矩阵](product.ai.md#角色与自定义)。以下约束不扩展 Agent 输入输出协议。
+
+任务列表从 `verification` 读取运行 ID、记录的受测提交、节点进度和尝试 ID。计划、验收清单或用户补充变化后，不复用旧轮次的通过结论。Test 另行核对实际仓库版本。
+
+验证启动时，SA 在运行上下文的 `chat_handoff` 中记录交接消息 ID 和各仓库的初始提交。任务视图按任务和消息 ID 关联最近一次使用该回复的验证，返回 `messages[].handoff` 中的 `runId` 和 `commits`。旧记录缺少关联时不按正文匹配。该字段不传给测试节点。
+
+产物侧栏按当前任务和产物 ID 读取原文件。文本和 JSON 按纯文本展示，截图使用图片预览。VaC 核验详情与普通测试产物共用原文展示逻辑。
+
+Trace 按 `runId` 和 `attemptId` 关联节点，分别记录开始、等待人工、结束和 VaC 报告。历史跳转按任务读取 `GET /api/tasks/{taskId}/verification?run={runId}`，再按尝试 ID 选中节点。相同名称和相同序号不能用来跨轮匹配。
 
 | 检查对象 | 可观察行为 |
 | --- | --- |
@@ -18,8 +26,8 @@
 | 单击、双击与拖拽 | 单击立即显示详情，避免自动滚动在第二次点击前移走目标。双击只打开一次对应配置，拖拽排序不误开面板。展开流程时可单击打开。移动端保留编辑按钮与位置选择器。 |
 | 面板与遮罩 | 右侧面板滑入并渐显 300 ms，滑出并渐隐 220 ms，遮罩同步改变透明度。保存、取消、关闭、Esc 和遮罩关闭均有退出过渡。面板内按下后拖到外侧松开不误关，删除确认与外层取消分开。尊重系统减少动态效果设置。 |
 | 运行反馈 | 激活节点脉冲、连线光点向右、交接高亮移动到下一节点。保持运行中图标连续旋转，计时和日志刷新不重置动画。进度条按帧平滑推进，切换倍速不中断，暂停时保持当前位置，进入新节点后显示新进度。失败不向下游交接。 |
-| 编码测试 | `execute` 固定为 `true`，写入开关独立。重置只作用于可归属的中断写入，按最后确认版本重跑 |
-| 设备前置检查 | 展示清理与版本核对，核对失败时不调用 VaC。业务结果与工具运行状态分别显示 |
+| 编码测试 | `execute` 固定开启，写入开关独立。写入中断结束本轮，保留已提交的改动 |
+| 设备前置检查 | 依据本次 `device_session` 回执展示重启、残留会话回收和版本核对结果。准备失败不调用 VaC，本轮验证失败 |
 
 **计划锁定**。仅对当前 Task 处理插入、改配、排序与确认删除。**正式运行期间禁止修改测试计划**（编辑入口锁定，须先中止当前运行再编辑并重跑）。Mock 在编辑时冻结播放并演示保留未变前置结果，仅用于界面体验，不代表真实运行支持热改计划。
 
@@ -117,11 +125,13 @@
 
 `evidence[]` 各项为 `{criterion_id, expected, observed, references}`；`references`、`artifacts` 和 `attachments` 均为 SA 可解析的记录 ID 数组，原始工具回执、报告或人工材料必须真实存在且属于当前任务、当前阶段尝试及对应受测版本（下游不得引用前序节点的执行回执冒充本阶段依据）。`uncovered` 为本阶段未覆盖的验收项 ID 数组：允许单节点将超出自身验证能力的项记入 `uncovered` 并通过本阶段，但全链完成判定前 SA 必须校验**所有已通过节点给出有效证据覆盖的 `criterion_id` 并集 `⊇` 全部固定 `acceptance_criteria`**。`summary` 是字符串；长产物由 LLM 总结，完整原文和来源仍保存，可按引用读取。`uncertainty` 仅在 `inconclusive` 时为包含 `reason / references / resume_condition` 的对象。超时、工具故障和等待人工属于 SA 管理的执行状态，不塞入角色 `result`。前序组件测试通过不能替代当前节点要求的真机验证。
 
+仅 `custom` 可显式提交 `criterion_id: null`。独立证据仍须填写预期、观察和本步有效回执，可与关联验收项的证据同时提交。`covered_ac` 仅保存有效验收项编号。仅有独立证据时，`covered_ac` 为空，`uncovered` 列出整份清单。通过或失败均须有证据。
+
 平台先校验输出协议、证据归属与可读取性、候选版本有效性，再接受角色结论。命令退出码为零、报告存在、LLM 宣称成功均不足以单独通过业务验收。SA 核验记录的真实性和一致性。程序只判定已声明且可观察的预期，验证设计能否完整覆盖业务需求仍需审查。
 
 <a id="vac"></a>
 
-**真实测试接入边界**。`real_test` 通过 `vac_device` 提交设备操作。通过必须引用本次 VaC 报告，当前协议允许截图、界面树或日志说明失败或待定。业务失败强制引用失败报告的提议待确认。下文展示与 [VaC](../vac/implementation.ai.md) 的通用交接。具体验收项和预期见上方 JSON 示例。Test 在 `run_agent_step` 中提供已授权工具。`session.run` 期间由 Tester 选择验收项并发起调用，SA 绑定本次尝试并复用同一设备，返回已保存的报告 ID。参数传递方式仅为示意。
+**真实测试接入边界**。`real_test` 通过 `vac_device` 提交设备操作。通过必须引用本次 VaC 报告，失败可以引用失败报告，或提供本次尝试、当前版本的截图、界面树、日志。已判失败的验收项必须逐项举证。下文展示与 [VaC](../vac/implementation.ai.md) 的通用交接。具体验收项和预期见上方 JSON 示例。Test 在 `run_agent_step` 中提供已授权工具。`session.run` 期间由 Tester 选择验收项并发起调用，SA 绑定本次尝试并复用同一设备，返回已保存的报告 ID。参数传递方式仅为示意。
 
 ```python
 def authorized_vac_tools(step):
@@ -170,7 +180,7 @@ def tester_turn(step_input, call_tool):
 
 编码测试、真实测试、自定义角色复用 Agent 节点执行逻辑，各自使用独立会话、Prompt、Skill 和权限。人工节点采用相同输出协议，由工作台收集结果，不调用 LLM 代答。
 
-执行顺序：读取当前节点 → 组装固定输入与前序输出 → 事务外执行节点或等待人工 → SA 核验并保存输出 → 成功进入下一节点；失败停止，待定等待解除条件，执行异常等待处理。既定验收条件不由节点决定，全部必需节点通过且全链 AC 并集覆盖后才能完成验证。
+执行顺序：读取当前节点 → 组装固定输入与前序输出 → 事务外执行节点或等待人工 → SA 核验并保存输出 → 成功进入下一节点；失败停止，待定等待解除条件，执行异常立即结束本轮并记为验证失败。既定验收条件不由节点决定，全部必需节点通过且全链 AC 并集覆盖后才能完成验证。
 
 ### 核心执行伪代码骨架（语言无关）
 
@@ -179,7 +189,7 @@ def tester_turn(step_input, call_tool):
 ```python
 # 数据结构：有序节点列表（无 next 指针）
 TestPlan  = { task_id, tested_commit, steps: list[StepConfig], locked: bool }
-StepState = { step_id, attempt_id, status, result, covered_ac, reset_requested }
+StepState = { step_id, attempt_id, status, result, covered_ac }
 
 def run_pipeline(run):
     for step in run.plan.steps:
@@ -196,30 +206,30 @@ def run_pipeline(run):
             mark_step_running(run, step)
 
         # 阶段 B（事务外执行，不占用数据库锁）：组装两层输入并运行节点
-        if step.role == "coding_test" and step.reset_requested:
-            reset_owned_test_writes(step, run.tested_commit)  # 仅重置可归属写入，归属不明则停止
         step_input = build_two_layer_input(run, step)
         if step.requires_device:
-            with device_pool.acquire(step.device_id) as device:
-                clear_test_state(device, step)                # 仅清理测试会话及授权范围内的临时状态
-                check_installed_build(device, run.tested_commit)  # 未匹配则记执行异常
-                output = run_agent_step(step, step_input)
-        else:
-            output = run_agent_step(step, step_input)   # 编码测试等无共享设备节点直接执行
+            device = acquire_or_continue(run, step)     # 新会话才启动 Metro 并重启应用
+            verify_device_and_commit(device, step)      # 每步核对版本和前台进程
+        output = run_agent_step(step, step_input)       # 独立上下文，按当前 Skill 分配工具
 
         # 单步收卷核验（先推进 coding_test 测试 commit，再核对本步真实证据归属）
         verify_output(run, step, output)
+        reuse = output.result == "pass" and same_device_session(step, next_step)
+        if not reuse:
+            close_device_if_open()                      # 取消或异常退出也须回收
 
         # 阶段 C（短事务，毫秒级）：原子保存本步结果与下步就绪状态
         with sqlite.transaction():
             save_step_result(run, step, output)
             if output.result == "pass":
                 mark_next_ready(run, step)
+                if reuse:
+                    claim_next_in_same_transaction(run)
             elif output.result == "fail":
                 release_coding_write_lock(run.task_id)  # 释放编码写锁，保留已提交测试代码
                 return
             elif output.result == "inconclusive":
-                return                                  # 等待澄清后原地重跑本步
+                return                                  # 补充澄清后新开一轮
 
     # 全链结束：校验固定验收清单合集零漏测
     check_all_ac_covered(run)
@@ -255,7 +265,8 @@ def verify_output(run, step, output):
         run.tested_commit = latest_authorized_test_commit(run) # 先推进受测版本再验证据
 
     for ev in output.evidence:
-        if ev.criterion_id not in run.fixed_ac_ids:
+        independent = step.role == "custom" and ev.criterion_id is None
+        if not independent and ev.criterion_id not in run.fixed_ac_ids:
             raise RejectOutput("引用了不存在的验收项")
         for ref_id in ev.references:
             rec = db.get_record(ref_id)
@@ -282,26 +293,26 @@ def update_plan(task_id, new_steps):
     save_plan(task_id, new_steps)
 
 def on_service_restart():
-    for run in load_active_runs():
-        for step in run.steps:
-            if step.status == "running":                      # 不断点续测：中断节点标异常待重跑
-                save_state(step, status="failed_execution", reason="interrupted")
+    for step in interrupted_running_steps():
+        fail_run_and_step(step, reason="后台执行中断")  # 同一事务写入节点异常、整轮失败和结束时间
 
-def retry_step(run, step_id):
-    assert step.status in ("failed_execution", "inconclusive")
-    reset_step_to_pending(step)                               # 保留已完成前置步，只重跑当前步
-    run_pipeline(run)
+def verify_again(task, clarification=None):
+    check_plan_criteria_and_commits(task)
+    run = create_new_run(task, clarification)
+    enqueue(run, index=0)                            # 第一个仓库的编码测试
 ```
 
 ## 版本、存储与恢复
 
-沿用主体 SQLite 保存验证运行、节点顺序、当前进度、阶段尝试、结果、人工输入和产物索引，完整产物存放在 SA 管理的数据目录（沿用当前材料存储能力时可保存于数据库）。当前使用 SQLite 版本 6，完整原文以 BLOB 存储。一个验证运行绑定 Task、输入修订、角色计划 / Prompt / Skill 版本和各仓库的 `commit_id`；每个阶段保存实际输入输出、受测 commit、原生 Session/Turn、开始结束时间及证据引用。
+沿用主体 SQLite 保存验证运行、节点顺序、当前进度、阶段尝试、结果、人工输入和产物索引，完整产物存放在 SA 管理的数据目录（沿用当前材料存储能力时可保存于数据库）。当前数据库结构版本为 7，完整原文以 BLOB 存储。一个验证运行绑定 Task、输入修订、角色计划 / Prompt / Skill 版本和各仓库的 `commit_id`；每个阶段保存实际输入输出、受测 commit、原生 Session/Turn、开始结束时间及证据引用。
 
 **开发交接前提**：提交任务相关源码和测试改动是开发过程的最后一步，由开发环节负责完成并交接各仓库完整 `commit_id`。测试节点消费交接的代码和版本信息，不负责执行或复查开发提交步骤；本测试方案不新增开发提交检查节点，也不另设代码快照。
 
 **测试写代码与版本推进（方案 A）**：仅首位「编码测试」允许在授权 `write_paths` 内补充或修改测试代码，并经受控 Git 提交将当前 Run 的受测版本由开发交接 commit 线性推进至新 `commit_id`，针对该版本运行并记录结果；后续节点（真实测试、自定义角色、人工验收）对源码与测试仓一律只读，统一绑定该 `commit_id`，消除中段提交导致前置结果失效的问题。报告、缓存等运行产物通过材料存储保存。验证期间暂停同 Task 编码写入（以工具权限和阶段身份落实），验证结束（通过、失败或中止）即释放限制；失败交回修复时保留编码测试已提交的测试代码供复现与回归，SA 可向编码 Worker 附带失败依据与产物索引（非自动循环）。外部真机/测试环境经 SA 受控测试工具桥接，不给禁网代码容器开网或提权，共享有状态资源按设备/环境 ID 串行排队。本地候选 commit 不等于 push、创建 MR 或交付完成。
 
-在同一 SQLite 事务内按**节点级**保存本阶段已接受结果与下一阶段就绪状态，提交后再启动下一节点；使用原子领取和阶段尝试身份避免重复推进。不能持有数据库事务等待模型或工具。控制动作支持：显式中止当前运行（Cancel）、原地重试异常节点（Retry，不重跑已通过前置节点），以及节点输出协议格式非法时的有限次自纠（如 1 次重试，仍失败再记为执行异常）。**不提供节点内断点续测**：中途中断或重启后，保留已完成前置节点记录（不重跑整条链），将中断时仍在运行的节点直接标为中断/执行异常，后续由用户或重试从该节点开头重新执行；写入中断时只重置可归属的改动，保留已确认的受测提交。无法证明归属时阻断重试。人工重复提交和迟到回调须幂等。`inconclusive` 在代码 `commit_id` 未变且仅用户补充澄清时，允许直接重跑当前待定节点继续（若修改了固定验收条件，则须重验受影响前置节点）。失败后由用户继续修复并形成新的候选 commit，保留旧验证记录。
+节点异常与整轮失败在同一个 SQLite 事务内写入。保留错误、结束时间与原始证据，不写业务结论。服务启动时将旧版等待重试的异常运行收为失败。人工输入校验不通过时仍等待有效输入。一次输出格式自纠不重新执行工具。中止与迟到回调不能覆盖终态。重新验证仅走启动接口，创建新 Run 和首个编码测试节点。
+
+测试工具区分可纠正的请求错误与执行故障。工具参数无效时拒绝请求。设备断开、测试命令超时、容器无法回收等故障直接结束节点，Codex 不能继续调用工具或提交通过结论。正常执行但断言未通过的命令仍保留非零退出码和报告，交由节点据实判定。
 
 ## 长产物交接
 
@@ -337,7 +348,8 @@ test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts", "src/**/*.test.tsx
   - `coding_test.md`：独立编码测试身份；禁改业务源码，仅在授权 `write_paths` 补充测试并经受控 Git 提交后执行；代码无法覆盖的项如实填入 `uncovered`；每条 `evidence` 须引用本阶段工具回执。
   - `real_test.md`：独立真机或场景测试身份。代码只读，通过受控工具获取本步依据，禁止借用前序回执。需求冲突按 `inconclusive` 上报。真实测试的通过条件见[接入边界](#vac)。
   - `custom_agent.md`：受控自定义检查身份；加载指定 Skill 方法论，代码只读，遵守统一 JSON 契约与本步举证约束。
-- **计划校验目标**。工作台固定勾选编码测试的「执行测试命令」，计划校验拒绝 `coding_test.execute=false`。真实测试选中 Skill 时立即提示缺少的 `vac` 目标、行为或对应设备授权，不兼容旧配置。正式后端已有启动前冻结校验，提前提示与命令必开仍待接入。
+- **编码测试**。仓库方案固定勾选「执行测试命令」。保存计划和启动验证都要检查 `coding_test.execute`，关闭时拒绝执行。已保存的旧版独立计划如曾关闭命令，保留原值，由用户在节点配置中显式开启。`write` 独立授权，关闭时仍可运行已有测试。
+- **真实测试**。仓库节点选择器将缺少 `vac` 的 Skill 标记为「待配置 VaC」。SA 读取授权时核对目标、行为和工具，启动时再次核对。旧版独立计划如包含 `real_test` 或需要设备的自定义节点，启动时要求改选仓库方案。恢复时检查尚未执行完的真实测试节点，缺少仓库绑定或冻结的 MuMu 配置时停止，禁止回退到 `SA_VERIFY_ADB_SERIAL`。历史结果按原记录读取。
 - **Skill 配置格式**：沿用标准 Markdown + YAML Frontmatter，存放于 `.sa/verification-skills/<skill-id>/SKILL.md`：
 
 ```markdown
@@ -352,7 +364,7 @@ tools: [device_status, device_screenshot, device_ui_tree, device_action, device_
 # 检查步骤说明（注入到节点会话）
 ```
 
-上例仅展示设备权限字段。真实测试还需提供 `vac` 目标与行为配置，见[完整示例](../../../../examples/verification-skills/android-dialog/SKILL.md)。`device_action` 暂不向任何测试会话发布，即使 Skill 已声明，直接调用也会被拒绝。该声明保留给 VaC 驱动，其他已授权的设备工具仍可读取状态。
+上例仅展示设备权限字段。真实测试还需提供 `vac` 目标与行为配置，见[完整示例](../../../../examples/verification-skills/android-dialog/SKILL.md)。`device_action` 暂不向任何测试会话发布，即使 Skill 已声明，直接调用也会被拒绝。该声明保留给 VaC 驱动，其他已授权的设备工具仍可读取状态。自定义 Agent 可在连续的设备会话中使用本节点 Skill 授权的只读工具，例如通过 `device_screenshot` 取得当前页面 PNG 和本节点的证据 ID。
 
 ### 3. 正式 HTTP 接口路由（沿用 `sa/web.py` 风格）
 
@@ -361,22 +373,24 @@ tools: [device_status, device_screenshot, device_ui_tree, device_action, device_
 | `GET /api/tasks/{id}/verification` | 获取验收清单、计划、运行记录、各步状态及节点详情 | 计划预览返回 `prompts` 和 `testPaths`，查看运行时从 `run` 读取启动时保存的同名字段 |
 | `POST /api/tasks/{id}/acceptance-criteria` | 保存/确认固定验收清单 | 运行中拒绝；SA 自动递增分配 `AC-N`，删项不复用旧号 |
 | `POST /api/tasks/{id}/verification/plan` | 保存/修改测试计划 `steps[]` | **运行中返回 409/400 拒绝**（严格锁定） |
-| `POST /api/tasks/{id}/verification/start` | 启动一次新的验证运行 | 核对清单已确认与开发 commit，加编码写锁并唤醒 `scheduler` |
+| `POST /api/tasks/{id}/verification/start` | 启动一次新的验证运行 | 核对清单已确认与开发 commit，待定后提交 `clarifyRunId` 与 `clarification`。新一轮从编码测试开始，加编码写锁并唤醒 `scheduler` |
 | `POST /api/tasks/{id}/verification/cancel` | 中止当前运行（Cancel） | 标 `cancelled` 并释放编码写锁 |
-| `POST /api/tasks/{id}/verification/steps/{stepId}/retry` | 原地重试异常或已澄清待定节点（Retry） | 保留已完成前置步，重置该步并唤醒 `scheduler` |
-| `POST /api/tasks/{id}/verification/steps/{stepId}/human-submit` | 提交人工验收结论与依据 | 必填非空依据，按 `attemptId` 幂等 |
+| `POST /api/tasks/{id}/verification/steps/{stepId}/human-submit` | 提交人工验收结论与依据 | `result` 为 `pass` 或 `fail`，`covered` 至少含一项当前验收条件 ID，`evidence` 去除空白后非空。按 `attemptId` 幂等 |
 | `GET /api/tasks/{id}/verification/artifacts/{artifactId}` | 读取完整报告原文或真机截图 | 校验归属当前任务，防跨任务读取 |
 | `GET /api/verification/skills` | 获取本地已配置的测试 Skill 清单 | 供工作台节点编辑面板下拉选择 |
 
-### 4. SQLite 表结构（拼入现有 `tasks.sqlite3`，5 张表）
+### 4. SQLite 表结构（拼入现有 `tasks.sqlite3`，6 张表）
 
 沿用 `sa/db/store.py` 命名约定（`snake_case`、`TEXT PRIMARY KEY`、ISO UTC 时间戳、JSON 文本列、`PRAGMA user_version` 递增迁移）：
 
-1. **`task_acceptance_criteria`**：`(task_id, id)` 联合主键、`description`、`status`（`draft/confirmed/deleted`）、`revision`、`confirmed_at`。
-2. **`verification_plans`**：`task_id` 主键、`steps_json`、`revision`、`updated_at`。
-3. **`verification_runs`**：`id` 主键、`task_id`、`plan_revision`、`criteria_revision`、`plan_snapshot_json`、`repo_commits_json`、`status`（`running/verified/failed/inconclusive/blocked_uncovered/cancelled/failed_execution`）、`error`、`started_at`、`finished_at`。
-4. **`verification_steps`**：`id`（即 `attempt_id`）主键、`run_id`、`step_id`、`step_index`、`role`、`attempt_no`、`status`（7 种执行状态）、`result`（`pass/fail/inconclusive/NULL`）、`input_json`、`output_json`、`covered_ac_json`、`native_session`、`started_at`、`finished_at`、`error`。
-5. **`verification_artifacts`**：`id` 主键、`task_id`、`run_id`、`attempt_id`、`commit_id`、`kind`（`coding_patch/report/screenshot/tool_call`）、`mime_type`、`content`（BLOB）、`digest`、`summary`、`summary_error`、`exposed_to_downstream`（`0/1` 控制下游原文白名单）、`created_at`。
+1. **`task_acceptance_sets`** 以 `task_id` 为主键。每次保存递增一次 `revision`，确认时写入 `confirmed_at`，保存草稿或清空时置空。
+2. **`task_acceptance_criteria`** 以 `(task_id, id)` 为联合主键，关联清单主表。明细保存 `description`、从 0 开始的 `index` 和 `deleted`。迁移时将旧 `position` 原样写入 `"index"`，已删除的编号不再分配。
+3. **`verification_plans`**：`task_id` 主键、`steps_json`、`revision`、`updated_at`。
+4. **`verification_runs`**：`id` 主键、`task_id`、`plan_revision`、`criteria_revision`、`plan_snapshot_json`、`repo_commits_json`、`status`（`running/verified/failed/inconclusive/blocked_uncovered/cancelled/failed_execution`）、`error`、`started_at`、`finished_at`。
+5. **`verification_steps`**：`id`（即 `attempt_id`）主键、`run_id`、`step_id`、`step_index`、`role`、`attempt_no`、`status`（7 种执行状态）、`result`（`pass/fail/inconclusive/NULL`）、`input_json`、`output_json`、`covered_ac_json`、`native_session`、`started_at`、`finished_at`、`error`。
+6. **`verification_artifacts`**：`id` 主键、`task_id`、`run_id`、`attempt_id`、`commit_id`、`kind`（`coding_patch/report/screenshot/tool_call`）、`mime_type`、`content`（BLOB）、`digest`、`summary`、`summary_error`、`exposed_to_downstream`（`0/1` 控制下游原文白名单）、`created_at`。
+
+升级到 v7 时，按任务取旧明细的最大版本（含已删除项）。仅在有效项非空且全部已确认时取这些项中最晚的确认时间。旧数据含未知状态或确认项缺少确认时间时，停止迁移并回滚，不推测确认时间。升级保留删除记录、运行快照和证据。迁移前应备份数据库，回退旧版程序时使用对应的旧版备份。
 
 ### 5. 验证计划与当前边界
 

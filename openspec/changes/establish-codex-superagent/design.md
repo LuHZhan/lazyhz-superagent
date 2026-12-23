@@ -187,7 +187,7 @@ LazyHz SuperAgent 简称 SA，仓库名为 `lazyhz-superagent`。Python 和 Type
 
 ### 首轮实现入口
 
-`python -m sa` 进入命令行入口，由 Application 组装信源、任务服务、Router 和 Worker。接口分别定义在 `sa/routing/router.py` 和 `sa/workers/runtime.py`。`live` 模式选用 DeepSeek Router 与 Codex Worker，`demo` 使用本地模拟实现；新增 `worker` 模式承接本人在 localhost 明确创建的任务，程序确定分派后运行真实 Codex，不启动 DeepSeek 或 CODING。[命令行入口](../../../sa/__main__.py) · [Application](../../../sa/app.py)
+`python -m sa` 进入命令行入口，由 Application 组装信源、任务服务、Router 和 Worker。接口分别定义在 `sa/routing/router.py` 和 `sa/workers/runtime.py`。`live` 下，CODING 任务由 DeepSeek Router 分派，本地新建由 LocalRouter 直接交给 Codex Worker。`worker` 只接收本地新建，不启动 DeepSeek 或 CODING。`demo` 使用本地模拟实现。[命令行入口](../../../sa/__main__.py) · [Application](../../../sa/app.py)
 
 CODING 轮询和 localhost 答复都经 SourcePipeline 进入 TaskService。任务服务按来源实例和事件 ID 去重，核对答复引用的任务与问题。SQLite 保存事件、Task、Thread 关联、Assignment、问题、答复和运行引用。Scheduler 安排后续执行。重启后原问题及 Worker 会话引用仍可用于续办。投递结果不明时，SA 使用已保存的原生会话和回合 ID 只读核对，缺少证据时保留待核对状态。[SourcePipeline](../../../sa/sources/pipeline.py) · [TaskService](../../../sa/tasks/service.py) · [Scheduler](../../../sa/tasks/scheduler.py) · [Store](../../../sa/db/store.py)
 
@@ -209,11 +209,15 @@ Python 信源和本地核对脚本共用个人令牌读取入口。进程和文�
 
 ### UI-03 本地真实 Worker 工作台（2026-12-03）
 
-**信道收件箱。** 前端从 `/api/state` 的 `codingDefects` 读取 CODING 的待审批、已受理及已关闭记录，保留原审批接口。非 CODING 的 Task 按 `source` 进入已受理视图并链接到原对话，`local` 和 `localhost` 归入同一信道。状态和关键词共同决定信道计数，信道筛选约束可见行。列表刷新保留筛选条件，数据未变化时不重建列表。其他信道的待审批数据仍由各信源适配器负责提供。
+**信道收件箱。** SA 在 `/api/state` 的 `inboxSources` 中列出当前启用的信源。工作台据此生成筛选项，保留零条记录的信源。停用信源后清除对应的筛选，历史 Task 仍可从任务列表打开。
+
+CODING 的待审批、已受理和已关闭记录来自 `codingDefects`，沿用原审批接口。其他已接入信源的 Task 按 `source` 进入已受理视图，`local` 和 `localhost` 归入同一信道。状态和关键词共同决定计数。列表刷新时保留仍有效的筛选，数据未变化时不重建列表。
 
 **配置与进程。** `--mode worker` 通过 Worker 使用 CodexWorkerRuntime、SA 独立 SIWC 及 Docker 工具，要求启用 Docker 工作区。`--project-dir` 决定 `.sa/repositories.toml`、`.sa/environments.toml` 和 `.env.local` 的读取根；`--data-dir` 决定 Store、执行目录与任务 clone 的位置，默认使用 `state_root()/worker`。两项路径各有职责，配置根不授予模型任意目录访问。`demo`、`worker`、`live` 默认分开保存数据；已有独立验收记录不隐式导入，也不复制桌面 Codex 会话。可并行保留 4310 演示和 4311 本地真实工作台。
 
-**输入流转。** `/api/state` 返回 `canCreateLocalTask` 与 `localProjects`，项目列表只包含当前 catalog 中有仓库的项目 ID 和用途描述。经 loopback、Host、Origin 校验的 `POST /api/tasks` 提交 `eventId`、`project`、`title`、`instruction` 及可选 `description`。服务端从配置核对项目并生成 `Trigger(source=local, source_instance=local:<project>, thread_id=local:<eventId>, actor_id=owner)`，不信任浏览器指定身份或任意宿主路径。`owner` 为个人本地部署的来源约定，不构成用户身份认证。随后经 SourcePipeline、TaskService 持久化，由 Scheduler 处理。LocalRouter 只为明确的新建输入返回 `new`，不调用模型；外部信源的语义归属仍保留原 Router 路径。
+**本地创建。** `worker` 和 `live` 通过 `/api/state` 返回 `canCreateLocalTask` 与 `localProjects`。启用 Docker 且至少有一个包含仓库的项目时，工作台展示可选项目和仓库职责。经 loopback、Host、Origin 校验的 `POST /api/tasks` 提交 `eventId`、`project`、`title`、`instruction` 及可选描述和验收草稿。SA 校验项目，生成 `Trigger(source=local, source_instance=local:<project>, thread_id=local:<eventId>, actor_id=owner)`。浏览器不能指定身份或任意宿主路径。`owner` 是个人部署约定，不构成用户身份认证。
+
+**按来源分派。** Application 分别登记本地项目和 CODING 绑定项目。SourcePipeline 接收输入，TaskService 在首次分派或路由澄清时，读取任务持久化的原始来源。`live` 对 `local` 使用 LocalRouter，直接返回 `new`，CODING 沿用 DeepSeek Router。回复 Worker 的消息沿原会话继续。Trace 优先展示实际分派记录，缺少记录时根据模式和任务来源显示。
 
 **本地访问修订（2026-12-04 已确认）。** Python 工作台和共用前端的旧 Node 原型不再生成本地随机 token，启动地址不带凭据 fragment；前端不保存或发送工作台 Bearer 密钥。工作台与 Trace 使用同一端口，裸 URL 可直接访问，后台重启无需替换链接。服务仍绑定 `127.0.0.1`，Host 必须匹配实际监听地址和端口，携带 Origin 的请求必须与服务 origin 一致；这些检查不等同用户认证，本机能连接端口的程序仍可调用 API。此变更不影响 CODING/OpenAI 的外部凭据、SIWC 身份和订阅校验、Task Authorization 或受控工具的读写检查。
 

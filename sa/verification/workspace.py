@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path
 
 from ..db.verification_dao import ready_repositories
+from ..errors import FatalToolError
 from ..repositories.git import _checkout_options, _git, inspect_changes
 from .protocol import check
 
@@ -85,14 +86,14 @@ class Candidate:
             if _git(self.path, *args, "diff", "--cached", "--name-only", "--", path):
                 _git(self.path, *args, "-c", "commit.gpgSign=false", "commit", "--only", "-m",
                      "test: 补充任务验收回归", "--", path)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as error:
             if _git(self.path, "rev-parse", "HEAD") == expected:
                 _git(self.path, *args, "restore", "--staged", "--", path)
                 if old is None:
                     target.unlink(missing_ok=True)
                 else:
                     target.write_bytes(old)
-            raise
+            raise FatalToolError(str(error)) from error
         return self.head()
 
 
@@ -110,21 +111,37 @@ def describe_paths(repos: dict[str, Candidate], write: bool) -> list[dict]:
     for key, repo in repos.items():
         folders = (repo.path / name for name in ("__tests__", "tests", "test"))
         directories = [p.name + "/" for p in folders if p.is_dir() and p.resolve() == p]
-        result.append(dict(id=key, patterns=list(repo.test_paths), directories=directories,
-                           writeDenied=repo.write_denied, writable=write and bool(repo.patterns)))
+        result.append({"id": key, "patterns": list(repo.test_paths), "directories": directories,
+                       "writeDenied": repo.write_denied, "writable": write and bool(repo.patterns)})
     return result
 
 
-def candidates(workspace, db, task):
-    """复用任务的有效读取授权，独立核对测试写入范围。"""
+def candidates(workspace, db, task, selected=None):
+    """复用有效读取授权，独立核对测试写入范围。
+
+    Args:
+        workspace: 工作区工具。
+        db: 当前数据库连接。
+        task: 验证所属任务。
+        selected: 本轮所选仓库 ID，旧计划省略时使用全部已交接仓库。
+
+    Returns:
+        按仓库 ID 索引的受测工作区。
+
+    Raises:
+        ValueError: 开发未交接或所选仓库授权已变化。
+    """
     check(workspace is not None, "请先启用 Docker 工作区")
     check(task["status"] == "completed" and not task["hold_reason"] and not task["run_id"], "请先结束编码并完成开发交接")
     catalog = workspace.workspaces._repositories(task)
     requests = ready_repositories(db, task)
+    if selected is not None:
+        check(requests.keys() >= set(selected), "任务仓库已变化，请重新选择")
+        requests = {key: requests[key] for key in selected}
     check(requests and requests.keys() <= catalog.keys(), "缺少已交接的任务仓库")
     result = {}
     for env in {catalog[key].environment for key in requests}:
-        for mount in workspace._mounts(db, task, env):
+        for mount in workspace._mounts(db, task, env, repository_ids=requests):
             key = mount.repository_id
             if key not in requests:
                 continue

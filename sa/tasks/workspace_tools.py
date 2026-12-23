@@ -136,13 +136,14 @@ class WorkspaceTools:
             raise ValueError("新指令的权限意图尚未核对，工作区工具已暂停")
         return row
 
-    def _mounts(self, db, row, environment):
+    def _mounts(self, db, row, environment, *, repository_ids=None):
         """按当前有效权限组装挂载，写入受限时独立核对读取权限。
 
         Args:
             db: 当前事务的连接。
             row: 当前任务记录。
             environment: 工作区所属执行环境。
+            repository_ids: 验证时限定的仓库，开发阶段省略则按原有授权挂载。
 
         Returns:
             本环境可以访问的挂载列表。
@@ -153,6 +154,8 @@ class WorkspaceTools:
         catalog = self.workspaces._repositories(row)
         mounts = []
         for request in WorkspaceDAO.list_requests(db, row["id"]):
+            if repository_ids is not None and request["repo_id"] not in repository_ids:
+                continue
             repo = catalog.get(request["repo_id"])
             if not repo or repo.environment != environment or not request["granted_access"]:
                 continue

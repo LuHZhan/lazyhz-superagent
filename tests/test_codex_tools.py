@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sa.errors import BackendError
+from sa.errors import BackendError, FatalToolError
 from sa.workers.codex import CodexWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput, WorkerToolDeferred
 
@@ -194,6 +194,29 @@ class CodexToolsTests(unittest.TestCase):
         with patch.object(self.worker, "_argv", return_value=command):
             return self.worker.read_turn(self.task, "tool-session", "tool-turn")
 
+    def _use_screenshot(self):
+        """按测试会话协议注册设备截图工具。"""
+        self.task["verificationPrompt"] = "只执行本次场景验证"
+        self.tools.specs = [dict(DEFINITION, name="device_screenshot",
+                                 inputSchema={"type": "object", "properties": {}, "required": []})]
+
+    def test_fatal_tool_stops_turn(self):
+        """测试执行故障直接交给调度器，不能让模型再试。"""
+        self._use_screenshot()
+        self.tools.error = FatalToolError("设备截图失败")
+        with self.assertRaisesRegex(FatalToolError, "设备截图失败"):
+            self.run_peer("verification")
+        self.assertEqual(len(self.tools.calls), 1)
+        self.assertEqual(self.tools.finishes, [self.task])
+
+    def test_unexpected_verification_error_stops_turn(self):
+        """未知异常不交回模型重试，也不向用户披露内部细节。"""
+        self._use_screenshot()
+        self.tools.error = RuntimeError("private")
+        with self.assertRaisesRegex(FatalToolError, "^测试工具执行异常$"):
+            self.run_peer("verification")
+        self.assertEqual(len(self.tools.calls), 1)
+
     def test_registers_function_tools_and_returns_callback_result(self):
         output = self.run_peer()
         response = json.loads(output.text)[0]
@@ -206,9 +229,7 @@ class CodexToolsTests(unittest.TestCase):
         self.assertEqual(self.saved, [("tool-session",), ("tool-session", "tool-turn")])
 
     def test_verification_screenshot(self):
-        self.task["verificationPrompt"] = "只执行本次场景验证"
-        self.tools.specs = [dict(DEFINITION, name="device_screenshot",
-                                 inputSchema={"type": "object", "properties": {}, "required": []})]
+        self._use_screenshot()
         with patch.object(self.tools, "call", return_value={"id": "proof", "image": b"png"}):
             response = json.loads(self.run_peer("verification").text)[0]
         self.assertTrue(response["success"])

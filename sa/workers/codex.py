@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..errors import BackendError
+from ..errors import BackendError, FatalToolError
 from ..observability import safe_emit
 from .materials import image_inputs
 from .permissions import (
@@ -407,9 +407,13 @@ class _StdioSession:
                         deferred = pending.output
                         result = {"status": "pending", "kind": deferred.kind, "text": deferred.text,
                                   "repositoryId": deferred.repository_id, "access": deferred.access}
+                    except FatalToolError:
+                        raise
                     except (BackendError, ValueError) as error:
                         result, success = {"error": str(error)}, False
                     except Exception:  # noqa: BLE001 - Return a bounded tool error without leaking host details.
+                        if task.get("verificationPrompt"):
+                            raise FatalToolError("测试工具执行异常") from None
                         result, success = {"error": "工具执行失败，请核对本地工作区状态"}, False
                 response = {"success": success, "contentItems": [
                     {"type": "inputText", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)},
@@ -957,7 +961,7 @@ class CodexWorkerRuntime:
                     return await rpc.output(thread_id, turn_id, task=task, tools=tools, definitions=definitions)
             except _AccessBlocked as error:
                 raise DeliveryUncertain(f"{error} 已保留执行会话和投递记录，请核对原回合。") from error
-            except (_Rejected, DeliveryUncertain):
+            except (_Rejected, DeliveryUncertain, FatalToolError):
                 raise
             except Exception as error:
                 raise DeliveryUncertain("已向 Codex 发送输入，未取得完整回合结果，请核对原会话") from error

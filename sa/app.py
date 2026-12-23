@@ -62,7 +62,7 @@ def runtime_settings(env, project_root: Path) -> dict[str, str]:
     """Read only documented keys; OAuth credentials never come from project env files."""
     names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
              "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
-             "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED", "SA_VERIFY_ADB_SERIAL")
+             "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
     settings = dict(env)
     settings.update({key: value for key, value in project_values(env, project_root, *names).items() if value})
     if settings.get("SA_CODEX_HOME"):
@@ -141,7 +141,7 @@ class Application:
                 self.workers.tools = self.workspace_tools
             from .verification.engine import Verification
             self.service.verification = Verification(self.service, project_root / ".sa" / "verification-skills",
-                                                     self.workspace_tools, env.get("SA_VERIFY_ADB_SERIAL"))
+                                                     self.workspace_tools)
             self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
             self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root,

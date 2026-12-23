@@ -110,7 +110,14 @@ class TaskService:
                 task["projectId"] = self.workspaces.source_projects.get(row["source_instance"])
                 self.workspaces.worker_context(row, task, db)
                 tasks.append(task)
-            return tasks
+        if self.verification:
+            with self.verification.guard:
+                waiting = self.verification.waiting.copy()
+            for task in tasks:
+                for step in (task["verification"] or {}).get("steps", []):
+                    if step["status"] == "running" and step["attemptId"] in waiting:
+                        step["status"] = "waiting_device"
+        return tasks
 
     def apply_repository_decision(self, task_id: str, question: str, decision: str) -> None:
         with self.store.transaction() as db:

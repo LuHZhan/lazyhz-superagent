@@ -3,6 +3,7 @@
 import json
 import tempfile
 import threading
+import tomllib
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -218,6 +219,32 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             self.assertEqual(main(), 0)
             prompt.assert_called_once_with(selected.resolve())
             application.assert_not_called()
+
+    def test_plan_form_only(self):
+        """预览文本不能回写，表单修改共用节点必须指定同步目标。"""
+        path = "/api/verification/plans"
+        file = self.root / ".sa" / "verification-plans" / "web.toml"
+        with local_workbench(self.root) as (server, worker, *_):
+            repo, = request(server, path)[1]["repositories"]
+            body = {"project": "acceptance", "repository": "web", "revision": repo["revision"]}
+            config = repo["config"]
+            config["plans"] = {key: {"name": key, "steps": ["code"]} for key in ("quick", "full")}
+            config["steps"] = {"code": {"role": "coding_test", "name": "回归", "prompt": "检查\n页面"}}
+            code, saved = request(server, path, body | {"config": config})
+            self.assertEqual(code, 200, saved)
+            self.assertEqual(tomllib.loads(saved["toml"]), config)
+            self.assertEqual(file.read_text(encoding="utf8"), saved["toml"])
+            body["revision"] = saved["revision"]
+            config["steps"]["code"]["prompt"] = "检查列表"
+            for change in ({"toml": saved["toml"]}, {"config": config, "toml": saved["toml"]},
+                           {"config": config}, {"config": config, "syncStep": "other"}):
+                self.assertEqual(request(server, path, body | change)[0], 400)
+                self.assertEqual(file.read_text(encoding="utf8"), saved["toml"])
+            code, updated = request(server, path, body | {"config": config, "syncStep": "code"})
+            self.assertEqual(code, 200, updated)
+            self.assertEqual(tomllib.loads(updated["toml"]), config)
+            self.assertEqual(request(server, path, body | {"config": config})[0], 400)
+            self.assertFalse(worker.calls)
 
     def test_repository_approval_resumes_same_task_through_http(self):
         git(self.root, "init", "--bare", "--initial-branch", "dev", str(self.remote))

@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_verification as fixture
+
 from sa.verification.protocol import skills
 from sa.verification.skill_files import configure
 
@@ -108,3 +110,38 @@ class SkillFilesTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         vac.update(actions=["tap"], region=[0, 0, 100, 100], targets={"chapters": {"description": "章节"}})
         self.assertEqual(configure(self.root, data)["skill"]["vac"], vac)
+
+
+class SkillExecutionTests(unittest.TestCase):
+    """通过正式资源保存入口与测试执行器完成一次真实测试节点。"""
+
+    open = fixture.VerificationTests.open
+    factory = fixture.VerificationTests.factory
+    setUp = fixture.VerificationTests.setUp
+    run_step = fixture.VerificationTests.run_step
+
+    def test_saved_skill_is_used(self):
+        """停用后保留引用并阻止启动，用户重新启用后可生成 VaC 证据。"""
+        plans = self.engine.plans
+        data = request()
+        self.assertIn("tap_outside", plans.preview_skill(data)["markdown"])
+        result = plans.save_resource(data)
+        fixture.select_device_plan(self, data["id"])
+        fixture.simulate_session(self)
+        data.update(create=False, revision=result["resources"]["skills"]["chapters"]["revision"])
+        data["fields"]["enabled"] = False
+        result = plans.save_resource(data)
+        self.assertEqual(self.engine.list_skills(), [])
+        with self.assertRaisesRegex(ValueError, "已停用"):
+            self.engine.start("task")
+        data.update(revision=result["resources"]["skills"]["chapters"]["revision"])
+        data["fields"]["enabled"] = True
+        result = plans.save_resource(data)
+        self.engine.start("task", expected_commits={"app": self.head})
+        data.update(revision=result["resources"]["skills"]["chapters"]["revision"])
+        with self.assertRaisesRegex(ValueError, "正在使用"):
+            plans.save_resource(data)
+        self.assertEqual(self.run_step()["status"], "running")
+        run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        self.assertTrue(any(a["kind"] == "vac_report" for a in run["artifacts"]))
