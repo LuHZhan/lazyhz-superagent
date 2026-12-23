@@ -17,6 +17,20 @@ def task_row(db, task_id):
     return row
 
 
+def list_running_plans(db: Connection) -> list[Row]:
+    """读取运行中的方案快照，供工作台核对测试资源占用。
+
+    Args:
+        db: 当前事务的数据库连接。
+
+    Returns:
+        每轮验证的任务 ID 和启动时保存的方案 JSON。
+    """
+    return db.execute(
+        "SELECT task_id, plan_snapshot_json FROM verification_runs WHERE status='running'"
+    ).fetchall()
+
+
 def get_plan(db, task_id):
     row = db.execute("SELECT * FROM verification_plans WHERE task_id=?", (task_id,)).fetchone()
     return (json.loads(row["steps_json"]), row["revision"]) if row else ([step.copy() for step in DEFAULT], 0)

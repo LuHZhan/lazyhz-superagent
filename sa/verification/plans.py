@@ -1,6 +1,7 @@
 """SA 本地仓库方案。客户端只提交选择，执行节点由 SA 从已登记的仓库解析。"""
 
 import hashlib
+import json
 import re
 import threading
 import tomllib
@@ -10,12 +11,17 @@ from tempfile import TemporaryDirectory
 
 import tomlkit
 
+from ..db import verification_dao
+from ..repositories.catalog import RepositoryCatalog
+from . import resources, skill_files
 from .protocol import (
     KEY,
+    ROLES,
     UnconfiguredStep,
     check,
     nonempty,
     plan,
+    role_prompt,
     skills,
 )
 
@@ -239,3 +245,88 @@ class RepositoryPlans:
                 staged.write_bytes(content.encode())
                 staged.replace(path)
         return self._read(project, repo, methods)
+
+    def _locked_resources(self) -> dict:
+        """从正在运行的方案快照读取被锁定的配置，与设备是否被独占无关。
+
+        Returns:
+            按资源类型和 ID 分组的任务 ID 列表。
+        """
+        locked = {kind: {} for kind in RESOURCE_FIELDS}
+        with self.workspaces.store.transaction() as db:
+            rows = verification_dao.list_running_plans(db)
+        for task_id, snapshot in rows:
+            for step in json.loads(snapshot):
+                for kind, field in RESOURCE_FIELDS.items():
+                    key = step.get(field)
+                    if key:
+                        locked[kind].setdefault(key, set()).add(task_id)
+                if env := step.get("runtime", {}).get("environment"):
+                    locked["environments"].setdefault(env, set()).add(task_id)
+        return {kind: {key: sorted(ids) for key, ids in items.items()} for kind, items in locked.items()}
+
+    def inventory(self):
+        """提供可管理的仓库、方案及资源引用，不暴露远端地址和设备安装路径。
+
+        Returns:
+            仓库配置和允许在工作台查看的本地资源字段。
+        """
+        catalog = self.workspaces.catalog
+        methods = skills(self.root)
+        result = []
+        for project in catalog.local_projects() if catalog else []:
+            name = project["id"]
+            for repo in catalog.for_project(name).values():
+                item = {"project": name, "id": repo.id, "name": repo.description, "branch": repo.base_branch,
+                        "environment": repo.environment, "test_paths": repo.test_paths}
+                try:
+                    item.update(self._read(name, repo, methods))
+                except ValueError as exc:
+                    item["error"] = str(exc)
+                result.append(item)
+        data = resources.inventory(self.root.parent / "environments.toml", busy=self.busy_instances())
+        data["rolePrompts"] = {role: role_prompt(role) for role in ROLES if role != "human"}
+        data["lockedResources"] = self._locked_resources()
+        data["resources"]["skills"] = {k: {f: v[f] for f in skill_files.VISIBLE if f in v}
+                                       for k, v in methods.items()}
+        return {"repositories": result, **data}
+
+    def preview_skill(self, request: dict) -> dict:
+        """校验工作台表单并预览生效的设备授权。
+
+        Args:
+            request: 待保存的 Skill 资源。
+
+        Returns:
+            文件预览与角色、设备、控件和动作。
+        """
+        return skill_files.configure(self.root, request)
+
+    def save_resource(self, request: dict) -> dict:
+        """保存测试资源，保护开发仓库和正在运行的验证所使用的配置。
+
+        Args:
+            request: 工作台提交的资源表单及版本。
+
+        Returns:
+            更新后的资源和引用。
+
+        Raises:
+            ValueError: 资源被开发仓库引用、正在使用或配置无效。
+        """
+        kind, key = request.get("kind"), request.get("id")
+        check(isinstance(kind, str) and kind in RESOURCE_FIELDS and isinstance(key, str), "资源类型或 ID 无效")
+        with self.edit_lock:
+            if kind == "environments":
+                # 保护当前 Worker 以及本机刚登记、重启后才会生效的开发仓库。
+                for catalog in (self.workspaces.catalog, RepositoryCatalog.load(self.root.parent / "repositories.toml")):
+                    for project in catalog.local_projects() if catalog else []:
+                        for repo in catalog.for_project(project["id"]).values():
+                            check(repo.environment != key, f"{repo.id} 的开发环境只读，请复制为测试环境")
+            check(key not in self._locked_resources()[kind], "验证正在使用该资源，请在本轮结束后编辑")
+            if kind == "skills":
+                skill_files.configure(self.root, request, save=True)
+            else:
+                resources.save(self.root.parent / "environments.toml", request,
+                               catalog=self.workspace.executor.catalog if self.workspace and kind == "environments" else None)
+        return self.inventory()
