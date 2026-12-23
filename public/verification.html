@@ -41,12 +41,14 @@
       <div class="toolbar">
         <select id="history" aria-label="历史验证"></select>
         <button id="abortRun" class="btn danger" hidden><i data-icon="stop"></i>中止验证</button>
-        <button id="retry" class="btn" hidden>重试本步</button>
-        <button class="btn add" id="add" disabled><i data-icon="plus"></i>添加节点</button>
-        <button disabled id="toggle" class="btn primary"></button>
+        <button class="btn" id="choosePlans" hidden>选择测试方案</button>
+        <button class="btn add" id="add" hidden disabled><i data-icon="plus"></i>添加节点</button>
+        <button hidden disabled id="toggle" class="btn primary"></button>
       </div>
     </section>
-    <section class="panel diagram" id="diagram" aria-label="测试流程">
+    <div id="groupSummary" hidden></div>
+    <div id="planNotices" aria-live="polite" hidden></div>
+    <section class="panel diagram" id="diagram" aria-label="测试流程" hidden>
       <div class="head">
         <h2><i data-icon="flow"></i>测试流程</h2><span class="sub" id="steps"></span>
         <span class="push duration"><i data-icon="clock"></i><span>总耗时</span><time id="elapsed"></time></span>
@@ -61,7 +63,16 @@
       </div>
     </section>
     <section class="details">
-      <article class="panel">
+      <article class="panel" id="planIntro" hidden>
+        <div class="head"><h2><i data-icon="flow"></i><span id="planHeading"></span></h2></div>
+        <div class="plan-intro-body">
+          <p id="planHint"></p>
+          <div id="planRepos"></div>
+          <button id="pickPlan" class="btn primary">选择测试方案</button>
+          <button id="skipPlan" class="btn">本次不测试</button>
+        </div>
+      </article>
+      <article class="panel" id="nodePanel" hidden>
         <div class="head">
           <h2 id="nodeTitle"></h2><span id="nodeStatus" class="badge"></span>
           <time id="nodeTime" class="push"></time>
@@ -69,6 +80,7 @@
         </div>
         <div class="tabs" aria-label="节点数据">
           <button data-tab="info" aria-pressed="false">节点信息</button>
+          <button data-tab="vac" id="vacTab" aria-pressed="false" hidden><i data-icon="shield"></i>VaC 核验</button>
           <button data-tab="logs" aria-pressed="true">执行日志</button>
           <button data-tab="io" aria-pressed="false">输入与输出</button>
           <button data-tab="files" aria-pressed="false">测试产物 <span id="amount"></span></button>
@@ -80,10 +92,11 @@
           <h2><i data-icon="list"></i>验收条件</h2>
           <span id="criteriaLock" class="readonly" title="由任务提供，节点不能修改"><i data-icon="lock"></i>已锁定</span>
           <button id="editCriteria" class="btn-link" hidden><i data-icon="pen"></i>修改清单</button>
+          <button type="button" id="supplementDraft" class="btn-link push" hidden><i data-icon="spark"></i>AI 补充草稿</button>
           <span id="coverage" class="push sub"></span>
         </div>
         <div id="criteriaDraft" hidden>
-          <div class="draft-context" id="draftContext"></div>
+          <div class="draft-context" id="draftContext" hidden>各仓库共用一份验收清单。请在条件中写清适用范围，例如「Web 端刷新后显示最新状态」。</div>
           <div class="draft-empty" id="criteriaEmpty" hidden>
             <p>当前尚未设置固定验收清单。可一键由 AI 从任务需求与对话中提炼草稿，再由你增删改确认。</p>
             <div class="toolbar">
@@ -105,16 +118,49 @@
             </div>
           </div>
         </div>
+        <div id="preflight" hidden></div>
+        <div id="chainCoverage" hidden><strong></strong><span></span></div>
         <div id="checks"></div>
         <div id="manual" hidden>
           <label for="reason">人工验收依据</label>
-          <textarea id="reason" placeholder="请记录实际观察到的结果…" maxlength="300"></textarea>
+          <p class="sub" id="manualHint">通过或未通过都需勾选至少一项并填写依据。结论只适用于勾选项。</p>
+          <textarea id="reason" aria-describedby="manualHint" placeholder="请记录实际观察到的结果…" maxlength="300"></textarea>
           <div class="toolbar"><button id="reject" class="btn">未通过</button><button id="approve" class="btn primary">通过验收</button></div>
         </div>
       </article>
     </section>
-    <footer><i data-icon="info"></i>验证计划按任务保存。开发交接后，确认验收清单并启动测试。</footer>
+    <footer><i data-icon="info"></i>测试方案按仓库复用。开发交接后，确认本次验证范围和验收清单再启动测试。</footer>
   </main>
+  <dialog id="vacViewer" aria-labelledby="vacTitle" closedby="any">
+    <div class="head"><h2 id="vacTitle"><i data-icon="shield"></i>核验详情</h2>
+      <button class="icon push" id="closeVac" aria-label="关闭核验详情" data-icon="close"></button></div>
+    <h3 id="vacMeta"></h3>
+    <div id="vacVersion" class="sub"></div>
+    <div class="tabs" aria-label="核验材料">
+      <button data-view="request">核验请求</button><button data-view="report">核验报告</button>
+      <button data-view="records">原始依据</button>
+    </div>
+    <div id="vacBody"></div>
+  </dialog>
+  <dialog id="planPicker" aria-labelledby="pickerTitle">
+    <div class="head"><h2 id="pickerTitle">选择仓库测试方案</h2>
+      <button class="btn push" id="useDefaults">使用各仓库默认方案</button></div>
+    <div class="fields" id="planRows"></div>
+    <div class="actions"><span class="sub" id="planCount" aria-live="polite"></span>
+      <button class="btn push" id="cancelPlans">取消</button>
+      <button class="btn primary" id="savePlans">保存选择</button></div>
+  </dialog>
+  <dialog id="startReview" aria-labelledby="startTitle">
+    <div class="head"><h2 id="startTitle">确认验证范围</h2></div>
+    <div class="fields" id="reviewRows"></div>
+    <div class="actions"><button class="btn push" id="cancelStart">取消</button>
+      <button class="btn primary" id="confirmStart">确认并启动测试</button></div>
+  </dialog>
+  <dialog id="nodeView" aria-labelledby="nodeViewTitle" closedby="any">
+    <div class="head"><h2 id="nodeViewTitle">节点信息</h2>
+      <button class="icon push" aria-label="关闭详情" id="closeView" data-icon="close"></button></div>
+    <div class="fields" id="nodeViewContent"></div>
+  </dialog>
   <dialog id="editor" aria-labelledby="editorTitle" closedby="any">
     <form id="nodeForm">
       <div class="head">
@@ -138,7 +184,7 @@
         <fieldset id="permissions">
           <legend>执行权限</legend>
           <label><input type="checkbox" disabled checked>读取受测仓库<span class="readonly"><i data-icon="lock"></i>必需</span></label>
-          <label><input type="checkbox" id="execute">执行测试命令</label>
+          <label><input type="checkbox" id="execute">执行测试命令<span class="readonly" id="executeRequired" hidden>必需</span></label>
           <label><input type="checkbox" id="write">允许写入指定测试文件<span class="readonly" id="writeLock" hidden><i data-icon="lock"></i>禁用</span></label>
         </fieldset>
         <div id="impact"></div>

@@ -430,7 +430,7 @@
     <div class="topbar">
       <div class="meta-tags">
         <span class="badge badge-accent">人类总览 · HTML 视图</span>
-        <span class="badge badge-neutral">synced_from: c81242f + workspace diff @ 2026-12-17</span>
+        <span class="badge badge-neutral">synced_from: 5e88110 + workspace diff @ 2026-12-23 · 当前任务导航、收件箱、live 本地新建与人工验收</span>
       </div>
       <div class="actions">
         <button type="button" id="themeBtn">切换深色</button>
@@ -456,7 +456,7 @@
     <section class="card" id="sec-workspace-updates">
       <div class="sec-head">
         <h2><span class="sec-num">1</span>工作台与 Trace 近期更新</h2>
-        <span class="badge badge-warn">本地工作区待提交 · 尚未跑统一回归</span>
+        <span class="badge badge-ok">双信源 · 临时工作台已验证</span>
       </div>
       <p class="sec-intro">
         汇总当前本地工作区中已完成代码改动的用户可见能力（涉及后端服务、工作台前端与独立 Trace 扩展）：
@@ -484,7 +484,9 @@
         <div class="item-box">
           <h3>工作台导航、仓库明细与批量审批 <span class="badge badge-ok">前端</span></h3>
           <ul>
-            <li>侧栏新增「<strong>当前任务</strong>」快捷入口，一键回到当前/上次查看的任务对话；顶部切换器可在对话与「轨迹」间切换。</li>
+            <li>侧栏「<strong>当前任务</strong>」会回到上次查看的任务，恢复该任务的 Chat、Test 或 Trace。首次查看或原标签不可用时打开 Chat。</li>
+            <li>收件箱只列出当前接入的信源，即使还没有事项也会显示。信源停用后，可从左侧任务列表打开历史对话。</li>
+            <li>在 live 工作台可以审批 CODING 缺陷，也能选择项目新建本地任务。启用 Docker 且项目中已登记仓库时才开放本地新建。新建时可以逐行填写验收条件，切到详细任务会保留草稿。</li>
             <li>右侧任务仓库默认显示仓库名和状态，点开单项看授权、工作区类型、分支和完整路径，<strong>自动刷新保留已展开项</strong>。</li>
             <li>新增「<strong>批量审批 CODING 缺陷</strong>」弹窗，统一选工作区模式并发批准，失败项可单独重试。消息支持复制与预填续办。</li>
           </ul>
@@ -504,7 +506,7 @@
     <section class="card" id="sec-verification">
       <div class="sec-head">
         <h2><span class="sec-num">2</span>串行测试与完成判定</h2>
-        <span class="badge badge-ok">架构已定稿 · 尚未接入真实执行</span>
+        <span class="badge badge-warn">已接入 SA · 待 MuMu 实机联调</span>
       </div>
       <p class="sec-intro">
         核心目标：不能仅凭编码 Agent 一句“修好了”就判定完成，需要在修复后串行经过受控验证，并留下可核对的实测依据。
@@ -529,12 +531,12 @@
         <div class="pipe-step">
           <span class="pipe-tag">可选 · 人工把关</span>
           <span class="pipe-title">人工验收</span>
-          <span class="pipe-sub">本人核对材料，填写真实依据后提交通过或未通过</span>
+          <span class="pipe-sub">本人<a href="从mock合并的决策.html#human-review">勾选至少一项</a>并写明依据，提交通过或未通过</span>
         </div>
         <div class="pipe-step is-gate">
           <span class="pipe-tag">最后总闸</span>
           <span class="pipe-title">全链总对账</span>
-          <span class="pipe-sub">必需步骤全通过 + 验收清单合集零漏测，方算完成</span>
+          <span class="pipe-sub">所有必需节点通过，且实测依据覆盖全部验收项</span>
         </div>
       </div>
 
@@ -543,8 +545,8 @@
           <h3>计划锁定与控制动作</h3>
           <ul>
             <li><strong>运行时禁止修改测试计划</strong>：计划只能在启动前编辑；运行中想改，先点中止（Cancel）再改并重跑（Mock 中的暂停改计划仅用于演示）。</li>
-            <li>支持<strong>中止验证</strong>、<strong>原地重试异常节点</strong>（不重跑已通过前置步），以及输出格式不合规时的有限次自动纠错。</li>
-            <li><strong>待定恢复</strong>：代码未变且仅用户补充澄清时，直接重跑当前待定节点继续。</li>
+            <li><strong>执行异常</strong>　任一测试节点执行异常，本轮验证失败。保留错误与证据，释放资源。用户可以中止进行中的验证。</li>
+            <li><strong>重新验证</strong>　排障后或补充待定说明后，开启新一轮，从编码测试开始。旧结果只供回看。</li>
           </ul>
         </div>
 
@@ -581,7 +583,7 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <a class="link-btn" href="task-verification/overview.human.html">打开测试环节三层视图 →</a>
           <a class="link-btn" href="task-verification/decision-ac-coverage.html">防漏测决策页 →</a>
-          <a class="link-btn" href="../../../public/mock/verification.html">测试工作台 Mock →</a>
+          <a class="link-btn" href="../../../public/mock/verification-workbench.html">一体化工作台 Mock →</a>
         </div>
       </div>
     </section>
@@ -599,15 +601,15 @@
       <div class="grid-4">
         <div class="item-box">
           <h3>本地工作台</h3>
-          <p>审批 CODING 缺陷、对话续办、传图、查看仓库权限与测试进度；页面操作本身不越权产生授权或结论。</p>
+          <p>审批 CODING 缺陷或新建本地任务，在对话中回复、传图，查看仓库权限和测试进度。</p>
         </div>
         <div class="item-box">
           <h3>SA 主体</h3>
           <p>唯一业务账本（SQLite）：管理任务、权限核验、独立工作区/容器、进度恢复与验收总闸，不依赖 Trace。</p>
         </div>
         <div class="item-box">
-          <h3>Router（DeepSeek）</h3>
-          <p>只做上层分发与必要的重新分派，不审批任务内权限，不参与测试结论裁决。</p>
+          <h3>按任务来源选择 Router</h3>
+          <p>CODING 由 DeepSeek Router 判断归属。本地新建经 LocalRouter 直接交给 Codex。网页回复继续原任务，重启后沿用原来源。</p>
         </div>
         <div class="item-box">
           <h3>Worker（Codex）</h3>
@@ -648,16 +650,16 @@
 
       <div class="grid-2">
         <div class="item-box">
-          <h3>待验证与待提交（当前工作区）</h3>
+          <h3>工作台验证范围</h3>
           <ul>
-            <li>本轮工作区 5 组改动尚未在本次会话运行 Python / 前端自动化回归与 Ruff 静态检查。</li>
-            <li>未跟踪的 <a href="../../../public/mock/chat/index.html" style="color:var(--accent);">Chat Mock</a> 需确认是否随本次改动入库。</li>
+            <li>临时 live 工作台已验证两种来源的任务创建、项目范围和重启后续办。外部平台和模型使用测试替身。</li>
+            <li>详见<a href="从mock合并的决策.html#live-local" style="color:var(--accent);">第 22 项决策与验证记录</a>。</li>
           </ul>
         </div>
         <div class="item-box">
           <h3>后续接入与联调项</h3>
           <ul>
-            <li>串行测试的产品、架构、技术实现（含配置、路由、表结构与固定验收条件录入确认交互）均已定稿并在 Mock 验证，待接入真实后端模块 <code>sa/verification/</code>。</li>
+            <li>串行测试已接入 <code>sa/verification/</code>。真实应用仍需用项目镜像、匹配的 Dev Client 和 MuMu 核对加载版本及设备操作。</li>
             <li>真实业务仓的客户端工具链镜像与远端推送/MR 交付策略另行联调。</li>
           </ul>
         </div>
@@ -668,7 +670,8 @@
         <a class="doc-link" href="repository-verification-plans/overview.human.html">仓库测试方案与资源管理（设计稿 · 2026-12-18）</a>
         <a class="doc-link" href="../../../public/mock/verification-plans.html">仓库测试方案 Mock</a>
         <a class="doc-link" href="tasks.md">实施进度（tasks.md）</a>
-        <a class="doc-link" href="vac/overview.human.html#architecture">VaC · 验证即代码（设计稿，待实现）</a>
+        <a class="doc-link" href="vac/overview.human.html#architecture">VaC · 验证即代码</a>
+        <a class="doc-link" href="从mock合并的决策.html">从mock合并的决策</a>
         <a class="doc-link" href="task-verification/architecture.ai.md">测试架构真相源（AI）</a>
         <a class="doc-link" href="task-verification/implementation.ai.md">测试契约真相源（AI）</a>
         <a class="doc-link" href="overview.md">历史完整概览归档（overview.md）</a>

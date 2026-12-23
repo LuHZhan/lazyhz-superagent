@@ -31,6 +31,25 @@ const kindNames = {
 const toolNames = { workspace_list: '列出任务仓库', workspace_read: '读取仓库文件', workspace_apply_patch: '修改仓库文件', workspace_exec: '执行容器命令', workspace_request: '申请仓库权限', workspace_process: '查询或停止容器命令' };
 const taskLabels = { queued: '排队中', running: '执行中', waiting: '等待回复', completed: '本轮完成', paused: '已暂停', uncertain: '待核对', failed: '失败' };
 const activeTaskStatuses = new Set(['queued', 'running', 'waiting']);
+const testLabels = {
+  planned: '待验证', skipped: '未测试', running: '执行中', waiting_human: '待验收', pass: '已通过',
+  fail: '未通过', failed_execution: '执行异常', verified: '验证完成', failed: '验证失败',
+  cancelled: '已中止', inconclusive: '待定', blocked_uncovered: '存在未覆盖项', invalidated: '已失效',
+};
+function taskResult(task) {
+  const plan = task?.status === 'completed' && task.verification;
+  if (!plan) return { status: task?.status || '', label: taskLabels[task?.status] || task?.status || '—' };
+  const code = plan.steps?.some(step => step.status === 'waiting_human') ? 'waiting_human' : plan.status;
+  const status = { verified:'completed', running:'running', failed:'failed', blocked_uncovered:'failed' }[code] || 'waiting';
+  return { status, label: testLabels[code] || code };
+}
+
+function testTitle(kind, data, status) {
+  const name = kind.startsWith('verification.step.') ? text(data.name) || text(data.stepId) || '测试节点'
+    : kind === 'verification.vac.report' ? ['VaC 核验', text(data.criterionId)].filter(Boolean).join(' · ') : '测试验证';
+  const result = testLabels[status] || status || (kind.endsWith('.started') ? '开始' : '结束');
+  return name + ' · ' + result;
+}
 const modelInteractionKinds = new Set(['model.request', 'model.response', 'model.failed', 'model.cancelled']);
 const workerLabels = { CodexWorkerRuntime: 'Codex Worker', DemoWorkerRuntime: '演示 Worker' };
 const routerLabels = { DeepSeekRouter: 'DeepSeek Router', LocalRouter: '程序分派', DemoRouter: '演示分派' };
@@ -112,7 +131,9 @@ export function normalizeEvent(event) {
   const requestEnded = request && method === 'item/completed';
   const nativeToolEnded = method === 'item/completed' &&
     ['dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange'].includes(item.type);
+  const testing = kind.startsWith('verification.');
   const failed = /(?:failed|error)$/.test(kind) || method === 'error' || status === 'failed' ||
+    (testing && ['failed_execution', 'fail', 'blocked_uncovered'].includes(status)) ||
     record(result).success === false || executionResult.success === false || (typeof exitCode === 'number' && exitCode !== 0) ||
     ((nativeToolEnded || requestEnded) && (item.success === false || ['interrupted', 'cancelled', 'aborted', 'terminated'].includes(status)));
   const success = failed ? false : kind === 'workspace.tool.completed' ||
@@ -123,6 +144,7 @@ export function normalizeEvent(event) {
   if (tool || /(?:tool|commandExecution|fileChange)/i.test(method) || ['dynamicToolCall', 'mcpToolCall', 'commandExecution', 'fileChange'].includes(item.type)) category = 'tool';
   if (kind.startsWith('permission.') || event.component === 'permission_interpreter' || /requestApproval/.test(method) || tool === 'workspace_request') category = 'permission';
   if (event.source === 'codex_rollout' || kind.startsWith('model.')) category = 'model';
+  if (testing) category = 'test';
   if (failed) category = 'error';
   let title = kindNames[method] || kindNames[kind] || method || '执行事件';
   if (kind.startsWith('workspace.tool.') || kind === 'tool.result' || method === 'item/tool/call') {
@@ -133,6 +155,7 @@ export function normalizeEvent(event) {
     title = `${labels[item.type] || item.type || '执行项'} · ${method.endsWith('started') ? '开始' : '结束'}`;
   }
   if (requestEnded && failed) title = '申请仓库权限 · 失败';
+  if (testing) title = testTitle(kind, data, status);
   const body = text(record(data.output).text) || text(data.text) || text(item.text) || text(params.delta) || text(data.message) || text(data.summary) || text(data.reason);
   const command = text(args.command) || (Array.isArray(args.argv) ? args.argv.map(String).join(' ') : '') || text(item.command) || text(params.command);
   const repository = text(args.repository_id) || text(data.repositoryId) || text(data.repository_id);
@@ -406,12 +429,14 @@ function collectMappedActivities(mapped) {
       }
     }
   }
-  return { calls: [...calls.values()], files, commands, permissions, sessions: [...sessions.values()] };
+  const tests = mapped.filter(event => event.kind.startsWith('verification.'));
+  const chat = mapped.filter(event => event.body && ['task.accepted', 'task.input', 'task.reply', 'worker.completed'].includes(event.kind));
+  return { calls: [...calls.values()], files, commands, permissions, sessions: [...sessions.values()], tests, chat };
 }
 
 const stamp = value => typeof value === 'number' ? (Number.isFinite(new Date(value).getTime()) ? value : null)
   : text(value) && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
-const phaseNames = { router: 'Router', worker: 'Worker', tool: '工具', permission: '权限解释', queue: '排队', wait: '等待回复', edit: '编辑活动' };
+const phaseNames = { router: 'Router', worker: 'Worker', test: '测试验证', human: '人工验收', tool: '工具', permission: '权限解释', queue: '排队', wait: '等待回复', edit: '编辑活动' };
 const clusterNames = { ...phaseNames, router: 'SA 分派', worker: 'Worker 执行', tool: '工具调用' };
 function clusterCaption(phases) {
   const kind = phases[0].kind;
@@ -484,6 +509,10 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
         at = stamp(first ? d.questionAt : d.receivedAt) ?? at;
         legacyQuestion = null;
       }
+    } else if (['verification.step.started', 'verification.step.waiting', 'verification.step.finished'].includes(e.kind)) {
+      kind = d.role === 'human' ? 'human' : 'test';
+      first = !e.kind.endsWith('.finished');
+      identity = d.attemptId && [e.runId, d.attemptId];
     } else if (/^(router|worker|permission|workspace\.tool)\.(started|ended|completed|failed|cancelled|interrupted|terminated|aborted)$/.test(e.kind)) {
       kind = e.kind.startsWith('workspace.') ? 'tool' : e.kind.split('.')[0];
       first = e.kind.endsWith('.started');
@@ -507,7 +536,7 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
     if (first && prior && !approximate) { open.set(key, 'ambiguous'); }
     const pair = !first && prior && prior !== 'ambiguous';
     const queueTarget = kind === 'queue' && { route: 'Router', work: 'Worker' }[d.stage];
-    const label = [phaseNames[kind], kind === 'tool' ? e.tool : queueTarget].filter(Boolean).join(' · ');
+    const label = [phaseNames[kind], kind === 'tool' ? e.tool : ['test', 'human'].includes(kind) ? d.name || d.stepId : queueTarget].filter(Boolean).join(' · ');
     const phase = pair ? prior : { kind, id: e.id, label,
       start: null, end: null, approximate, identity, runId: e.runId };
     if (kind === 'tool') phase.callKey = toolCallKey(e);
@@ -518,7 +547,7 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
     } else {
       phase.end = at;
       phase.failed = e.failed || d.status === 'error';
-      phase.interrupted = /\.(cancelled|interrupted|terminated|aborted)$/.test(e.kind);
+      phase.interrupted = ['test', 'human'].includes(kind) ? d.status === 'cancelled' : /\.(cancelled|interrupted|terminated|aborted)$/.test(e.kind);
       if (pair) open.delete(key);
     }
   }
@@ -529,6 +558,8 @@ export function collectPhases(mapped, task = {}, now = Date.now()) {
     const matchingRun = task.runId && p.runId === task.runId;
     const current = p.kind === 'wait' ? ['waiting', 'paused'].includes(task.status) && p.identity === task.questionId
       : p.kind === 'queue' ? task.status === 'queued' && lastQueue === p
+      : ['test', 'human'].includes(p.kind) ? p.runId === task.verification?.id && task.verification?.status === 'running' &&
+        task.verification.steps?.some(step => ['running', 'waiting_device', 'waiting_human'].includes(step.status) && step.attemptId === p.identity[1])
       : task.status === 'running' && matchingRun && p.kind !== 'tool';
     p.running = Boolean(active.has(p) && current && p.start !== null && p.start <= now);
     const end = p.running ? now : p.end;
@@ -545,7 +576,7 @@ function processingPhases(phases) {
   let elapsed = 0;
   let coveredUntil = -Infinity;
   // Processing phases each have one interval. Keep concurrent work aligned on the same time axis.
-  return phases.filter(phase => ['router', 'worker', 'tool', 'permission'].includes(phase.kind)).map(phase => {
+  return phases.filter(phase => ['router', 'worker', 'test', 'tool', 'permission'].includes(phase.kind)).map(phase => {
     if (!phase.spans.length) return phase;
     const [actualStart, actualEnd] = phase.spans[0];
     coveredUntil = Math.max(coveredUntil, actualStart);
@@ -595,7 +626,7 @@ function layoutPhaseMarks(phases, min, max, width, target) {
 }
 
 // The workbench loads these optional assets only when the user opens Trace.
-export async function mountTrace(container, taskId, signal, { onReturnToChat, onBrowseTasks } = {}) {
+export async function mountTrace(container, taskId, signal, { onReturnToChat, onBrowseTasks, onOpenTest } = {}) {
   const response = await fetch('/trace', { cache: 'no-store', signal });
   if (!response.ok) throw new Error('无法读取 Trace 页面。');
   const markup = await response.text();
@@ -627,10 +658,10 @@ export async function mountTrace(container, taskId, signal, { onReturnToChat, on
   standalone.href = taskId ? '/trace?task=' + encodeURIComponent(taskId) : '/trace';
   standalone.hidden = false;
   container.replaceChildren(host);
-  return startTracePage(root, { initialTaskId: taskId, signal, onReturnToChat });
+  return startTracePage(root, { initialTaskId: taskId, signal, onReturnToChat, onOpenTest });
 }
 
-function startTracePage(root = document, { initialTaskId, signal, onReturnToChat } = {}) {
+function startTracePage(root = document, { initialTaskId, signal, onReturnToChat, onOpenTest } = {}) {
   const embedded = root !== document;
   const $ = id => root.getElementById(id);
   const node = (tag, value = '', className = '') => {
@@ -663,7 +694,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const type = event.failed ? 'error' : /wait|approval/.test(event.kind) ? 'wait'
       : event.kind === 'worker.completed' ? 'done' : event.category;
     const icon = { router:'trace', worker:'agent', tool:'terminal', permission:'shield', error:'error',
-      wait:'clock', done:'check', model:'token', task:'user', user:'user' }[type] ?? 'info';
+      test:event.status==='running'?'play':'shield', wait:'clock', done:'check', model:'token', task:'user', user:'user' }[type] ?? 'info';
     const symbol = node('span', '', 'event-symbol ' + type);
     symbol.setAttribute('aria-hidden', 'true');
     const drawing = traceIcon(icon);
@@ -756,6 +787,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     else history.replaceState(null, '', url.pathname + url.search);
   }
 
+  const eventFilters = ['event-search', 'source-filter', 'session-filter', 'repo-filter', 'tool-result-filter'];
   function chooseTask(id) {
     if (!id || id === taskId) return;
     taskId = id;
@@ -773,7 +805,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     taskMissing = false;
     category = 'all';
     for (const control of root.querySelectorAll('[data-kind]')) control.setAttribute('aria-pressed', String(control.dataset.kind === category));
-    for (const id of ['event-search', 'source-filter', 'session-filter', 'tool-result-filter', 'activity-search']) $(id).value = '';
+    for (const id of [...eventFilters, 'activity-search']) $(id).value = '';
     $('timeline').scrollTop = 0;
     updateTaskLink(id);
     $('connection-error').hidden = true;
@@ -852,8 +884,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const matchesStatus = (task, filter) => filter === 'all' ||
       (filter === 'running' ? activeTaskStatuses.has(task.status) : task.status === filter);
     const entries = tasks.slice().reverse().map(task => ({
-      id: task.id, title: task.title || task.id, issue: task.issue, source: task.source, status: task.status,
-      lastActivity: stamp(task.messages?.at(-1)?.at),
+      id: task.id, title: task.title || task.id, issue: task.issue, source: task.source, ...taskResult(task),
+      lastActivity: Math.max(stamp(task.messages?.at(-1)?.at) ?? 0, stamp(task.verification?.updatedAt) ?? 0),
     }));
     const matching = entries.filter(task => matchesStatus(task, taskFilter) &&
       [task.id, task.title, task.issue, task.source].some(value => String(value ?? '').toLocaleLowerCase().includes(query)));
@@ -890,7 +922,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       row.title = task.title;
       const status = node('span', '', 'trace-task-status');
       status.dataset.state = task.status || '';
-      status.append(node('span', '', 'trace-task-dot'), node('span', taskLabels[task.status] || task.status || '—'));
+      status.append(node('span', '', 'trace-task-dot'), node('span', task.label));
       const meta = node('span', '', 'trace-task-row-meta');
       if (task.issue) meta.append(node('span', '#' + task.issue, 'mono'));
       meta.append(status);
@@ -922,7 +954,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const options = [node('option', label)];
     options[0].value = '';
     for (const value of unique) {
-      const option = node('option', sourceNames[value] || value);
+      const option = node('option', id === 'source-filter' ? sourceNames[value] || value : value);
       option.value = value;
       options.push(option);
     }
@@ -930,17 +962,26 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     if (unique.includes(previous)) select.value = previous;
   }
 
+  function eventRepositories(event) {
+    if (event.repository) return [event.repository];
+    return event.kind === 'verification.run.started' && Array.isArray(event.data.repositories)
+      ? event.data.repositories.filter(id => typeof id === 'string') : [];
+  }
+
   function filteredEvents(mapped) {
     const query = $('event-search').value.trim().toLowerCase();
+    const repo = $('repo-filter').value;
     const toolResult = category === 'tool' ? $('tool-result-filter').value : '';
     const results = toolResult && new Set(projection.activities.calls
       .filter(call => toolResult === 'failure' ? call.failed : call.success === true)
       .map(call => call.id));
     return mapped.filter(event => (category === 'all' || event.category === category ||
+      category === 'test' && event.kind.startsWith('verification.') ||
       category === 'tool' && isToolCall(event) || category === 'llm' && isLlmEvent(event)) &&
       (!results || results.has(event.id)) &&
       (!$('source-filter').value || event.source === $('source-filter').value) &&
       (!$('session-filter').value || event.sessionId === $('session-filter').value) &&
+      (!repo || eventRepositories(event).includes(repo)) &&
       (!query || `${event.title} ${event.body} ${event.sub} ${event.itemId} ${stringify(event.data)}`.toLowerCase().includes(query)));
   }
 
@@ -966,7 +1007,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
 
   function renderTaskCard(task, status) {
     const backend = (kind, fallback) => projection.mapped.findLast(event => event.kind === kind && text(event.data.backend))?.data.backend || fallback;
-    const [fallbackWorker, fallbackRouter] = runtimeBackends[configuredMode] ?? [];
+    const localInLive = configuredMode === 'live' && task?.source === 'local';
+    const [fallbackWorker, fallbackRouter] = runtimeBackends[localInLive ? 'worker' : configuredMode] ?? [];
     const worker = backend('worker.started', fallbackWorker);
     const router = backend('router.started', fallbackRouter);
     $('runtime-mode').textContent = workerLabels[worker] || worker || '—';
@@ -1034,11 +1076,11 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     $('task-id').textContent = taskId;
     const taskRef = task?.issue ? `${String(task.source || 'SA').toUpperCase()} / ${task.issue}` : taskId;
     $('task-ref').textContent = $('sidebar-task-ref').textContent = taskRef;
-    const status = taskLabels[task?.status] || task?.status || '—';
+    const { label: status, status: state } = taskResult(task);
     $('task-status').textContent = status;
-    $('task-status').dataset.state = task?.status || '';
+    $('task-status').dataset.state = state;
     $('stat-result').textContent = status;
-    $('stat-result').dataset.state = task?.status || '';
+    $('stat-result').dataset.state = state;
     $('stat-result-caption').textContent = task?.source ? String(task.source).toUpperCase() + ' 任务' : '';
     $('sidebar-event-count').textContent = events.length ? String(events.length) : '';
     $('stat-result-note').hidden = !task?.error;
@@ -1061,6 +1103,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     $('stat-token-note').title = '每个会话只取最新累计值；可能包含 Trace 启用前的历史。不代表本任务精确费用或 system/tools/skills 占比。';
     updateOptions('source-filter', mapped.map(event => event.source), '全部来源');
     updateOptions('session-filter', mapped.map(event => event.sessionId), '全部会话');
+    updateOptions('repo-filter', mapped.flatMap(eventRepositories), '全部仓库');
     renderHealth();
     renderLanes(mapped, task);
     rows = rawView ? projection.raw : projection.grouped;
@@ -1112,9 +1155,9 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     chart('duration-chart', phases.map(p => p.duration).filter(Number.isFinite).slice(-8));
     const fragment = document.createDocumentFragment();
     if (!phases.length) fragment.append(node('p', '尚未观察到阶段起止事件。', 'empty'));
-    const mainKinds = ['router', 'worker', 'permission', 'wait'];
+    const mainKinds = ['router', 'worker', 'test', 'human', 'permission', 'wait'];
     const canOverview = phases.some(phase => mainKinds.includes(phase.kind));
-    const canSwitchTracks = canOverview && phases.some(phase => phase.kind === 'wait' || !mainKinds.includes(phase.kind));
+    const canSwitchTracks = canOverview && phases.some(phase => ['wait', 'human'].includes(phase.kind) || !mainKinds.includes(phase.kind));
     const overviewTracks = canOverview && !showAllTracks;
     const tracksButton = $('phase-tracks');
     tracksButton.hidden = !canSwitchTracks;
@@ -1123,7 +1166,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const lanes = $('timeline-lanes');
     lanes.dataset.mode = overviewTracks ? 'overview' : 'all';
     const tracks = overviewTracks
-      ? [['SA 分派', ['router']], ['Worker', ['worker']], ['权限流程', ['permission', 'wait']]]
+      ? [['SA 分派', ['router']], ['Worker', ['worker']], ['测试验证', ['test', 'human']], ['权限流程', ['permission', 'wait']]]
       : Object.entries({ ...phaseNames, router: 'SA 分派' }).map(([kind, name]) => [name, [kind]]);
     for (const [name, kinds] of tracks) {
       const group = phases.filter(phase => kinds.includes(phase.kind));
@@ -1304,7 +1347,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     if (!mapped.some(event => event.id === selectedId) || (follow && !visible.some(event => event.id === selectedId))) selectedId = visible[0]?.id ?? null;
     lastTimelineEventId = newestId;
     const signature = JSON.stringify([taskId, mapped.length, mapped[0]?.id, mapped.at(-1)?.id, events.at(-1)?.id, rawView, selectedId, expandedId, category,
-      $('event-search').value, $('source-filter').value, $('session-filter').value, $('tool-result-filter').value, follow, taskMissing, foldDiagnostics]);
+      $('event-search').value, $('source-filter').value, $('session-filter').value, $('repo-filter').value, $('tool-result-filter').value, follow, taskMissing, foldDiagnostics]);
     if (signature === timelineSignature) return;
     timelineSignature = signature;
     const filtered = visible.length !== mapped.length;
@@ -1323,7 +1366,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     const openGroups = new Set(Array.from(timeline.querySelectorAll('[data-diagnostic-group]'))
       .filter(group => group.open).map(group => group.dataset.diagnosticGroup));
     const fragment = document.createDocumentFragment();
-    const fold = foldDiagnostics && !rawView && category === 'all' &&
+    const fold = foldDiagnostics && !rawView && category === 'all' && !$('repo-filter').value &&
       !['event-search', 'source-filter', 'session-filter'].some(id => $(id).value);
     let diagnostics = [];
     function flushDiagnostics() {
@@ -1361,7 +1404,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       }
       const step = node('div', '', 'trace-step');
       step.dataset.selected = String(event.id === selectedId);
-      const state = event.failed ? 'error' : event.kind === 'task.waiting' || event.status === 'pending' ? 'wait'
+      const state = event.failed ? 'error' : event.kind === 'task.waiting' || ['waiting_human', 'pending'].includes(event.status) ? 'wait'
         : event.kind === 'worker.completed' ? 'done' : '';
       const diagnostic = ['model.request', 'model.response', 'diagnostic.status'].includes(event.kind);
       const llm = isLlmEvent(event);
@@ -1380,6 +1423,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       button.setAttribute('aria-pressed', String(event.id === selectedId));
       const heading = node('span', '', 'event-name');
       heading.append(node('strong', event.title));
+      if (event.repository && event.kind.startsWith('verification.')) heading.append(node('span', event.repository, 'event-role'));
       if (!event.title.includes(event.role)) heading.append(node('span', event.role, 'event-role'));
       if (llm) {
         const badge = node('span', 'LLM', 'event-llm');
@@ -1503,6 +1547,14 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       ...[event.role, event.repository].filter(Boolean).map(value => node('span', value, 'tag')),
     ] : []));
     const fragment = document.createDocumentFragment();
+    if (onOpenTest && taskId === initialTaskId && event?.kind.startsWith('verification.')) {
+      const open = node('button', '查看测试', 'chip');
+      open.type = 'button';
+      const target = {runId: event.runId, attemptId: event.data.attemptId};
+      if (event.kind === 'verification.vac.report') target.criterionId = event.data.criterionId;
+      open.addEventListener('click', () => onOpenTest(target));
+      $('detail-sub').append(open);
+    }
     if (!event) fragment.append(node('p', '选择一个事件，查看实际参数与结果。', 'empty'));
     else {
       const pendingRequest = !rawView && event.tool === 'workspace_request' && event.status === 'pending' && event.success === true;
@@ -1606,19 +1658,19 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
   }
 
   function renderActivities(activities) {
-    for (const key of ['files', 'commands', 'permissions', 'sessions']) $('count-' + key).textContent = String(activities[key].length);
+    for (const key of ['files', 'commands', 'permissions', 'sessions', 'tests', 'chat']) $('count-' + key).textContent = String(activities[key].length);
     const query = $('activity-search').value.toLowerCase().trim();
     const signature = JSON.stringify([taskId, events.length, events[0]?.id, events.at(-1)?.id, activityView, query]);
     if (signature === activitySignature) return;
     activitySignature = signature;
-    const rows = activities[activityView].filter(event => !query || stringify({ data: event.data, path: event.path, command: event.command, session: event.sessionId, title: event.title }).toLowerCase().includes(query));
+    const rows = activities[activityView].filter(event => !query || stringify({ data: event.data, path: event.path, command: event.command, session: event.sessionId, run: event.runId, title: event.title }).toLowerCase().includes(query));
     const fragment = document.createDocumentFragment();
     if (!rows.length) fragment.append(node('p', query ? '没有匹配的活动记录。' : '尚未观察到此类活动；未采集不代表未执行。', 'empty'));
     else {
       const table = node('table', '', 'activity-table');
       const head = node('thead');
       const tr = node('tr');
-      const headings = { files: ['文件', '仓库', '行为 / 状态', '来源'], commands: ['命令', '仓库', '退出码 / 状态', '来源'], permissions: ['权限事件', '仓库 / 会话', '时间', '来源'], sessions: ['Session', '角色', '已观察 Turn', '最近时间'] }[activityView];
+      const headings = { tests: ['测试活动', '仓库', '验证轮次', '时间'], chat: ['消息', '角色', '时间', '来源'], files: ['文件', '仓库', '行为 / 状态', '来源'], commands: ['命令', '仓库', '退出码 / 状态', '来源'], permissions: ['权限事件', '仓库 / 会话', '时间', '来源'], sessions: ['Session', '角色', '已观察 Turn', '最近时间'] }[activityView];
       for (const heading of headings) tr.append(node('th', heading));
       head.append(tr); table.append(head);
       const body = node('tbody');
@@ -1630,8 +1682,11 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
         if (activityView === 'commands') values = [event.command || '命令参数未记录', event.repository || '—', exit !== undefined ? `exit ${exit}` : event.failed ? '失败' : event.status || '结果未记录', event.sourceLabel];
         if (activityView === 'permissions') values = [event.title, event.repository || event.sessionId || '—', time(event.at), event.sourceLabel];
         if (activityView === 'sessions') values = [event.sessionId, event.role, String(event.turns.size), time(event.at)];
+        if (activityView === 'tests') values = [event.title, eventRepositories(event).join(', ') || '—', event.runId?.slice(0,8) || '—', time(event.at)];
+        if (activityView === 'chat') values = [short(event.body, 160), event.kind === 'worker.completed' ? 'SuperAgent' : '用户', time(event.at), event.sourceLabel];
         values.forEach((value, index) => {
           const cell = node('td');
+          if (activityView === 'tests' && index === 2) cell.title = event.runId || '';
           if (index === 0) {
             const button = node('button', value);
             button.type = 'button';
@@ -1737,7 +1792,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     renderDetail(rows);
   });
   $('show-tool-events').addEventListener('click', () => {
-    for (const id of ['event-search', 'source-filter', 'session-filter', 'tool-result-filter']) $(id).value = '';
+    for (const id of eventFilters) $(id).value = '';
     const button = root.querySelector('[data-kind="tool"]');
     button.click();
     $('timeline').scrollTop = 0;
@@ -1773,10 +1828,10 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     for (const other of root.querySelectorAll('[data-kind]')) other.setAttribute('aria-pressed', String(other === button));
     render();
   });
-  for (const id of ['event-search', 'activity-search', 'source-filter', 'session-filter', 'tool-result-filter']) $(id).addEventListener(id.endsWith('filter') ? 'change' : 'input', render);
+  for (const id of [...eventFilters, 'activity-search']) $(id).addEventListener(id.endsWith('filter') ? 'change' : 'input', render);
   $('clear-filters').addEventListener('click', () => {
     category = 'all';
-    for (const id of ['event-search', 'source-filter', 'session-filter', 'tool-result-filter']) $(id).value = '';
+    for (const id of eventFilters) $(id).value = '';
     for (const button of root.querySelectorAll('[data-kind]')) button.setAttribute('aria-pressed', String(button.dataset.kind === 'all'));
     render();
   });

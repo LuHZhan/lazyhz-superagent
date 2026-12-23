@@ -44,6 +44,8 @@ const roles = { user: '你', assistant: 'SuperAgent', system: '系统' };
 let tasks = [];
 const selectionKey = preview ? 'sa-preview-selected-task' : 'sa-selected-task';
 const viewKey = selectionKey + '-view';
+const moduleKey = id => `${selectionKey}-module-${id}`;
+const lastTaskModule = id => sessionStorage.getItem(moduleKey(id)) || 'chat';
 if (query.get('home') === '1') {
   sessionStorage.setItem(viewKey, 'home');
   query.delete('home');
@@ -54,7 +56,9 @@ let canCreate = false;
 let traceAvailable = false;
 let creating = false;
 let runtimeMode;
+const usesCodexWorker = () => runtimeMode === 'worker' || runtimeMode === 'live';
 let localProjects = [];
+let codingProject = null;
 let projectsSnapshot;
 const creationAttempts = new Map();
 let listSnapshot;
@@ -67,10 +71,41 @@ let draftAction;
 let refreshVersion = 0;
 let savingRouterThinking = false;
 const pending = new Set();
-let taskModule = 'chat';
+let taskModule = selected ? lastTaskModule(selected) : 'chat';
+let settingsTab = '';
+function setSettingsTab(tab) {
+  settingsTab = tab;
+  $('test-settings').hidden = !tab;
+  $('settings-crumb').textContent = tab === 'plans' ? '测试配置' : '测试资源';
+  $('rail-plans').setAttribute('aria-pressed', String(tab === 'plans'));
+  $('rail-resources').setAttribute('aria-pressed', String(tab === 'resources'));
+}
+async function openSettings(tab, origin) {
+  if (origin && displayedTask === origin.taskId) {
+    // 从 Test 临时进入配置，保留未保存的验收清单。
+    $('detail').hidden = true;
+  } else {
+    showHome();
+  }
+  setSettingsTab(tab);
+  $('start-page').hidden = true;
+  $('go-home').setAttribute('aria-pressed', 'false');
+  const content = $('settings-content');
+  content.textContent = '正在加载仓库与测试资源…';
+  try {
+    const { mountPlans } = await import('/repository-plans.js');
+    if (settingsTab === tab) await mountPlans(content, tab, { api, setSettingsTab, openTask, tasks: () => tasks, origin });
+  } catch (error) {
+    content.textContent = error.message;
+  }
+}
+for (const tab of ['plans', 'resources']) {
+  $('rail-' + tab).onclick = $('home-' + tab).onclick = () => openSettings(tab);
+}
+$('settings-menu').onclick = () => browseTasks();
 let traceMount;
 let verificationMount;
-const taskModules = ['chat', 'trace', 'verification'];
+const taskModules = ['chat', 'verification', 'trace'];
 
 function visibleTaskModules() {
   if (preview || !displayedTask) return ['chat'];
@@ -83,13 +118,14 @@ function clearVerificationMount() {
   $('task-verification-content').replaceChildren();
 }
 
-async function loadTaskVerification(taskId) {
+async function loadTaskVerification(taskId, target) {
   if (verificationMount?.taskId === taskId) {
-    verificationMount.page?.refresh();
+    if (target) verificationMount.target = target;
+    verificationMount.page?.refresh(target);
     return;
   }
   clearVerificationMount();
-  const mount = { taskId, controller: new AbortController() };
+  const mount = { taskId, target, controller: new AbortController() };
   verificationMount = mount;
   const status = $('task-verification-status');
   const fallback = $('task-verification-fallback');
@@ -100,8 +136,13 @@ async function loadTaskVerification(taskId) {
     const { mountVerification } = await import('/verification.js');
     if (mount.controller.signal.aborted) return;
     const task = tasks.find(item => item.id === taskId);
-    mount.page = await mountVerification($('task-verification-content'), task, mount.controller.signal);
-    if (verificationMount === mount) status.hidden = true;
+    const initialTarget = mount.target;
+    mount.page = await mountVerification($('task-verification-content'), task, mount.controller.signal,
+      origin => openSettings('plans', origin), initialTarget);
+    if (verificationMount === mount) {
+      status.hidden = true;
+      if (mount.target !== initialTarget) mount.page.refresh(mount.target);
+    }
   } catch {
     if (verificationMount !== mount) return;
     clearVerificationMount();
@@ -134,6 +175,7 @@ async function loadTaskTrace(taskId) {
     if (mount.controller.signal.aborted) return;
     mount.page = await mountTrace($('task-trace-content'), taskId, mount.controller.signal, {
       onReturnToChat: returnToTaskChat, onBrowseTasks: showTaskList,
+      onOpenTest: target => showTaskModule('verification', { verificationTarget: target }),
     });
     if (traceMount === mount) status.hidden = true;
   } catch {
@@ -143,13 +185,15 @@ async function loadTaskTrace(taskId) {
   }
 }
 
-function showTaskModule(module, { focusPanel = true } = {}) {
+function showTaskModule(module, { focusPanel = true, verificationTarget } = {}) {
   taskModule = visibleTaskModules().includes(module) ? module : 'chat';
+  // 离开任务时工作台会切回 Chat，此时保留原任务的标签。
+  if (displayedTask) sessionStorage.setItem(moduleKey(displayedTask), taskModule);
   const traceOpen = taskModule === 'trace';
   const detail = $('detail');
   detail.dataset.module = taskModule;
-  detail.hidden = !traceOpen && !displayedTask;
-  $('start-page').hidden = traceOpen || Boolean(displayedTask);
+  detail.hidden = !!settingsTab || (!traceOpen && !displayedTask);
+  $('start-page').hidden = !!settingsTab || traceOpen || Boolean(displayedTask);
   updateRailNavigation();
   for (const name of taskModules) {
     const active = taskModule === name;
@@ -162,14 +206,14 @@ function showTaskModule(module, { focusPanel = true } = {}) {
   }
   if (focusPanel && taskModule !== 'chat') $(`task-${taskModule}-panel`).focus({ preventScroll: true });
   if (traceOpen) void loadTaskTrace(displayedTask);
-  if (taskModule === 'verification') void loadTaskVerification(displayedTask);
+  if (taskModule === 'verification') void loadTaskVerification(displayedTask, verificationTarget);
 }
 
 function updateRailNavigation() {
   const currentTask = $('rail-current-task');
   currentTask.disabled = tasks.length === 0;
-  currentTask.setAttribute('aria-pressed', String(Boolean(displayedTask)));
-  $('go-home').setAttribute('aria-pressed', String(!displayedTask && taskModule !== 'trace'));
+  currentTask.setAttribute('aria-pressed', String(!settingsTab && Boolean(displayedTask)));
+  $('go-home').setAttribute('aria-pressed', String(!settingsTab && !displayedTask && taskModule !== 'trace'));
 }
 
 async function returnToTaskChat(taskId) {
@@ -225,6 +269,7 @@ for (const name of taskModules) {
 }
 
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') hideTaskTooltip();
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || event.defaultPrevented ||
       event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !displayedTask || !taskTabs.getClientRects().length) return;
@@ -288,7 +333,7 @@ function previewApi(path, body) {
       changed = true;
     }
     if (changed) save();
-    return state;
+    return { ...state, inboxSources: ['demo'] };
   }
   if (path === '/api/demo') {
     const id = 'preview-' + crypto.randomUUID();
@@ -347,16 +392,38 @@ function node(tag, text, className) {
   return element;
 }
 
+function renderProjectRepositories(prefix) {
+  const selectedId = $(prefix + '-project').value;
+  renderRepositoryList($(prefix + '-repositories'), localProjects.find(project => project.id === selectedId));
+}
+
+function renderRepositoryList(panel, project, showProject = false) {
+  const repos = project?.repositories ?? [];
+  panel.hidden = !repos.length;
+  panel.replaceChildren();
+  if (!repos.length) return;
+  const list = node('ul', '');
+  list.setAttribute('aria-label', '项目仓库及职责');
+  for (const repo of repos) {
+    const row = node('li', '');
+    row.append(node('code', repo.id), node('span', repo.role), node('p', repo.description));
+    list.append(row);
+  }
+  const heading = showProject ? `项目 ${project.id} · ${repos.length} 个仓库` : `项目仓库 · ${repos.length}`;
+  panel.append(node('strong', heading), list,
+    node('p', 'Worker 按需申请仓库，额外权限会在任务内询问。', 'muted'));
+}
+
 function renderLocalProjects(projects) {
   localProjects = projects.filter(project => typeof project.id === 'string' && project.id);
   const signature = JSON.stringify(localProjects);
   if (signature === projectsSnapshot) return;
   projectsSnapshot = signature;
-  for (const id of ['start-project', 'create-project']) {
-    const select = $(id);
+  for (const prefix of ['start', 'create']) {
+    const select = $(prefix + '-project');
     const previous = select.value;
     const options = localProjects.map(project => {
-      const option = node('option', project.description ? `${project.id} · ${project.description}` : project.id);
+      const option = node('option', project.id);
       option.value = project.id;
       return option;
     });
@@ -366,18 +433,19 @@ function renderLocalProjects(projects) {
       options.push(option);
     }
     select.replaceChildren(...options);
-    if (localProjects.some(project => project.id === previous)) select.value = previous;
+    select.value = localProjects.some(project => project.id === previous) ? previous : options[0].value;
+    select.onchange = () => renderProjectRepositories(prefix);
+    renderProjectRepositories(prefix);
   }
 }
 
 async function createTask(input, formKey) {
-  const realWorker = runtimeMode === 'worker';
+  const realWorker = usesCodexWorker();
   if (realWorker && !localProjects.some(project => project.id === input.project)) {
     throw new Error('请先选择已配置的仓库项目。');
   }
-  const body = realWorker
-    ? { project: input.project, title: input.title, instruction: input.instruction, description: input.description ?? '' }
-    : { title: input.title, instruction: input.instruction, description: input.description ?? '', issue: input.issue };
+  const body = { title: input.title, instruction: input.instruction, description: input.description ?? '' };
+  if (realWorker) body.project = input.project;
   const criteriaBox = $(formKey === 'detail' ? 'task-criteria' : 'start-criteria');
   if (criteriaBox?.value?.trim()) body.criteria = criteriaBox.value.trim();
   const path = realWorker ? '/api/tasks' : '/api/demo';
@@ -386,17 +454,17 @@ async function createTask(input, formKey) {
   if (attempt?.signature !== signature) {
     const eventId = crypto.randomUUID();
     attempt = { signature, body: { ...body, eventId } };
-    if (!realWorker && !attempt.body.issue) attempt.body.issue = 'DEMO-' + eventId.slice(0, 8);
+    if (!realWorker) attempt.body.issue = 'DEMO-' + eventId.slice(0, 8);
     creationAttempts.set(formKey, attempt);
   }
   // A connection error does not prove that task creation failed. Reuse its event ID on retry.
   const result = await api(path, attempt.body);
-  if (criteriaBox) criteriaBox.value = '';
   creationAttempts.delete(formKey);
   return result;
 }
 
 function openTask(id, module = 'chat') {
+  setSettingsTab('');
   taskModule = module;
   selected = id;
   sessionStorage.setItem(selectionKey, id);
@@ -430,6 +498,11 @@ async function approveCodingDefect(defect, instruction, workspaceKind, mergeMode
 }
 
 function batchSelectionStatus() {
+  const count = visiblePendingDefects.length;
+  const all = $('coding-select-all');
+  all.disabled = !count;
+  all.checked = count > 0 && count === selectedDefects.size;
+  all.indeterminate = selectedDefects.size > 0 && selectedDefects.size < count;
   $('coding-batch-count').textContent = `已选 ${selectedDefects.size} 项`;
   $('coding-batch-review-open').disabled = !selectedDefects.size;
 }
@@ -438,7 +511,10 @@ function reviewDefect(defect) {
   reviewedDefect = defect;
   const actionable = !defect.closed && !defect.taskId;
   $('coding-review-title').textContent = `#${defect.issue} ${defect.title}`;
-  $('coding-review-meta').textContent = [`处理人 ID ${defect.assigneeId}`, ...defect.labels.map(label => label.name)].join(' · ');
+  const meta = [`处理人 ID ${defect.assigneeId}`, ...defect.labels.map(label => label.name)];
+  if (defect.closed) meta.unshift('CODING 已关闭');
+  $('coding-review-meta').textContent = meta.join(' · ');
+  $('coding-review-close').textContent = actionable ? '取消' : '返回';
   $('coding-review-description').textContent = defect.description || '暂无描述';
   $('coding-review-link').href = defect.url;
   $('coding-instruction').value = defectInstruction(defect);
@@ -451,6 +527,7 @@ function reviewDefect(defect) {
     : '此后台尚未启用 Docker worktree，当前可选独立 clone。';
   $('coding-merge-mode').value = 'review';
   $('coding-review-input').hidden = !actionable;
+  if (actionable) renderRepositoryList($('coding-repositories'), codingProject, true);
   $('coding-instruction').disabled = !actionable;
   $('coding-approve').hidden = !actionable;
   $('coding-open-task').hidden = !defect.taskId;
@@ -467,21 +544,18 @@ function inboxExcerpt(description) {
   return attachments ? [summary, `${attachments} 个附件`].filter(Boolean).join(' · ') : summary;
 }
 
-function renderCodingDefects(defects, lastScan, sourceError, localEnabled = false) {
-  codingState = [defects, lastScan, sourceError, localEnabled];
-  const channels = new Set();
-  const codingEnabled = Array.isArray(defects);
+function renderCodingDefects(defects, lastScan, sourceError, sources = []) {
+  codingState = [defects, lastScan, sourceError, sources];
+  const channels = new Set(sources.map(sourceKey));
+  const codingEnabled = channels.has('coding');
   const entries = (codingEnabled ? defects : []).map(defect => ({
     source: 'coding', ref: '#' + defect.issue, title: defect.title,
     description: defect.suggestedInstruction || defect.description || `处理人 ID ${defect.assigneeId}`,
     status: defect.closed ? 'closed' : defect.taskId ? 'accepted' : 'pending', defect,
   }));
-  if (codingEnabled) channels.add('coding');
-  if (localEnabled) channels.add('localhost');
   for (const task of [...tasks].reverse()) {
     const source = sourceKey(task.source);
-    if (!source || source === 'coding') continue;
-    channels.add(source);
+    if (source === 'coding' || !channels.has(source)) continue;
     entries.push({ source, ref: task.issue, title: task.title, status: 'accepted', taskId: task.id,
       description: task.description || task.instruction || '' });
   }
@@ -497,19 +571,19 @@ function renderCodingDefects(defects, lastScan, sourceError, localEnabled = fals
     (!query || [entry.ref, entry.title, entry.description, sourceName(entry.source)].some(value => String(value ?? '').toLowerCase().includes(query))));
   const visible = candidates.filter(entry => !inboxChannel || entry.source === inboxChannel);
   visiblePendingDefects = filter === 'pending' ? visible.map(entry => entry.defect) : [];
-  if (filter !== 'pending') selectingDefects = false;
+  if (!visiblePendingDefects.length) selectingDefects = false;
   const visibleIssues = new Set(visiblePendingDefects.map(defect => defect.issue));
   for (const issue of selectedDefects) {
     if (!visibleIssues.has(issue)) selectedDefects.delete(issue);
   }
-  $('coding-multiselect').hidden = !visiblePendingDefects.length && !selectingDefects;
+  $('coding-multiselect').hidden = !visiblePendingDefects.length;
   $('coding-multiselect').textContent = selectingDefects ? '退出多选' : '多选';
   $('coding-multiselect').setAttribute('aria-pressed', String(selectingDefects));
   $('coding-batch-bar').hidden = !selectingDefects;
   batchSelectionStatus();
   const tally = new Map();
   for (const entry of candidates) tally.set(entry.source, (tally.get(entry.source) ?? 0) + 1);
-  const scanError = !inboxChannel || inboxChannel === 'coding' ? sourceError : '';
+  const scanError = codingEnabled && (!inboxChannel || inboxChannel === 'coding') ? sourceError : '';
   const signature = JSON.stringify([filter, query, inboxChannel, visible, [...channels], [...tally], Boolean(lastScan), scanError, selectingDefects]);
   if (signature === defectSnapshot) return;
   defectSnapshot = signature;
@@ -584,6 +658,12 @@ $('coding-multiselect').onclick = () => {
   $('coding-batch-status').textContent = '';
   renderCodingDefects(...codingState);
 };
+$('coding-select-all').onclick = () => {
+  if (selectedDefects.size === visiblePendingDefects.length) selectedDefects.clear();
+  else for (const defect of visiblePendingDefects) selectedDefects.add(defect.issue);
+  defectSnapshot = null;
+  renderCodingDefects(...codingState);
+};
 $('coding-batch-review-open').onclick = () => {
   const defects = visiblePendingDefects.filter(defect => selectedDefects.has(defect.issue));
   if (!defects.length || approvingBatch) return;
@@ -598,10 +678,18 @@ $('coding-batch-review-open').onclick = () => {
     instruction.required = true;
     const error = node('p', '', 'error');
     label.append(instruction);
-    item.append(label, error);
-    return { defect, item, instruction, error };
+    const extra = node('details');
+    const criteria = node('textarea');
+    criteria.maxLength = 12000;
+    criteria.rows = 2;
+    criteria.placeholder = '每行一条，测试前再确认';
+    criteria.setAttribute('aria-label', `#${defect.issue} 验收条件`);
+    extra.append(node('summary', '验收条件（可选）'), criteria);
+    item.append(label, error, extra);
+    return { defect, item, instruction, criteria, error };
   });
   $('coding-batch-title').textContent = `批量审批 ${defects.length} 项 CODING 缺陷`;
+  renderRepositoryList($('coding-batch-repositories'), codingProject, true);
   $('coding-batch-items').replaceChildren(...batchReviews.map(review => review.item));
   $('coding-batch-worktree-option').disabled = !worktreeAvailable;
   $('coding-batch-workspace').value = worktreeAvailable ? 'worktree' : 'clone';
@@ -624,14 +712,14 @@ $('coding-batch-form').onsubmit = async event => {
     return;
   }
   const controls = [$('coding-batch-approve'), $('coding-batch-close'), $('coding-batch-workspace'),
-    ...batchReviews.map(review => review.instruction)];
+    ...batchReviews.flatMap(review => [review.instruction, review.criteria])];
   approvingBatch = true;
   for (const control of controls) control.disabled = true;
   $('coding-batch-dialog-status').textContent = `正在提交 ${batchReviews.length} 项审批…`;
   const workspaceKind = $('coding-batch-workspace').value;
-  const results = await Promise.allSettled(batchReviews.map(({ defect, instruction, error }) => {
+  const results = await Promise.allSettled(batchReviews.map(({ defect, instruction, criteria, error }) => {
     error.textContent = '';
-    return approveCodingDefect(defect, instruction.value.trim(), workspaceKind, 'review');
+    return approveCodingDefect(defect, instruction.value.trim(), workspaceKind, 'review', criteria.value.trim());
   }));
   batchReviews = batchReviews.filter(({ defect, error }, index) => {
     const result = results[index];
@@ -690,6 +778,25 @@ $('coding-review-form').onsubmit = async event => {
 };
 
 let recentSnapshot, recentView = '';
+function taskSummary(task) {
+  const status=task.status;
+  const base={status, label:labels[status] ?? status, group:status};
+  const p=task.verification;
+  if(status!=='completed'||!p) return base;
+  const code=p.steps.some(step=>step.status==='waiting_human')?'waiting_human':p.status;
+  const group=({verified:'completed', failed:'failed', blocked_uncovered:'failed', running:'running'})[code] ?? 'active';
+  return {status:group==='active'?'waiting':group, label:testLabels[code] ?? code, group};
+}
+
+function lastActivity(task) {
+  return Math.max(messageTime(task.messages?.at(-1)), messageTime({at:task.verification?.updatedAt}));
+}
+
+function latestProblem() {
+  return tasks.filter(t=>t.retryable || t.reconcilable || taskSummary(t).group==='failed')
+    .reverse().sort((a,b)=>lastActivity(b)-lastActivity(a))[0];
+}
+
 function messageTime(message) {
   const stamp = new Date(message?.at).getTime();
   return Number.isFinite(stamp) ? stamp : 0;
@@ -703,18 +810,38 @@ for (const button of document.querySelectorAll('[data-view]')) {
   };
 }
 function renderRecent() {
-  const matching = recentView ? tasks.filter(task => task.status === recentView) : tasks;
+  const grouped = key => key==='all' ? tasks : !key ? tasks.slice(0,5) : tasks.filter(t=>taskSummary(t).group===key);
+  $('recent-count').textContent = String(tasks.length);
+  $('choose-task').hidden=recentView==='all';
+  for(const button of document.querySelectorAll('[data-view]')){
+    const key=button.dataset.view;
+    if(key==='all') button.hidden=recentView!=='all';
+    button.dataset.count=String(grouped(key).length);
+  }
+  const matching = recentView ? grouped(recentView) : tasks;
   const recent = matching.map(task => {
     const last = task.messages.at(-1);
+    const p=task.status==='completed' && task.verification;
+    let summary = '';
+    if (p?.id) {
+      const result = p.status === 'blocked_uncovered' ? '节点全部通过，仍有未覆盖项' :
+        `${p.steps.filter(s=>s.status==='pass').length}/${p.steps.length} 已通过`;
+      summary = `${Object.keys(p.commits).join(' + ')} · ${result}`;
+    } else if (p?.status === 'planned') {
+      const repositories = new Set(p.steps.map(step => step.repository).filter(Boolean));
+      summary = repositories.size ? `已选 ${repositories.size} 个仓库方案` : `已选 ${p.steps.length} 个测试节点`;
+    } else if (p?.status === 'skipped') {
+      summary = '本次未测试';
+    }
     return {
-      id: task.id, source: sourceKey(task.source), title: task.title, issue: task.issue, status: task.status,
-      at: messageTime(last),
-      excerpt: last?.text?.slice(0, 160).replace(/\s+/g, ' ').trim() || '',
+      id: task.id, source: sourceKey(task.source), title: task.title, issue: task.issue, ...taskSummary(task),
+      at: lastActivity(task),
+      excerpt: summary || last?.text?.slice(0, 160).replace(/\s+/g, ' ').trim() || '',
     };
   }).reverse().sort((a, b) => b.at - a.at);
   if (!recentView) recent.splice(5);
-  $('card-check').hidden = !tasks.some(t => t.reconcilable || t.retryable);
-  const signature = JSON.stringify([recentView, recent]);
+  $('card-check').hidden = !latestProblem();
+  const signature = JSON.stringify([traceAvailable, recentView, recent]);
   if (signature === recentSnapshot) return;
   recentSnapshot = signature;
   const list = document.createDocumentFragment();
@@ -734,27 +861,113 @@ function renderRecent() {
     if (task.excerpt && task.excerpt !== task.title) meta.append(node('span', task.excerpt, 'recent-excerpt'));
     copy.append(meta);
     const trailing = node('span', '', 'recent-status');
-    trailing.append(node('span', labels[task.status] ?? task.status, 'badge ' + task.status), time);
+    trailing.append(node('span', task.label, 'badge ' + task.status), time);
     row.append(copy, trailing);
-    list.append(row);
+    const entry = node('div', '', 'recent-entry');
+    entry.append(row);
+    if (!preview) {
+      for (const module of traceAvailable ? ['verification', 'trace'] : ['verification']) {
+        const name = module === 'verification' ? 'Test' : 'Trace';
+        const button = node('button', name, 'recent-link');
+        button.type = 'button';
+        button.setAttribute('aria-label', `${task.title} · ${name}`);
+        button.onclick = () => openTask(task.id, module);
+        entry.append(button);
+      }
+    }
+    list.append(entry);
   }
   if (!recent.length) list.append(node('p', recentView === 'waiting' ? '没有等待回复的任务' : recentView === 'running' ? '没有正在执行的任务' : '还没有任务', 'list-empty'));
   $('recent-tasks').replaceChildren(list);
 }
+
+const taskTooltip = $('task-tooltip');
+let tooltipCard, tooltipTimer;
+
+function hideTaskTooltip() {
+  clearTimeout(tooltipTimer);
+  if (!tooltipCard) return;
+  tooltipCard.removeAttribute('aria-describedby');
+  tooltipCard = null;
+  taskTooltip.hidden = true;
+}
+
+function positionTaskTooltip() {
+  const row = tooltipCard.getBoundingClientRect();
+  const list = $('tasks').getBoundingClientRect();
+  if (row.bottom <= list.top || row.top >= list.bottom) return hideTaskTooltip();
+  const left = $('task-sidebar').getBoundingClientRect().right + 16;
+  const { innerWidth: width, innerHeight: height } = window;
+  const style = taskTooltip.style;
+  style.removeProperty('--tip-height');
+  if (left + taskTooltip.offsetWidth <= width - 12) {
+    const center = (row.top + row.bottom) / 2;
+    const h = taskTooltip.offsetHeight;
+    const top = Math.max(12, Math.min(center - h / 2, height - h - 12));
+    taskTooltip.dataset.side = 'right';
+    style.left = left + 'px';
+    style.top = top + 'px';
+    style.setProperty('--arrow-y', (center - top - 1) + 'px');
+  } else {
+    const below = height - row.bottom;
+    const above = below < taskTooltip.offsetHeight + 24 && row.top > below;
+    taskTooltip.dataset.side = above ? 'above' : 'below';
+    style.setProperty('--tip-height', ((above ? row.top : below) - 26) + 'px');
+    style.left = (width - taskTooltip.offsetWidth) / 2 + 'px';
+    style.top = (above ? row.top - 12 - taskTooltip.offsetHeight : row.bottom + 12) + 'px';
+  }
+}
+
+function showTaskTooltip(card, task) {
+  hideTaskTooltip();
+  tooltipCard = card;
+  $('task-tooltip-title').textContent = task.title;
+  $('task-tooltip-source').textContent = sourceName(task.source);
+  $('task-tooltip-issue').textContent = String(task.issue ?? '').replace(/^\d+$/, '#$&');
+  $('task-tooltip-status').className = 'badge ' + task.status;
+  $('task-tooltip-status').textContent = task.label;
+  taskTooltip.hidden = false;
+  card.setAttribute('aria-describedby', taskTooltip.id);
+  positionTaskTooltip();
+}
+
+function leaveTaskTooltip() {
+  clearTimeout(tooltipTimer);
+  // 留出从任务行移入提示卡的时间。
+  if (tooltipCard && !tooltipCard.matches(':focus-visible')) {
+    tooltipTimer = setTimeout(hideTaskTooltip, 160);
+  }
+}
+
+taskTooltip.onpointerenter = () => clearTimeout(tooltipTimer);
+taskTooltip.onpointerleave = leaveTaskTooltip;
+$('tasks').onscroll = () => {
+  // 浏览器可能在 pointerenter 或键盘聚焦后才派发自动滚动事件。
+  if (!tooltipCard) return;
+  if (tooltipCard.matches(':focus-visible')) positionTaskTooltip();
+  else hideTaskTooltip();
+};
+window.addEventListener('resize', hideTaskTooltip);
+window.addEventListener('blur', hideTaskTooltip);
+document.addEventListener('pointerdown', event => {
+  if (!taskTooltip.contains(event.target)) hideTaskTooltip();
+});
 
 function renderList() {
   updateRailNavigation();
   const query = $('task-search').value.trim().toLowerCase().replace(/^#\s*/, '');
   const matching = [...tasks].reverse().filter(task =>
     [task.title, task.issue, sourceName(sourceKey(task.source))].some(value => String(value ?? '').toLowerCase().includes(query))
-  ).map(({ id, source, issue, title, status }) => ({ id, source: sourceKey(source), issue, title, status }));
+  ).sort((a,b)=>lastActivity(b)-lastActivity(a))
+    .map(task => ({ id:task.id, source: sourceKey(task.source), issue:task.issue, title:task.title, ...taskSummary(task) }));
   const matches = (status, filter) => !filter || (filter === 'active'
-    ? ['queued', 'running', 'waiting'].includes(status) : status === filter);
-  const rows = matching.filter(task => matches(task.status, taskFilter));
+    ? ['queued', 'running', 'waiting', 'active'].includes(status) : status === filter);
+  const rows = matching.filter(task => matches(task.group, taskFilter));
   const counts = Object.fromEntries(['', 'active', 'failed', 'completed'].map(filter =>
-    [filter, matching.filter(task => matches(task.status, filter)).length]));
+    [filter, matching.filter(task => matches(task.group, filter)).length]));
   const signature = JSON.stringify([selected, taskFilter, counts, tasks.length, rows]);
   if (signature === listSnapshot) return;
+  hideTaskTooltip();
   listSnapshot = signature;
   $('total').textContent = `${rows.length} 项`;
   for (const button of document.querySelectorAll('[data-task-filter]')) {
@@ -772,13 +985,22 @@ function renderList() {
     card.type = 'button';
     card.dataset.task = task.id;
     if (task.id === selected) card.setAttribute('aria-current', 'true');
-    const metadata = node('span', '', 'task-meta');
-    metadata.append(node('small', `${sourceName(task.source)} · ${task.issue}`), node('span', labels[task.status] ?? task.status, `badge ${task.status}`));
-    const chevron = node('span', '', 'task-chevron');
-    chevron.setAttribute('aria-hidden', 'true');
-    card.append(node('b', task.title), metadata, chevron);
-    card.title = task.title;
-    card.onclick = () => openTask(task.id, taskModule);
+    card.append(node('b', task.title), node('span', task.label, 'badge ' + task.status));
+    card.onpointerenter = event => {
+      if (event.pointerType === 'touch') return;
+      if (tooltipCard === card) return clearTimeout(tooltipTimer);
+      hideTaskTooltip();
+      tooltipTimer = setTimeout(() => showTaskTooltip(card, task), 250);
+    };
+    card.onpointerleave = leaveTaskTooltip;
+    card.onfocus = () => {
+      if (card.matches(':focus-visible')) showTaskTooltip(card, task);
+    };
+    card.onblur = hideTaskTooltip;
+    card.onclick = () => {
+      hideTaskTooltip();
+      openTask(task.id, lastTaskModule(task.id));
+    };
     fragment.append(card);
   }
   if (!rows.length) {
@@ -802,6 +1024,31 @@ function materialPath(taskId, file) {
   return file.url === expected ? expected : null;
 }
 
+function imageFile(file) {
+  return file.kind === 'image' && /^image\/(png|jpeg|gif|webp)$/i.test(file.mimeType);
+}
+
+function previewImage(url, name) {
+  const image = $('preview-image');
+  $('image-name').textContent = image.alt = name;
+  $('preview-error').textContent = '';
+  image.onerror = () => { $('preview-error').textContent = '图片预览失败，请尝试保存后查看。'; };
+  image.src = $('download-image').href = url;
+  $('download-image').download = name;
+  $('image-viewer').showModal();
+}
+
+$('image-viewer').onclose = () => {
+  $('preview-image').removeAttribute('src');
+  $('download-image').removeAttribute('href');
+};
+
+function openImage(event, url, name) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  previewImage(url, name);
+}
+
 let materialSnapshot;
 function renderMaterials(task, switched) {
   const files = Array.isArray(task?.attachments) ? task.attachments : [];
@@ -809,7 +1056,7 @@ function renderMaterials(task, switched) {
   if (snapshot === materialSnapshot) return;
   materialSnapshot = snapshot;
   $('materials').hidden = $('show-materials').hidden = !files.length;
-  if (switched) $('materials').open = false;
+  if ((switched || !files.length) && $('materials').open) $('materials').close();
   $('material-label').textContent = $('material-count').textContent = '任务材料 · ' + files.length;
   const states = { pending: '准备中', ready: '可用', failed: '获取失败', unsupported: '暂不支持' };
   const fragment = document.createDocumentFragment();
@@ -822,10 +1069,11 @@ function renderMaterials(task, switched) {
     row.append(node('strong', name), node('span', [state, file.mimeType, size].filter(Boolean).join(' · '), 'material-state'));
     if (file.error) row.append(node('p', file.error, 'error'));
     if (url) {
-      const image = file.kind === 'image' && /^image\/(png|jpeg|gif|webp)$/i.test(file.mimeType);
+      const image = imageFile(file);
       const link = node('a', image ? '查看原图' : '下载附件');
       link.href = url;
       if (image) {
+        link.onclick = event => openImage(event, url, name);
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         const previewImage = node('img');
@@ -842,12 +1090,35 @@ function renderMaterials(task, switched) {
   $('material-entries').replaceChildren(fragment);
 }
 
-$('show-materials').onclick = () => {
-  if (taskModule !== 'chat') showTaskModule('chat');
-  $('materials').open = true;
-  $('material-count').focus();
-  $('materials').scrollIntoView({ block: 'start' });
-};
+$('show-materials').onclick = () => $('materials').showModal();
+
+function messageFiles(task, ids) {
+  const files = node('div', '', 'message-files');
+  for (const id of ids) {
+    const file = task.attachments.find(f => f.id === id);
+    if (!file) continue;
+    const url = materialPath(task.id, file);
+    const name = file.name || '未命名附件';
+    if (!url) {
+      const status = node('button', name + ' · ' + (file.status === 'pending' ? '准备中' : '查看状态'));
+      status.onclick = $('show-materials').onclick;
+      files.append(status);
+      continue;
+    }
+    const link = node('a');
+    link.href = url;
+    if (imageFile(file)) {
+      const img = node('img');
+      img.alt = '';
+      img.src = url;
+      link.onclick = event => openImage(event, url, name);
+      link.append(img);
+    } else link.download = name;
+    link.append(node('span', name));
+    files.append(link);
+  }
+  return files;
+}
 
 let messageStatusTimer;
 function showMessageStatus(text) {
@@ -916,14 +1187,42 @@ function assistantMessageBody(text) {
   return body;
 }
 
+function updateLatest() {
+  const log = $('transcript');
+  $('latest-message').hidden = !previousMessages.length || log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+}
+$('transcript').onscroll = updateLatest;
+$('latest-message').onclick = () => {
+  $('transcript').scrollTop = $('transcript').scrollHeight;
+  updateLatest();
+};
+
+let renderedMaterials;
+function chatHandoff({ runId, commits }) {
+  const button = node('button', '', 'chat-handoff');
+  button.type = 'button';
+  button.title = '查看这条回复对应的最近一次验证，版本为启动验证时的提交';
+  button.append(chatIcon('nodes'), node('span', '已交接测试'));
+  for (const [repo, commit] of Object.entries(commits)) {
+    const version = node('code', repo + ' · ' + commit.slice(0, 8));
+    version.title = commit;
+    button.append(version);
+  }
+  button.append(chatIcon('next'));
+  button.onclick = () => showTaskModule('verification', { verificationTarget: { runId } });
+  return button;
+}
+
 function renderMessages(task, switched) {
   const messages = task?.messages ?? [];
   const messageList = $('messages');
   messageList.dataset.canFollowUp = String(draftAction === 'follow-up' && !pending.has(selected));
-  const appendOnly = !switched && previousMessages.length <= messages.length &&
+  const appendOnly = !switched && renderedMaterials === materialSnapshot && previousMessages.length <= messages.length &&
     previousMessages.every((old, index) => {
       const current = messages[index];
-      return old.id === current.id && old.role === current.role && old.at === current.at && old.text === current.text;
+      return old.id === current.id && old.role === current.role && old.at === current.at && old.text === current.text &&
+        JSON.stringify(old.attachmentIds) === JSON.stringify(current.attachmentIds) &&
+        old.handoff?.runId === current.handoff?.runId;
     });
   if (appendOnly && previousMessages.length === messages.length) return;
   const log = $('transcript');
@@ -940,6 +1239,7 @@ function renderMessages(task, switched) {
     byline.append(node('span', roles[message.role] ?? message.role), time);
     const body = message.role === 'assistant' ? assistantMessageBody(message.text) : node('div', message.text, 'message-body');
     if (message.role === 'user') {
+      if (message.attachmentIds?.length) item.append(messageFiles(task, message.attachmentIds));
       const edit = messageAction('edit', '编辑为后续指令', () => stageMessageFollowUp(message.text));
       edit.classList.add('message-follow-up');
       byline.append(edit);
@@ -948,6 +1248,7 @@ function renderMessages(task, switched) {
       item.append(byline, body);
     }
     if (message.role === 'assistant') {
+      if (!preview && message.handoff) item.append(chatHandoff(message.handoff));
       const actions = node('div', '', 'message-actions');
       const copy = messageAction('copy', '复制回复', async () => {
         try {
@@ -957,11 +1258,7 @@ function renderMessages(task, switched) {
           showMessageStatus('复制失败，可选中文字手动复制。');
         }
       });
-      const replyAgain = messageAction('reply-again', '请求重新回复', () => stageMessageFollowUp(
-        '请只根据现有任务记录重新组织上一条回复，说明结论和验证结果。'
-      ));
-      replyAgain.classList.add('message-follow-up');
-      actions.append(copy, replyAgain);
+      actions.append(copy);
       item.append(actions);
     }
     fragment.append(item);
@@ -969,7 +1266,9 @@ function renderMessages(task, switched) {
   if (appendOnly) messageList.append(fragment);
   else messageList.replaceChildren(fragment);
   previousMessages = messages;
+  renderedMaterials = materialSnapshot;
   if (follow) log.scrollTop = log.scrollHeight;
+  updateLatest();
 }
 
 function renderRepositories(task, switched) {
@@ -977,7 +1276,7 @@ function renderRepositories(task, switched) {
   const list = $('repository-list');
   list.hidden = !repositories.length;
   if (switched) list.open = true;
-  const signature = JSON.stringify([repositories, task?.permissions, task?.permissionsPending]);
+  const signature = JSON.stringify([repositories, task?.permissions, task?.permissionsPending,task?.verification?.commits]);
   if (!switched && signature === repositorySnapshot) return;
   repositorySnapshot = signature;
   $('repository-count').textContent = `任务仓库（${repositories.length}）`;
@@ -1011,6 +1310,7 @@ function renderRepositories(task, switched) {
       ['申请权限', requestLabels[repo.access]], ['原授权', grantLabels[repo.grantedAccess] ?? (repo.access ? '无' : '')],
       ['当前指令范围', scope], ['工作区类型', workspaceNames[repo.workspaceKind]],
       ['工作分支', repo.branch, 'code'], ['MR 目标分支', repo.baseBranch, 'code'],
+      ['受测版本', task.verification?.commits?.[repo.repoId], 'code'],
       ['基线', repo.baseSha?.slice(0, 12), 'code'], ['工作区路径', repo.worktreePath, 'path'],
       ['申请原因', repo.reason, 'wide'], ['准备失败原因', repo.error, 'error'],
     ]) {
@@ -1076,6 +1376,16 @@ function updateReplyControls() {
     const thumbnail = node('img');
     thumbnail.alt = file.name;
     thumbnail.src = url;
+    thumbnail.tabIndex = 0;
+    thumbnail.setAttribute('role', 'button');
+    thumbnail.setAttribute('aria-label', '预览 ' + file.name);
+    thumbnail.onclick = () => previewImage(url,file.name);
+    thumbnail.onkeydown = event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        thumbnail.click();
+      }
+    };
     const remove = node('button', '×');
     remove.type = 'button';
     remove.disabled = locked;
@@ -1124,10 +1434,87 @@ function readReplyImage(file) {
   });
 }
 
+const testLabels = {
+  pass: '已通过', verified: '验证完成', fail: '未通过', failed: '验证失败', idle: '待执行',
+  running: '执行中', waiting_human: '待验收', pending: '排队中', failed_execution: '执行异常',
+  inconclusive: '待定', blocked_uncovered: '存在未覆盖项', cancelled: '已中止', invalidated: '已失效',
+  planned: '待验证', skipped: '未测试', waiting_device: '等待设备',
+};
+let chatProgressSnapshot;
+function renderTestProgress(task) {
+  $('chat-progress').hidden = !task || preview;
+  if (!task || preview) return;
+  const progress = task.verification;
+  const signature = JSON.stringify([task.id,task.status,progress]);
+  if (signature === chatProgressSnapshot) return;
+  chatProgressSnapshot = signature;
+  const steps = progress?.steps ?? [];
+  const passed = steps.filter(step => step.status === 'pass').length;
+  const waiting = steps.some(step => step.status === 'waiting_human');
+  const run = progress?.id;
+  const skipped = progress?.status === 'skipped';
+  const note = $('chat-plan-note');
+  const uncovered = progress?.status === 'blocked_uncovered';
+  note.hidden = !!run && !uncovered;
+  note.textContent = uncovered ? '测试节点均已通过，仍有验收项缺少证据。' :
+    skipped ? '本次任务已选择跳过测试。' :
+    task.status !== 'completed' ? '等待开发交接，完成后可开始验证。' :
+    steps.length ? '确认测试方案与验收条件后即可开始验证。' : '尚未选择测试方案。';
+  $('chat-test-status').textContent = uncovered ? '验证未完成' :
+    run ? `${passed} / ${steps.length} 已通过` : skipped ? '未测试' : '未开始';
+  $('chat-segments').replaceChildren(...steps.map(step => node('span','',step.status)));
+  const rows = [];
+  let repository;
+  for (const step of steps) {
+    if (step.repository && step.repository !== repository) {
+      repository = step.repository;
+      const commit = progress.commits?.[repository];
+      const group = node('li', repository, 'chat-step-group');
+      if (commit) {
+        const sha = node('code', commit.slice(0,8));
+        sha.title = commit;
+        group.append(sha);
+      }
+      rows.push(group);
+    }
+    const row = node('li', '', step.status);
+    row.append(node('span', step.name), node('span', testLabels[step.status] || step.status));
+    rows.push(row);
+  }
+  $('chat-steps').replaceChildren(...rows);
+  $('chat-test-open').textContent = uncovered ? '查看未覆盖项' :
+    waiting ? '前往验收' : run ? '查看测试' : steps.length ? '配置测试' : '选择测试方案';
+}
+$('chat-test-open').onclick = $('session-test').onclick = () => {
+  $('thread-info').open = false;
+  showTaskModule('verification', { verificationTarget: { current: true } });
+};
+
+function renderSession(task) {
+  $('thread-info').hidden = !task;
+  if (!task) return;
+  $('session-title').textContent = task.title;
+  $('thread-id').hidden = !task.threadId;
+  $('thread-id').textContent = task.threadId ?? '';
+  $('session-test').hidden = preview;
+  const router = runtimeMode === 'live' && ({ local: '程序分派', coding: 'DeepSeek Router' })[task.source];
+  const fields = [
+    ['任务来源', [sourceName(sourceKey(task.source)),task.issue].filter(Boolean).join(' · ')],
+    ['任务状态', $('status').textContent],
+    ['对话轮数', task.messages.filter(m => m.role === 'user').length + ' 轮'],
+    ['执行方式', router ? router + ' · Codex Worker' : $('mode').textContent],
+    ['任务仓库', task.repositories?.map(r=>r.repoId).join('、')],
+    ['测试进度', !preview && $('chat-test-status').textContent],
+  ];
+  $('session-details').replaceChildren(...fields.filter(([,value])=>value)
+    .flatMap(([key,value])=>[node('dt',key),node('dd',value)]));
+}
+
 function render() {
   const task = tasks.find(item => item.id === selected);
   const switched = displayedTask !== task?.id;
   if (switched) {
+    if ($('image-viewer').open) $('image-viewer').close();
     $('action-feedback').textContent = '';
     $('message-action-status').textContent = '';
   }
@@ -1138,17 +1525,20 @@ function render() {
   if (!task) renderRecent();
   $('task-heading').hidden = !task;
   $('issue').textContent = task ? `${sourceName(sourceKey(task.source))} / ${task.issue}` : '';
+  $('issue').title = $('issue').textContent;
   $('chat-title').textContent = task?.title ?? '任务对话';
   $('chat-title').title = task?.title ?? '';
+  renderTestProgress(task);
   $('status').hidden = !task;
-  $('status').className = `badge ${task?.status ?? ''}`;
+  const summary = task && taskSummary(task);
+  $('status').className = `badge ${summary?.status ?? ''}`;
   const waitingWorkspace = task?.status === 'running' &&
     task.repositories?.some(repo => repo.status === 'waiting_workspace');
-  $('status').textContent = waitingWorkspace ? '等待工作区' : labels[task?.status] ?? task?.status ?? '';
+  $('status').textContent = waitingWorkspace ? '等待工作区' : summary?.label ?? '';
   $('empty').hidden = Boolean(task?.messages.length);
   $('empty-title').textContent = task ? '等待第一条消息' : '还没有任务对话';
-  $('empty-description').textContent = task ? '' : !canCreate ? '接入的任务会显示在任务列表中。' : runtimeMode === 'worker' ? '选择仓库项目，创建真实 Codex 任务。' : '创建一项演示任务，开始与 SA 对话。';
-  $('empty-create').textContent = runtimeMode === 'worker' ? '＋ 创建真实任务' : '＋ 创建演示任务';
+  $('empty-description').textContent = task ? '' : !canCreate ? '接入的任务会显示在任务列表中。' : usesCodexWorker() ? '选择仓库项目，创建本地 Codex 任务。' : '创建一项演示任务，开始与 SA 对话。';
+  $('empty-create').textContent = usesCodexWorker() ? '＋ 创建本地任务' : '＋ 创建演示任务';
   $('empty-create').hidden = Boolean(task) || !canCreate;
   const pausedQuestion = task?.status === 'paused' && task.questionId;
   const awaiting = task?.status === 'waiting' || pausedQuestion;
@@ -1189,8 +1579,7 @@ function render() {
   $('recovery').disabled = pending.has(task?.id);
   $('recovery').textContent = retry ? '重新执行' : '核对原会话';
   $('task-error').textContent = task?.error ?? '';
-  $('thread-info').hidden = !task?.threadId;
-  $('thread-id').textContent = task?.threadId ?? '';
+  renderSession(task);
   $('task-delivery-mode').hidden = !task?.workspaceKind;
   $('task-delivery-mode').textContent = task?.workspaceKind
     ? `${task.workspaceKind === 'worktree' ? '基础仓库 worktree' : '独立 clone'} · ${task.mergeMode === 'auto' ? '条件满足后自动合并' : '人工 Review'}`
@@ -1203,7 +1592,7 @@ function render() {
     if (traceMount) clearTraceMount();
   }
   if (!visibleTaskModules().includes(taskModule)) taskModule = 'chat';
-  if (switched || $('detail').dataset.module !== taskModule) showTaskModule(taskModule);
+  if (switched || $('detail').dataset.module !== taskModule || (task && !settingsTab && $('detail').hidden)) showTaskModule(taskModule);
   if (switched) $('thread-info').open = false;
   renderMaterials(task, switched);
   renderRepositories(task, switched);
@@ -1218,36 +1607,38 @@ async function refresh() {
     if (version !== refreshVersion) return;
     tasks = data.tasks;
     worktreeAvailable = data.worktreeAvailable === true;
-    renderCodingDefects(data.codingDefects, data.lastScan, data.sourceError, data.mode === 'worker');
+    codingProject = data.codingProject ?? null;
+    renderCodingDefects(data.codingDefects, data.lastScan, data.sourceError, data.inboxSources);
     traceAvailable = data.trace?.enabled === true && data.trace?.state !== 'unavailable';
     const modeChanged = runtimeMode !== data.mode;
     runtimeMode = data.mode;
-    const realWorker = runtimeMode === 'worker';
+    const realWorker = usesCodexWorker();
+    for (const tab of ['plans', 'resources']) {
+      $('rail-' + tab).hidden = $('home-' + tab).hidden = !realWorker;
+    }
     renderLocalProjects(data.localProjects ?? []);
-    $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', worker: '真实 Codex Worker · 使用已授权订阅', live: 'DeepSeek Router · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
+    $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', worker: '真实 Codex Worker · 使用已授权订阅', live: 'live · 按来源分派 · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
     canCreate = ['preview', 'demo'].includes(runtimeMode) || (realWorker && data.canCreateLocalTask === true && localProjects.length > 0);
-    $('start-mode').textContent = realWorker ? '真实 Codex · 使用订阅额度' : canCreate ? '演示任务' : '信源任务';
+    $('start-mode').textContent = realWorker ? '本地任务 · 直接交给 Codex · 使用订阅额度' : canCreate ? '演示任务' : '信源任务';
     $('start-form').hidden = !canCreate;
     $('new-task').hidden = $('create-shortcut').hidden = !canCreate;
     $('start-notice').hidden = canCreate || Array.isArray(data.codingDefects) || (!realWorker && tasks.length > 0);
     $('start-hint').textContent = realWorker
-      ? '请在 repositories.toml 配置项目和仓库后创建任务。'
+      ? (data.workspaceExecution === 'docker' ? '请在 repositories.toml 配置项目和仓库后创建任务。' : '本地新建任务需要启用 Docker 工作区。')
       : '当前工作区从信源接收任务。选择一项任务查看进展或回复。';
     $('hint-action').textContent = '选择任务';
     $('start-text').disabled = !canCreate || creating;
     $('start-text').placeholder = realWorker ? canCreate ? '描述要处理的问题、预期结果和允许修改的范围…' : '请先配置可用的仓库项目' : canCreate ? '描述任务、复现步骤或预期结果…' : '请选择已有任务，进入对话后回复 SA';
     $('start-details').hidden = !canCreate;
-    $('start-project-field').hidden = $('project-hint').hidden = $('create-project-field').hidden = !realWorker;
+    $('start-project-field').hidden = $('create-project-field').hidden = !realWorker;
     $('start-project').disabled = $('create-project').disabled = !realWorker || !canCreate || creating;
     $('create-project').required = realWorker;
-    $('create-issue-field').hidden = realWorker;
-    $('create-form').elements.issue.disabled = realWorker;
-    $('create-title').textContent = realWorker ? '创建真实 Codex 任务' : '创建演示任务';
-    $('create-hint').textContent = realWorker ? '任务由真实 Codex Worker 执行并使用订阅额度。请明确目标和允许修改的范围。' : '使用本地模拟数据验证问答流程。';
+    $('create-title').textContent = realWorker ? '创建本地任务' : '创建演示任务';
+    $('create-hint').textContent = realWorker ? '直接交给 Codex Worker，使用订阅额度。此任务不会关联 CODING 缺陷。' : '使用本地模拟数据验证问答流程。';
     if (modeChanged && realWorker) {
-      $('create-form').elements.title.value = '';
+      $('create-form').elements.title.defaultValue = '';
       $('create-form').elements.title.placeholder = '简述本次任务目标';
-      $('task-instruction').value = '';
+      $('task-instruction').defaultValue = '';
       $('task-instruction').placeholder = '描述问题、预期结果和允许修改的范围';
     }
     $('create-form').querySelector('[type=submit]').disabled = !canCreate || creating;
@@ -1275,9 +1666,16 @@ async function refresh() {
     if (selected && !tasks.some(task => task.id === selected)) {
       selected = tasks.find(task => task.mergedTaskIds?.includes(selected))?.id
         ?? [...tasks].reverse().find(task => task.status === 'waiting')?.id ?? tasks.at(-1)?.id;
+      taskModule = selected ? lastTaskModule(selected) : 'chat';
     }
     if (selected && sessionStorage.getItem(selectionKey) !== selected) sessionStorage.setItem(selectionKey, selected);
     render();
+    if (query.has('configureTests') && !$('rail-plans').hidden) {
+      const origin = {taskId: query.get('configureTests'), project: query.get('project'), repoId: query.get('repository'), planId: query.get('configurePlan')};
+      for (const name of ['configureTests', 'project', 'repository', 'configurePlan']) query.delete(name);
+      history.replaceState(null, '', location.pathname + (query.size ? '?' + query : '') + location.hash);
+      if (tasks.some(t => t.id === origin.taskId)) await openSettings('plans', origin);
+    }
   } catch (error) {
     if (version !== refreshVersion) return;
     $('notice').textContent = `${error.message} 工作台暂时无法获取最新状态。`;
@@ -1419,15 +1817,28 @@ $('back-chat').onclick = () => {
   $('workbench').classList.remove('list-open');
   $(taskModule !== 'chat' ? `task-${taskModule}-panel` : displayedTask ? 'chat-title' : 'home-list').focus({ preventScroll: true });
 };
+function quickTitle(text) {
+  return Array.from(text.trim().split('\n')[0]).slice(0, 60).join('');
+}
 function openCreateForm() {
-  if (!canCreate) return;
+  if (!canCreate || creating) return;
   $('create-error').textContent = '';
-  if (runtimeMode === 'worker') $('create-project').value = $('start-project').value;
+  const form = $('create-form');
+  form.reset();
+  const text = $('start-text').value.trim();
+  if (text) {
+    form.elements.title.value = quickTitle(text);
+    $('task-instruction').value = text;
+  }
+  $('task-criteria').value = $('start-criteria').value;
+  $('task-criteria-details').open = !!$('task-criteria').value.trim();
+  if (usesCodexWorker()) {
+    $('create-project').value = $('start-project').value;
+    renderProjectRepositories('create');
+  }
   $('create').showModal();
 }
-$('new-task').onclick = showHome;
-$('create-shortcut').onclick = openCreateForm;
-$('empty-create').onclick = openCreateForm;
+for (const id of ['new-task', 'create-shortcut', 'empty-create', 'start-details']) $(id).onclick = openCreateForm;
 function collapseList(collapsed) {
   $('workbench').classList.toggle('list-collapsed', collapsed);
   const label = collapsed ? '展开任务列表' : '收起任务列表';
@@ -1438,6 +1849,8 @@ function collapseList(collapsed) {
 }
 $('toggle-list').onclick = () => collapseList(true);
 function showHome() {
+  setSettingsTab('');
+  $('start-page').hidden = false;
   taskModule = 'chat';
   selected = null;
   sessionStorage.setItem(viewKey, 'home');
@@ -1455,16 +1868,18 @@ function browseTasks() {
 }
 function updateStartSend() {
   $('start-send').disabled = !canCreate || creating || !$('start-text').value.trim();
+  $('start-criteria').disabled = !canCreate || creating;
 }
 $('go-home').onclick = $('thread-home').onclick = showHome;
 $('rail-current-task').onclick = () => {
   const id = selected ?? sessionStorage.getItem(selectionKey);
   const task = tasks.find(item => item.id === id || item.mergedTaskIds?.includes(id))
     ?? tasks.reduce((latest, item) => !latest || messageTime(item.messages.at(-1)) >= messageTime(latest.messages.at(-1)) ? item : latest, null);
-  if (task) openTask(task.id);
+  if (task) openTask(task.id, lastTaskModule(task.id));
 };
 $('browse-tasks').onclick = () => collapseList(false);
-$('home-list').onclick = $('choose-task').onclick = () => browseTasks();
+$('home-list').onclick = () => browseTasks();
+$('choose-task').onclick = () => document.querySelector('[data-view="all"]').click();
 $('connection-info').onclick = () => {
   $('mode').parentElement.open = true;
   $('mode').focus();
@@ -1494,14 +1909,28 @@ for (const button of document.querySelectorAll('[data-task-filter]')) {
 }
 $('task-search').oninput = renderList;
 $('hint-action').onclick = () => browseTasks();
-$('start-details').onclick = openCreateForm;
+function showStartCriteria(open) {
+  $('start-criteria').hidden = !open;
+  $('start-criteria-toggle').setAttribute('aria-expanded', String(open));
+  if (open) $('start-criteria').focus();
+}
+function clearStartDraft() {
+  $('start-text').value = '';
+  $('start-criteria').value = '';
+  $('ac-count').textContent = '';
+  showStartCriteria(false);
+}
+$('start-criteria-toggle').onclick = () => showStartCriteria($('start-criteria').hidden);
+$('start-criteria').oninput = () => {
+  $('ac-count').textContent = $('start-criteria').value.split('\n').filter(line => line.trim()).length || '';
+};
 $('card-check').onclick = () => {
-  const task = tasks.findLast(t => t.reconcilable || t.retryable);
-  if (task) openTask(task.id);
+  const task = latestProblem();
+  if (task) openTask(task.id, task.status==='completed'?'verification':'chat');
   else browseTasks();
 };
 $('start-text').oninput = updateStartSend;
-$('start-text').onkeydown = event => {
+$('start-form').onkeydown = event => {
   if (!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     if (!$('start-send').disabled) $('start-form').requestSubmit();
@@ -1516,8 +1945,8 @@ $('start-form').onsubmit = async event => {
   updateStartSend();
   $('start-error').textContent = '';
   try {
-    const result = await createTask({ project: $('start-project').value, title: Array.from(instruction).slice(0, 60).join(''), instruction }, 'start');
-    $('start-text').value = '';
+    const result = await createTask({ project: $('start-project').value, title: quickTitle(instruction), instruction }, 'start');
+    clearStartDraft();
     await refresh();
     openTask(result.taskId);
   } catch (error) {
@@ -1541,7 +1970,9 @@ $('create-form').onsubmit = async event => {
     const input = Object.fromEntries(new FormData(form));
     input.project = $('create-project').value;
     const result = await createTask(input, 'detail');
+    clearStartDraft();
     $('create').close();
+    form.reset();
     $('workbench').classList.remove('list-open');
     await refresh();
     if (result.taskId) openTask(result.taskId);

@@ -16,6 +16,9 @@ from .tasks.materials import MAX_UPLOAD_BODY, decode_local_images
 ASSETS = {
     "/verification": ("verification.html", "text/html; charset=utf-8"),
     "/verification.js": ("verification.js", "text/javascript; charset=utf-8"),
+    "/verification-evidence.js": ("verification-evidence.js", "text/javascript; charset=utf-8"),
+    "/repository-plans.js": ("repository-plans.js", "text/javascript; charset=utf-8"),
+    "/skill-editor.js": ("skill-editor.js", "text/javascript; charset=utf-8"),
     "/verification.css": ("verification.css", "text/css; charset=utf-8"),
     "/": ("index.html", "text/html; charset=utf-8"),
     "/architecture": ("architecture.html", "text/html; charset=utf-8"),

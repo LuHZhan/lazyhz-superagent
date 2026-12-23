@@ -610,6 +610,15 @@ test('nearby permission phases are grouped and zoom into separate duration bars'
   assert.deepEqual(zoomed.querySelectorAll('[data-phase]').map(item => item.dataset.phase), ['3', '5']);
 });
 
+test('live task card uses the task source when its routing event is missing', async () => {
+  for (const [source, router] of [['local', '程序分派'], ['coding', 'DeepSeek Router']]) {
+    const task = { id: 'task-a', title: '测试任务', status: 'completed', source };
+    const page = await tracePage([], { mode: 'live', task });
+    assert.equal(page.get('runtime-mode').textContent, 'Codex Worker');
+    assert.equal(page.get('sidebar-router').textContent, router);
+  }
+});
+
 test('task card uses observed backends and groups confirmed file changes by repository', async () => {
   const tool = (id, name, repository, args, result, kind = 'workspace.tool.completed') => ({
     ...base, id, kind, source: 'sa', component: 'workspace',
@@ -877,7 +886,7 @@ test('forbidden Trace requests explain the rejected origin instead of asking for
 
 // Run the actual page script against a small DOM surface and deterministic local HTTP data.
 // This exercises its event handlers and polling, instead of duplicating their state transitions.
-async function tracePage(observed, { hash = '', responseStatus = 200, writeClipboard, beforeTrace, mode = 'demo',
+async function tracePage(observed, { hash = '', responseStatus = 200, writeClipboard, beforeTrace, onOpenTest, mode = 'demo',
   task = { id: 'task-a', title: '测试任务', status: 'completed' }, tasks = [task] } = {}) {
   const [html, script] = await Promise.all([
     readFile(new URL('../src/sa_trace/assets/trace.html', import.meta.url), 'utf8'),
@@ -948,7 +957,9 @@ async function tracePage(observed, { hash = '', responseStatus = 200, writeClipb
   const callbacks = [];
   const requests = [], removedStorage = [], replacedUrls = [];
   const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
-  runInNewContext(script.replace(/^export /gm, ''), {
+  const entry = onOpenTest ? script.replace('startTracePage();', 'startTracePage(document, {initialTaskId, onOpenTest});') : script;
+  runInNewContext(entry.replace(/^export /gm, ''), {
+    initialTaskId: task.id, onOpenTest,
     document, URL, URLSearchParams, AbortController, Intl, Date,
     window: { addEventListener() {} },
     navigator: { clipboard: writeClipboard ? { writeText: writeClipboard } : undefined },
@@ -1050,6 +1061,77 @@ test('streaming refreshes selected detail, preserves raw JSON and distinguishes 
 
 const phases = (rows, task = {}, now = 100) => collectPhases(rows.map(([kind, at, data = {}, runId = 'r'], id) =>
   normalizeEvent({ ...base, id, kind, at, data, runId })), task, now);
+
+test('verification and conversation activity use business records, including failed tests but no duplicate deltas', () => {
+  const rows = [
+    ['task.accepted', {text:'请验证'}], ['task.reply', {text:'已补充'}],
+    ['protocol.receive', {method:'item/agentMessage/delta', params:{delta:'收到'}}],
+    ['worker.completed', {output:{text:'收到'}}],
+    ['verification.step.finished', {name:'编码测试', status:'failed_execution', repositoryId:'app'}],
+    ['verification.vac.report', {criterionId:'AC-2', status:'fail'}],
+    ['verification.step.finished', {stepId:'legacy'}],
+  ].map(([kind, data], id) => ({...base, kind, data, id}));
+  const { chat, tests } = collectActivities(rows);
+  assert.deepEqual(chat.map(event => event.body), ['请验证', '已补充', '收到']);
+  assert.deepEqual(tests.map(event => event.category), ['error', 'error', 'test']);
+  assert.equal(tests[0].repository, 'app');
+  assert.match(tests[1].title, /VaC.*AC-2/);
+  assert.equal(tests[2].title, 'legacy · 结束');
+});
+
+test('Trace 从旧 VaC 报告定位原轮次和验收项，普通节点只定位该节点', async () => {
+  const opened = [];
+  const page = await tracePage([
+    { ...base, id:1, kind:'verification.vac.report', data:{attemptId:'attempt-a',criterionId:'AC-2',status:'pass'} },
+    { ...base, id:2, kind:'verification.step.finished', data:{attemptId:'attempt-a',status:'pass'} },
+    { ...base, id:3, runId:'run-b', kind:'verification.run.finished', data:{status:'cancelled'} },
+  ], {onOpenTest: target => opened.push({...target})});
+  for (const id of [1, 2]) {
+    page.get('timeline').querySelectorAll(`[data-event="${id}"]`)[0].click();
+    page.get('detail-sub').querySelectorAll('.chip').find(b => b.textContent === '查看测试').click();
+  }
+  assert.deepEqual(opened, [
+    {runId:'run-a',attemptId:'attempt-a',criterionId:'AC-2'},
+    {runId:'run-a',attemptId:'attempt-a'},
+  ]);
+});
+
+test('test events can be filtered by repository and failure without losing the activity links', async () => {
+  const page = await tracePage([
+    { ...base, id:1, kind:'verification.run.started', data:{repositories:['app','api'],status:'running'} },
+    { ...base, id:2, kind:'verification.step.finished', data:{repositoryId:'api',status:'pass'} },
+    { ...base, id:3, kind:'verification.step.finished', data:{repositoryId:'app',status:'failed_execution'} },
+    { ...base, id:4, kind:'task.input', data:{text:'补充文字'} },
+  ]);
+  const visible = () => page.get('timeline').querySelectorAll('[data-event]').map(el => Number(el.dataset.event));
+  page.get('repo-filter').value = 'app';
+  page.query('[data-kind="test"]').click();
+  assert.deepEqual(visible(), [1,3]);
+  page.query('[data-kind="error"]').click();
+  assert.deepEqual(visible(), [3]);
+  page.get('clear-filters').click();
+  assert.equal(page.get('repo-filter').value, '');
+  page.get('tab-tests').click();
+  assert.match(page.get('activity-content').textContent, /执行异常/);
+  page.get('tab-chat').click();
+  assert.match(page.get('activity-content').textContent, /补充文字/);
+});
+
+test('test durations match the exact run and attempt, including an active device wait', () => {
+  const start = 'verification.step.started', end = 'verification.step.finished';
+  const step = {name:'编码测试', attemptId:'one'};
+  const rows = phases([[start, 0, step, 'old'], [start, 5, step], [end, 12, {...step,status:'fail'}],
+    [start, 14, {...step,attemptId:'missing'}], [start, 20, {...step,attemptId:'device'}]],
+    {status:'completed',verification:{id:'r',status:'running',steps:[{status:'waiting_device',attemptId:'device'}]}}, 35);
+  assert.deepEqual(rows.map(e => e.duration), [null, 7, null, 15]);
+  assert.equal(rows[1].failed, true);
+  assert.equal(rows[3].running, true);
+  const human = {role:'human',attemptId:'review'};
+  const [review] = phases([['verification.step.waiting',5,human],[end,18,{...human,status:'cancelled'}]]);
+  assert.equal(review.kind, 'human');
+  assert.equal(review.duration, 13);
+  assert.equal(review.interrupted, true);
+});
 
 test('queue, router, overlapping tools and runtime boundaries use their own IDs', () => {
   const result = phases([

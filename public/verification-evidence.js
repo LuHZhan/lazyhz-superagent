@@ -1,0 +1,221 @@
+// 只使用当前尝试的持久化记录。设备工具按调用串行留证，异常中断时可能没有报告。
+const observe = new Set(['device_screenshot','device_ui_tree','device_logs']);
+const names = {
+  device_session:'设备版本回执', device_screenshot:'截图', device_ui_tree:'界面树', device_logs:'设备日志',
+  vac_request:'核验请求', vac_report:'VaC 报告', vac_step:'动作结果', vac_receipt:'设备回执',
+  vac_error:'执行异常', vac_source:'原始界面树', vac_focus:'焦点检查', coding_patch:'开发改动',
+};
+const actions = {
+  find_element:'查找元素', read_visibility:'读取可见性', tap_element:'点击元素',
+  wait_until_visible:'等待元素出现', tap_outside:'点击外部', open_dialog:'打开弹层',
+  check_visibility:'检查可见性', swipe_down:'向下滑动', press_back:'返回',
+  read_position:'读取位置', open_detail:'打开详情', return_to_list:'返回列表',
+};
+export function fileTitle(file){
+  return names[file.kind] || names[file.tool] || file.tool || file.kind;
+}
+
+export function devicePreparation(step, attempt, run) {
+  const device=step?.device;
+  if(!device) return {text:'专用设备 · 无独立版本回执',tone:'sub'};
+  const target=attempt?.input?.repositories.find(repo=>repo.id===step.repository_id)?.commit_id;
+  const proof=run?.artifacts.find(f=>f.attempt_id===attempt?.id && f.kind==='device_session');
+  const receipt=proof?.detail;
+  const goal=target?'目标 '+target.slice(0,9)+' · ':'';
+  if(proof?.damaged) return {text:goal+'设备回执摘要不匹配',tone:'fail'};
+  if(receipt){
+    const parts=[device];
+    if(receipt.recovered_sessions) parts.push('已回收 '+receipt.recovered_sessions+' 个残留会话');
+    if(receipt.app_restarted) parts.push('已重启目标应用，保留本地数据');
+    if(receipt.reused) parts.push('沿用上一节点的设备会话，保留当前页面');
+    const matched=target && receipt.commit_id===target;
+    parts.push(goal+'实载 '+receipt.commit_id.slice(0,9));
+    if(!matched) parts.push('版本未核实');
+    return {text:parts.join(' · '),tone:matched?'pass':'fail',ready:!!matched};
+  }
+  if(attempt?.status==='failed_execution'){
+    return {text:goal+'设备准备失败 · '+attempt.error,tone:'fail'};
+  }
+  if(run?.waitingDevice && run.attempts.at(-1)?.id===attempt?.id) return {text:'等待设备 · '+device,tone:'sub'};
+  const hint=attempt?.status==='running'?'正在准备设备并核对应用版本':
+    attempt?'尚无设备版本回执':'新会话会重启应用，连续复用同一会话时保留页面';
+  return {text:goal+hint,tone:'sub'};
+}
+
+export function collectChecks(attempt, files){
+  if(!attempt) return [];
+  const calls=[];
+  let call;
+  for(const f of files){
+    if(f.attempt_id!==attempt.id || !f.kind.startsWith('vac_')) continue;
+    const d=f.detail;
+    if(f.kind==='vac_request'){
+      call={id:f.id,criterion:d?.criterion_id,request:d?.data,steps:[],records:[]};
+      calls.push(call);
+    }
+    if(!call) continue;
+    call.records.push(f);
+    if(f.damaged) call.error='原始记录摘要不匹配';
+    if(f.kind==='vac_step') call.steps.push(d?.data);
+    if(f.kind==='vac_error') call.error=d?.data.reason || '执行异常';
+    if(f.kind==='vac_report' && d) {
+      call.report=d;
+      call.records=call.records.filter(row=>d.references.includes(row.id));
+      call=null;
+    }
+  }
+  // 现场证据保留 Tester 的原文。节点结果不能当成所有验收项的独立判定。
+  for(const item of attempt.output?.evidence||[]){
+    const records=files.filter(f=>f.attempt_id===attempt.id && observe.has(f.tool) && item.references.includes(f.id));
+    if(records.length) calls.push({id:records[0].id+'-'+item.criterion_id,criterion:item.criterion_id,item,records});
+  }
+  for(const c of calls){
+    c.status=c.error?'failed_execution':c.item?'observation':c.report?.result ||
+      (attempt.status==='running'?'running':attempt.status==='cancelled'?'cancelled':'failed_execution');
+  }
+  return calls;
+}
+
+export function evidenceView({$, escapeText, icon, labels, shade, path}){
+  const esc=value=>escapeText(String(value));
+  const json=value=>'<pre>'+esc(JSON.stringify(value,null,2))+'</pre>';
+  const label=status=>status==='observation'?'现场证据':labels[status];
+  const tone=status=>status==='observation'?'idle':shade(status);
+  const value=v=>v===null || v===undefined?'未知':esc(JSON.stringify(v));
+  const buttons=[...$('vacViewer').querySelectorAll('[data-view]')];
+  let calls=[], criteria=[], current, piece, attempt;
+  function link(f,original=false){
+    const href=path()+'verification/artifacts/'+encodeURIComponent(f.id);
+    const label=original?'打开原文件 ↗':esc(fileTitle(f))+' · '+esc(f.id.slice(0,8));
+    const preview=original?'':` data-preview="${esc(f.id)}"`;
+    return `<a target="_blank" rel="noopener" href="${href}"${preview}>${label}</a>`;
+  }
+  function preview(file){
+    const content=$('nodeViewContent');
+    $('nodeViewTitle').textContent=fileTitle(file)+' · '+file.id.slice(0,8);
+    content.innerHTML=`<div>${link(file,true)}　<span class="sub">${file.size} B</span></div>
+      ${file.summary?`<div><b>摘要</b><p>${esc(file.summary)}</p></div>`:''}
+      <div class="original"></div>`;
+    content.scrollTop=0;
+    $('nodeView').showModal();
+    showOriginal(file,content.querySelector('a').href,content.querySelector('.original'));
+  }
+  function steps(c){
+    if(!c.request) return '';
+    const items=c.request.steps.map((s,i)=>{
+      const state=i<c.steps.length?'pass':i===c.steps.length && !c.report?tone(c.status):'idle';
+      return `<li class="${state}"><i>${icon(state)}</i><div><b>${esc(actions[s.action]||s.action)}</b>
+        <code>${esc(s.action)}${s.target?' · '+esc(s.target):''}</code></div></li>`;
+    });
+    return `<ol class="vac-steps">${items.join('')}</ol>`;
+  }
+  function verdict(c){
+    if(c.error) return `<p class="fail">执行异常 · ${esc(c.error)}</p>`;
+    if(c.item) return `<div class="vac-result"><p>预期　${esc(c.item.expected)}</p><p>实测　${esc(c.item.observed)}</p></div>`;
+    if(!c.report) return `<p class="sub">${c.status==='running'?'正在核验，等待最终观测':'调用未完成，没有业务判定'}</p>`;
+    const rows=c.report.assertions.map(r=>`<div class="vac-assert"><code>${esc(r.target)}.${esc(r.property)}</code>
+      <span>预期 <b>${value(r.expected)}</b></span><span>实测 <b>${value(r.observed)}</b></span>
+      <b class="${tone(r.result)}">${esc(label(r.result))}</b></div>`);
+    return `<div class="vac-result"><div class="vac-head"><b>VaCOracle 判定</b><span class="sub">调用已完成</span></div>
+      ${rows.join('')}${c.report.result==='inconclusive'||!rows.length?'<p>'+esc(c.report.summary)+'</p>':''}</div>`;
+  }
+  function open(id,view){
+    current=calls.find(c=>c.id===id);
+    if(!current) return;
+    const c=current;
+    piece=view || (c.item || c.error?'records':c.report?'report':'request');
+    $('vacMeta').textContent=[c.criterion,criteria.find(ac=>ac.id===c.criterion)?.description,label(c.status)].filter(Boolean).join(' · ');
+    const versions=(attempt.input?.repositories||[]).map(r=>r.id+' @ '+r.commit_id.slice(0,9));
+    $('vacVersion').textContent=['第 '+attempt.attempt_no+' 次尝试',...versions].join(' · ');
+    for(const b of buttons){
+      b.hidden=b.dataset.view==='request'?!c.request:b.dataset.view==='report'?!c.report:false;
+      b.setAttribute('aria-pressed',String(b.dataset.view===piece));
+    }
+    const body=$('vacBody');
+    body.innerHTML=piece==='request'?json({criterion_id:c.criterion,request:c.request}):
+      piece==='report'?verdict(c)+json(c.report):verdict(c)+c.records.map(f=>
+        `<details data-material="${esc(f.id)}"><summary>${esc(fileTitle(f))} · ${esc(f.id.slice(0,8))}</summary>
+          <div>${link(f,true)}<div class="original"></div></div></details>`).join('');
+    body.scrollTop=0;
+    if(!$('vacViewer').open) $('vacViewer').showModal();
+  }
+  $('vacBody').addEventListener('toggle',e=>{
+    const el=e.target;
+    if(!el.open || !el.dataset.material) return;
+    const box=el.querySelector('.original');
+    if(box.childNodes.length) return;
+    const file=current.records.find(f=>f.id===el.dataset.material);
+    showOriginal(file,el.querySelector('a').href,box);
+  },true);
+  async function showOriginal(file,href,box){
+    if(file.damaged){box.textContent='摘要不匹配，请核对原始记录';return;}
+    if(file.mime_type==='image/png'){
+      const image=new Image();
+      image.alt='本次设备截图';
+      image.onerror=()=>{box.textContent='截图读取失败，可通过上方链接查看原始记录';};
+      image.src=href;
+      box.append(image);
+      return;
+    }
+    box.textContent='读取中…';
+    try{
+      if(file.detail){box.innerHTML=json(file.detail);return;}
+      const response=await fetch(href);
+      if(!response.ok) throw Error('无法读取本次依据');
+      const pre=document.createElement('pre');
+      if(file.mime_type.startsWith('application/json')){
+        const data=await response.json();
+        pre.textContent=data.data?.xml || JSON.stringify(data,null,2);
+      }else pre.textContent=await response.text();
+      box.replaceChildren(pre);
+    }catch(error){box.textContent=error.message;}
+  }
+  $('closeVac').onclick=()=>$('vacViewer').close();
+  $('vacViewer').onclose=()=>{current=null;$('vacBody').replaceChildren();};
+  for(const b of buttons) b.onclick=()=>open(current.id,b.dataset.view);
+  function update(a,files,items){
+    attempt=a;
+    criteria=items;
+    calls=collectChecks(a,files);
+    if(!current) return;
+    const next=calls.find(c=>c.id===current.id);
+    if(!next) $('vacViewer').close();
+    else if(next.status!==current.status || next.records.length!==current.records.length) open(current.id,piece);
+  }
+  function panel(a, criterionId){
+    if(criterionId){
+      const matches=calls.filter(c=>c.criterion===criterionId);
+      const heading=`<div class="vac-filter"><strong>${esc(criterionId)}</strong>
+        <button type="button" data-all-checks>查看全部核验记录</button></div>`;
+      return heading+(matches.length?cards(matches):'<p class="empty">此项暂无核验记录</p>');
+    }
+    if(!calls.length){
+      const msg=a?.error || (a?.status==='running'?'等待 Tester 提交核验请求':'本次尝试还没有核验记录');
+      return '<p class="empty">'+esc(msg)+'</p>';
+    }
+    return cards(calls);
+  }
+  function cards(records){
+    return records.map(c=>{
+      const title=criteria.find(ac=>ac.id===c.criterion)?.description;
+      return `<section class="vac-card">
+        <div class="vac-head"><code>${esc(c.criterion||'—')}</code><strong>${esc(title||'核验记录')}</strong>
+        <span class="badge ${tone(c.status)}">${esc(label(c.status))}</span></div>
+        ${steps(c)}${verdict(c)}
+        <div class="vac-links">${c.request?`<button data-call="${esc(c.id)}" data-part="request">核验请求</button>`:''}
+        ${c.report?`<button data-call="${esc(c.id)}" data-part="report">核验报告</button>`:''}
+        <button data-call="${esc(c.id)}" data-part="records">原始依据 · ${c.records.length}</button></div>
+        </section>`;
+    }).join('');
+  }
+  function criterion(id){
+    const list=calls.filter(c=>c.criterion===id);
+    if(!list.length) return null;
+    const c=list.find(c=>c.status==='fail') || list.find(c=>c.status==='failed_execution') ||
+      list.find(c=>c.status==='inconclusive') || list.find(c=>c.status==='running') || list.at(-1);
+    const title=c.error || c.item?.observed || c.report?.summary;
+    return {status:c.status, tone:tone(c.status), body:`<button class="vac-check" data-call="${esc(c.id)}">
+      ${esc(label(c.status))}${title?' · '+esc(title):''}　›</button>`};
+  }
+  return {update, panel, criterion, link:f=>link(f), open, preview};
+}

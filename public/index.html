@@ -19,7 +19,6 @@
     <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 6h18 M6 12h12 M10 18h4"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 16L16 4l4 4L8 20H4z M14 6l4 4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
-    <symbol id="i-reply-again" viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 5v6h6"/></symbol>
     <symbol id="i-tasks" viewBox="0 0 24 24"><path d="M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h4"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-4 8-8 10-4-2-8-5-8-10V6z M8 12l3 3 5-6"/></symbol>
     <symbol id="i-nodes" viewBox="0 0 24 24"><path d="M6 6l12 6-12 6 M7 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M22 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M7 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></symbol>
@@ -37,17 +36,19 @@
     <aside class="rail" id="task-sidebar" aria-label="任务列表">
       <div class="rail-brand">
         <a class="brand strip-mark" href="/" aria-label="LazyHz SuperAgent 工作台"><span class="rail-brandmark"><svg class="ui-icon" aria-hidden="true"><use href="#i-brand-cube"></use></svg></span><span>LazyHz<small>SUPERAGENT</small></span></a>
-        <button type="button" class="icon-btn" id="new-task" aria-label="新对话" title="新对话"><svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg></button>
         <button id="back-chat" class="mobile-back" type="button">返回</button>
       </div>
       <p class="rail-nav-label">WORKSPACE</p>
       <nav class="app-dock" aria-label="工作台导航">
         <button id="go-home" type="button" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>工作台</span></button>
         <button id="rail-current-task" type="button" aria-pressed="false" disabled><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg><span>当前任务</span></button>
+        <button id="rail-plans" type="button" aria-pressed="false" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg>测试配置</button>
+        <button id="rail-resources" type="button" aria-pressed="false" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg>测试资源</button>
         <a href="/architecture"><svg class="ui-icon" aria-hidden="true"><use href="#i-nodes"></use></svg><span>架构图</span></a>
       </nav>
       <div class="rail-summary">
         <h2>任务列表</h2><span id="total" aria-live="polite"></span>
+        <button id="new-task" type="button" aria-haspopup="dialog" aria-controls="create" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建</button>
       </div>
       <div class="rail-filters" role="group" aria-label="按任务状态筛选">
         <button type="button" data-task-filter="" aria-pressed="true">全部<span data-task-tally></span></button>
@@ -57,6 +58,16 @@
       </div>
       <label class="workbench-search rail-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="task-search" type="search" aria-label="搜索任务" placeholder="搜索标题或编号…" autocomplete="off"></label>
       <div class="task-list" id="tasks"></div>
+      <div id="task-tooltip" role="tooltip" hidden>
+        <div class="task-tooltip-body">
+          <div id="task-tooltip-title"></div>
+          <div class="task-tooltip-meta">
+            <span class="channel-label" id="task-tooltip-source"></span>
+            <span id="task-tooltip-issue"></span>
+            <span id="task-tooltip-status"></span>
+          </div>
+        </div>
+      </div>
       <footer class="rail-foot">
         <div class="rail-controls">
           <button type="button" class="icon-btn" id="connection-info" aria-label="接入状态" title="接入状态"><svg class="ui-icon" aria-hidden="true"><use href="#i-info"></use></svg></button>
@@ -68,7 +79,7 @@
         <details><summary id="mode">正在连接</summary>
           <p>接入状态 · <span id="source">—</span></p><p id="scan"></p>
           <p id="router-settings" hidden>
-            <label><input id="router-thinking" type="checkbox" checked> Router 深度思考</label>
+            <label><input id="router-thinking" type="checkbox" checked> DeepSeek Router 深度思考</label>
             <span id="router-settings-status" role="status"></span>
           </p>
           <p id="account-status" hidden></p>
@@ -77,18 +88,33 @@
       </footer>
     </aside>
     <button type="button" id="browse-tasks" class="icon-btn expand-rail" aria-label="展开任务列表" title="展开任务列表"><svg class="ui-icon" aria-hidden="true"><use href="#i-panel"></use></svg></button>
+    <section class="start-page" id="test-settings" hidden aria-label="测试配置">
+      <header class="workspace-bar">
+        <button type="button" id="settings-menu" class="mobile-back">任务列表</button>
+        <div class="workbench-crumb">LazyHz SuperAgent <svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><strong id="settings-crumb"></strong></div>
+      </header>
+      <div class="start-content" id="settings-content"></div>
+    </section>
     <section class="start-page" id="start-page" aria-label="工作台">
-      <header class="workspace-bar"><button type="button" class="mobile-back" id="home-list">任务列表</button><div class="workbench-crumb"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>LazyHz SuperAgent</span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><strong>工作台</strong></div><button id="create-shortcut" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建任务</button></header>
+      <header class="workspace-bar"><button type="button" class="mobile-back" id="home-list">任务列表</button><div class="workbench-crumb"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>LazyHz SuperAgent</span><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><strong>工作台</strong></div></header>
       <div class="start-content">
-        <div class="workbench-heading"><p>WORKBENCH</p><h1>工作台</h1></div>
+        <div class="workbench-heading">
+          <div><p>WORKBENCH</p><h1>工作台</h1></div>
+          <div class="workbench-actions">
+            <button id="home-plans" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg>测试配置</button>
+            <button id="home-resources" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg>测试资源</button>
+            <button id="create-shortcut" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>新建任务</button>
+          </div>
+        </div>
         <div class="start-notice" id="start-notice"><span id="start-hint">正在读取工作区…</span><button id="hint-action" type="button">查看任务</button></div>
         <form id="start-form" class="input-box" hidden>
-          <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-describedby="project-hint" disabled></select></label>
-          <p id="project-hint" class="muted project-hint" hidden>Worker 只能使用所选项目中已配置的仓库，额外权限会在任务内询问。</p>
+          <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-controls="start-repositories" disabled></select></label>
+          <div id="start-repositories" class="project-repositories" aria-live="polite" hidden></div>
           <textarea id="start-text" aria-label="新任务指令" maxlength="12000" rows="2" placeholder="描述任务、复现步骤或预期结果…" required disabled></textarea>
-          <details><summary>验收条件（可选）</summary><textarea id="start-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
+          <textarea id="start-criteria" aria-label="验收条件" maxlength="12000" rows="2" placeholder="每行一条验收条件，测试前再确认" hidden></textarea>
           <div class="input-tools">
             <button type="button" id="start-details" title="填写标题、描述和指令"><svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg>详细任务</button>
+            <button type="button" id="start-criteria-toggle" aria-controls="start-criteria" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg>验收条件<span id="ac-count"></span></button>
             <span id="start-mode"></span><span class="key-hint">Ctrl / ⌘ + Enter</span>
             <button id="start-send" type="submit" class="send-arrow" aria-label="发送新任务" disabled><svg class="ui-icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button>
           </div>
@@ -111,6 +137,7 @@
             <label class="workbench-search"><svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><input id="inbox-search" type="search" aria-label="搜索收件箱" placeholder="搜索标题、编号或来源…" autocomplete="off"></label>
           </div>
           <div id="coding-batch-bar" class="inbox-batch-bar" hidden>
+            <label><input type="checkbox" id="coding-select-all" aria-controls="coding-defects">全选 CODING</label>
             <span id="coding-batch-count" role="status"></span>
             <button type="button" id="coding-batch-review-open" disabled>批量处理</button>
           </div>
@@ -119,8 +146,12 @@
           <div id="coding-defects"></div>
         </section>
         <section class="recent workbench-panel" aria-labelledby="recent-heading">
-          <header><h2 id="recent-heading"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg>我的任务</h2><button type="button" id="card-check" hidden>处理最近异常</button><button type="button" id="choose-task">全部任务 <svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></button></header>
-          <div class="views" role="group" aria-label="任务视图"><button data-view="" aria-pressed="true">最近</button><button data-view="waiting" aria-pressed="false">等待回复</button><button data-view="running" aria-pressed="false">执行中</button></div>
+          <header>
+            <h2 id="recent-heading"><svg class="ui-icon" aria-hidden="true"><use href="#i-tasks"></use></svg>我的任务<span id="recent-count" class="workbench-count"></span></h2>
+            <button type="button" id="card-check" hidden>处理最近异常</button>
+            <button type="button" id="choose-task">全部任务 <svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg></button>
+          </header>
+          <div class="views" role="group" aria-label="任务视图"><button data-view="" aria-pressed="true">最近</button><button data-view="waiting" aria-pressed="false">等待回复</button><button data-view="running" aria-pressed="false">执行中</button><button data-view="all" aria-pressed="false" hidden>全部</button></div>
           <div id="recent-tasks"></div>
         </section>
       </div>
@@ -132,14 +163,18 @@
         <div class="chat-heading" id="task-heading" hidden><small id="issue"></small><span id="status" class="badge" hidden></span></div>
         <div id="task-tabs" class="task-tabs" role="tablist" aria-label="任务模块" hidden>
           <button type="button" id="task-chat-tab" role="tab" aria-selected="true" aria-controls="task-chat-panel">Chat</button>
-          <button type="button" id="task-trace-tab" role="tab" aria-selected="false" aria-controls="task-trace-panel" tabindex="-1">轨迹</button>
-          <button type="button" id="task-verification-tab" role="tab" aria-selected="false" aria-controls="task-verification-panel" tabindex="-1">测试</button>
+          <button type="button" id="task-verification-tab" role="tab" aria-selected="false" aria-controls="task-verification-panel" tabindex="-1">Test</button>
+          <button type="button" id="task-trace-tab" role="tab" aria-selected="false" aria-controls="task-trace-panel" tabindex="-1">Trace</button>
         </div>
         <div class="chat-header-actions">
           <button type="button" id="show-materials" hidden><svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg><span id="material-label">任务材料</span></button>
           <details id="thread-info" hidden>
             <summary><svg class="ui-icon" aria-hidden="true"><use href="#i-info"></use></svg>会话信息</summary>
-            <div class="thread-info-panel"><span>Session</span><code id="thread-id"></code><small id="task-delivery-mode" hidden></small></div>
+            <div class="thread-info-panel">
+              <strong id="session-title"></strong><dl id="session-details"></dl>
+              <code id="thread-id"></code><small id="task-delivery-mode" hidden></small>
+              <button type="button" id="session-test">查看测试</button>
+            </div>
           </details>
         </div>
       </header>
@@ -147,10 +182,6 @@
       <div class="transcript" id="transcript" tabindex="0" aria-label="消息历史">
         <div class="reading-column">
           <h2 id="chat-title" tabindex="-1">任务对话</h2>
-          <details class="repository-list" id="materials" hidden>
-            <summary id="material-count">任务材料</summary>
-            <ul id="material-entries"></ul>
-          </details>
           <div class="chat-empty" id="empty">
             <span class="empty-mark" aria-hidden="true">SA</span>
             <h2 id="empty-title">正在读取任务</h2>
@@ -159,7 +190,17 @@
           </div>
           <template id="assistant-mark"><svg class="ui-icon" aria-hidden="true"><use href="#i-sa"></use></svg></template>
           <div id="messages" role="log" aria-label="任务消息" aria-relevant="additions"></div>
-          <aside class="chat-task-sidebar" aria-label="任务仓库和工作区执行记录">
+          <button id="latest-message" type="button" title="回到最新消息" aria-label="回到最新消息" hidden>↓</button>
+          <aside class="chat-task-sidebar" aria-label="测试进度、任务仓库和工作区执行记录">
+            <details class="chat-disclosure" id="chat-progress" open hidden>
+              <summary><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg>测试进度 <span id="chat-test-status"></span></summary>
+              <div class="chat-disclosure-body">
+                <p id="chat-plan-note" hidden></p>
+                <div id="chat-segments" aria-hidden="true"></div>
+                <ol id="chat-steps"></ol>
+                <button type="button" id="chat-test-open">进入测试</button>
+              </div>
+            </details>
             <details class="chat-disclosure" id="repository-list" open hidden>
               <summary><svg class="ui-icon" aria-hidden="true"><use href="#i-next"></use></svg><span id="repository-count">任务仓库</span></summary>
               <div class="chat-disclosure-body"><ul id="repository-entries"></ul></div>
@@ -221,18 +262,28 @@
       </section>
     </section>
   </main>
+  <dialog id="materials" aria-labelledby="material-count" hidden>
+    <form method="dialog" class="chat-sheet-header"><h2 id="material-count">任务材料</h2><button aria-label="关闭任务材料">×</button></form>
+    <ul id="material-entries"></ul>
+  </dialog>
+  <dialog id="image-viewer" aria-labelledby="image-name">
+    <form method="dialog" class="chat-sheet-header"><h2 id="image-name"></h2><button aria-label="关闭图片预览">×</button></form>
+    <img id="preview-image" alt="">
+    <p id="preview-error" role="status"></p>
+    <a id="download-image">保存图片</a>
+  </dialog>
   <dialog id="create" aria-labelledby="create-title">
     <form id="create-form">
       <h2 id="create-title">创建演示任务</h2>
       <p id="create-error" class="error" role="alert"></p>
       <p id="create-hint" class="muted">使用本地模拟数据验证问答流程。</p>
-      <label id="create-project-field" hidden>仓库项目<select id="create-project" name="project" disabled></select></label>
-      <label id="create-issue-field">BUG 编号<input name="issue" required value="DEMO-123" maxlength="80"></label>
+      <label id="create-project-field" hidden>仓库项目<select id="create-project" name="project" aria-controls="create-repositories" disabled></select></label>
+      <div id="create-repositories" class="project-repositories" aria-live="polite" hidden></div>
       <label>标题<input name="title" required value="读取存档后角色位置错误" maxlength="200"></label>
       <label>任务描述（选填）<textarea name="description" rows="2" maxlength="12000"></textarea></label>
       <label for="task-instruction">指令</label>
       <textarea id="task-instruction" name="instruction" required>排查读档后角色位置错误，先确认复现步骤。</textarea>
-      <details><summary>验收条件（可选）</summary><textarea id="task-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
+      <details id="task-criteria-details"><summary>验收条件（可选）</summary><textarea id="task-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
       <div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit">创建任务</button></div>
     </form>
   </dialog>
@@ -243,6 +294,7 @@
       <p id="coding-review-description" class="defect-description"></p>
       <a id="coding-review-link" target="_blank" rel="noopener noreferrer">在 CODING 查看原单 ↗</a>
       <div id="coding-review-input">
+        <div id="coding-repositories" class="project-repositories" hidden></div>
         <label>任务指令<textarea id="coding-instruction" maxlength="12000" rows="4" required></textarea></label>
         <details><summary>验收条件（可选）</summary><textarea id="coding-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
         <label>工作区模式
@@ -262,7 +314,7 @@
       </div>
       <p class="error" role="status" id="coding-review-error"></p>
       <div class="actions">
-        <button type="button" class="secondary" id="coding-review-close">关闭</button>
+        <button type="button" class="secondary" id="coding-review-close">取消</button>
         <button type="button" id="coding-open-task" hidden>打开任务</button>
         <button type="submit" id="coding-approve">批准并启动 Worker</button>
       </div>
@@ -272,6 +324,7 @@
     <form id="coding-batch-form">
       <h2 id="coding-batch-title">批量审批 CODING 缺陷</h2>
       <p class="muted">每项缺陷独立启动任务。MR 交付方式为人工 Review。</p>
+      <div id="coding-batch-repositories" class="project-repositories" hidden></div>
       <label>工作区模式
         <select id="coding-batch-workspace">
           <option id="coding-batch-worktree-option" value="worktree">基础仓库 worktree</option>

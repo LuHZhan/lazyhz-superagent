@@ -2,6 +2,55 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { collectChecks, devicePreparation } from '../public/verification-evidence.js';
+import { appendSuggestions, coverageSummary, planScope, withDefaultPlans } from '../public/verification.js';
+
+test('AI 补充验收草稿保留编号和手写顺序，只追加未重复的建议', () => {
+  const draft = [{id:'AC-3',description:'点击空白处关闭'}, {description:' 下滑关闭 '}];
+  const merged = appendSuggestions(draft, [
+    {description:'点击空白处关闭 '}, {description:'下滑关闭'},
+    {description:'其他入口不变'}, {description:' 其他入口不变 '},
+  ]);
+  assert.deepEqual(merged, [...draft, {description:'其他入口不变'}]);
+  assert.deepEqual(appendSuggestions(merged, merged), merged);
+});
+
+test('只汇总已通过节点的验收项并去重，单节点与全链覆盖分开计算', () => {
+  const items=['AC-1','AC-2','AC-3'].map(id=>({id}));
+  const attempts=[
+    {result:'pass',covered_ac:['AC-1','AC-2']},
+    {result:'pass',covered_ac:['AC-2']},
+    {result:'fail',covered_ac:['AC-3']},
+    {result:'pass',covered_ac:[],output:{evidence:[{criterion_id:null,references:['shot']}]}},
+  ];
+  assert.deepEqual(coverageSummary(items,attempts,attempts[1]),{passed:1,missing:['AC-3'],count:2});
+  assert.equal(coverageSummary(items,attempts,attempts[2]).passed,0);
+  assert.deepEqual(coverageSummary(items,attempts,attempts[3]),{passed:0,missing:['AC-3'],count:2});
+  assert.equal(coverageSummary(items,attempts).passed,0);
+});
+
+test('使用默认方案保留执行顺序、补充说明和没有默认方案的仓库', () => {
+  const choices = [{id:'app',default_plan:'full'}, {id:'api'}, {id:'web',default_plan:'unit'}];
+  const picked = [{repository_id:'api',plan_id:'unit',supplement:'只读'},
+    {repository_id:'app',plan_id:'quick',supplement:'检查弹层'}];
+  assert.deepEqual(withDefaultPlans(choices, picked), [picked[0], {...picked[1],plan_id:'full'},
+    {repository_id:'web',plan_id:'unit',supplement:''}]);
+  assert.equal(picked[1].plan_id,'quick');
+});
+
+test('仅所选方案缺项时禁止启动，设备占用只排队，失效选择可以重选', () => {
+  const choices = [{id:'app',plans:[
+    {id:'full',steps:['编码测试','真实测试'],busyDevices:['mumu'],problem:''},
+    {id:'custom',steps:['编码测试','比对'],problem:'缺少 Skill'},
+  ]},{id:'api',plans:[]}];
+  const scope = plan_id => planScope(choices, [{repository_id:'app',plan_id}]);
+  assert.equal(scope('full').count,2);
+  assert.equal(scope('full').blocked,false);
+  assert.deepEqual(scope('full').skipped,['api']);
+  assert.equal(scope('custom').blocked,true);
+  assert.equal(scope('deleted').blocked,true);
+  assert.equal(planScope([], [{repository_id:'removed',plan_id:'full'}]).blocked,true);
+});
 
 const script = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
 
@@ -26,6 +75,8 @@ function workbench() {
     return Object.assign(get('filter-' + filter), { dataset: { taskFilter: filter }, querySelector: () => tally });
   });
   const groups = { '[data-view]': views, '[data-task-filter]': taskFilters };
+  get('create-form').elements = { title: { value: '' } };
+  get('create-form').reset = () => { get('create-form').elements.title.value = get('task-instruction').value = ''; };
   const document = { ...element(), documentElement: element('html'), querySelectorAll: selector => groups[selector] ?? [], getElementById: get, createElement: element, createElementNS: (_namespace, tag) => element(tag), createDocumentFragment: () => element('fragment') };
   let imageId = 0;
   const context = {
@@ -44,6 +95,135 @@ function workbench() {
   runInNewContext(script, context);
   return { get, handlers, storage, run: code => runInNewContext(code, context) };
 }
+
+test('task creation shows only the chosen project catalog and sends no repository grants', async () => {
+  const { get, run } = workbench();
+  run(`runtimeMode='worker'; canCreate=true;
+    const projects=[
+      {id:'mobile',repositories:[{id:'app',role:'移动端',description:'章节阅读'}, {id:'api',role:'服务端',description:'章节服务'}]},
+      {id:'admin',repositories:[{id:'web',role:'前端',description:'<管理后台>'}]}
+    ];
+    renderLocalProjects(projects);`);
+  const rows = prefix => get(prefix+'-repositories').children[1].children.map(row =>
+    row.children.map(field => field.textContent));
+  assert.deepEqual(rows('start'), [['app','移动端','章节阅读'],['api','服务端','章节服务']]);
+  get('start-project').value = 'admin';
+  get('start-project').onchange();
+  run('openCreateForm()');
+  assert.deepEqual(rows('create'), [['web','前端','<管理后台>']]);
+  get('create-project').value = 'mobile';
+  get('create-project').onchange();
+  run('renderLocalProjects(projects)');
+  assert.equal(rows('create').length, 2);
+  assert.deepEqual(rows('start'), [['web','前端','<管理后台>']]);
+  await run(`let payload; api = async (path,body) => { payload = body; };
+    createTask({project:'mobile',title:'阅读',instruction:'排查',repositories:['api'],issue:'SA-214'}, 'detail')`);
+  assert.deepEqual(JSON.parse(run('JSON.stringify(payload)')),
+    {project:'mobile',title:'阅读',instruction:'排查',description:'',eventId:'test-event'});
+  run('renderLocalProjects([])');
+  assert.equal(get('start-repositories').hidden, true);
+  assert.equal(get('create-repositories').children.length, 0);
+});
+
+test('live quick and detailed forms use local creation independently of the CODING project', async () => {
+  const {get, run} = workbench();
+  run(`runtimeMode = 'live'; canCreate = true;
+    codingProject = { id:'novel', repositories:[] };
+    renderLocalProjects([codingProject,{id:'admin',repositories:[{id:'web',role:'前端',description:'后台'}]}]);
+    const requests = [];
+    api = async (path, body) => requests.push([path, body]);`);
+  get('start-project').value = 'admin';
+  get('start-project').onchange();
+  run('openCreateForm()');
+  assert.equal(get('create-project').value, 'admin');
+  for (const key of ['start','detail']) {
+    await run(`createTask({project:'admin',title:'BUG 21',instruction:'修复后台',issue:'21'},'${key}')`);
+  }
+  assert.deepEqual(JSON.parse(run('JSON.stringify(requests)')), Array(2).fill([
+    '/api/tasks', {project:'admin', title:'BUG 21', instruction:'修复后台', description:'', eventId:'test-event'},
+  ]));
+  assert.equal(run('codingProject.id'), 'novel');
+  await assert.rejects(run("createTask({project:'unknown'}, 'start')"), /选择已配置/);
+  run('canCreate = false');
+  get('cancel').onclick();
+  get('new-task').onclick();
+  assert.equal(get('create').open, false);
+});
+
+test('local creation keeps the same draft and counts nonempty acceptance criteria across entry points', () => {
+  const { get, run } = workbench();
+  run("runtimeMode='live'; canCreate=true; renderLocalProjects([{id:'app',repositories:[]}])");
+  get('start-text').value = '修复读档\n核对进度';
+  get('start-criteria').hidden = true;
+  get('start-criteria-toggle').onclick();
+  get('start-criteria').value = '保留进度\n  \n能重新打开';
+  get('start-criteria').oninput();
+  assert.equal(get('ac-count').textContent, 2);
+  get('start-criteria-toggle').onclick();
+  assert.equal(get('start-criteria').hidden, true);
+  for (const entry of ['start-details', 'create-shortcut', 'new-task']) {
+    get(entry).onclick();
+    assert.equal(get('create-form').elements.title.value, '修复读档');
+    assert.equal(get('task-instruction').value, get('start-text').value);
+    assert.equal(get('task-criteria').value, get('start-criteria').value);
+    assert.equal(get('task-criteria-details').open, true);
+    get('cancel').onclick();
+  }
+  run('clearStartDraft()');
+  get('create-shortcut').onclick();
+  assert.equal(get('task-criteria').value, '');
+  assert.equal(get('ac-count').textContent, '');
+  assert.equal(get('task-criteria-details').open, false);
+});
+
+test('live session details retain the complete local reference and show the router for this task', () => {
+  const { run, get } = workbench();
+  run("runtimeMode='live'");
+  for (const [source, issue, router] of [
+    ['local', 'LOCAL-01234567-1234-1234-1234-123456789012', '程序分派'],
+    ['coding', '21', 'DeepSeek Router'],
+  ]) {
+    run(`renderSession({source:'${source}', issue:'${issue}', title:'读档', messages:[]})`);
+    const fields = get('session-details').children.map(row => row.textContent);
+    assert.ok(fields.includes(router + ' · Codex Worker'));
+    assert.ok(fields.some(field => field?.endsWith(issue)));
+  }
+});
+
+test('sidebar New opens the ordinary task form and cancelling keeps the current tab', () => {
+  const { get, run } = workbench();
+  run("selected = 'original'; canCreate = true; runtimeMode = 'worker'; renderLocalProjects([{id:'app', repositories:[]}])");
+  for (const name of ['chat', 'verification', 'trace']) {
+    run(`taskModule = '${name}'`);
+    get('new-task').onclick();
+    assert.equal(get('create').open, true);
+    assert.equal(get('create-project').value, 'app');
+    get('cancel').onclick();
+    assert.equal(get('create').open, false);
+    assert.equal(run('selected'), 'original');
+    assert.equal(run('taskModule'), name);
+  }
+  run('canCreate = false');
+  get('new-task').onclick();
+  assert.equal(get('create').open, false);
+});
+
+test('demo task numbers follow the creation event across retries and both forms', async () => {
+  const {run} = workbench();
+  run(`runtimeMode = 'demo';
+    const requests = [];
+    const draft = {title:'排查', instruction:'复现', issue:'SA-214'};
+    let eventNumber = 0;
+    crypto.randomUUID = () => String(++eventNumber).padStart(8, '0') + '-test';
+    api = async (path, data) => {
+      requests.push(data.issue);
+      if (requests.length === 1) throw new Error('offline');
+    };`);
+  await assert.rejects(run("createTask(draft,'detail')"), /offline/);
+  await run("createTask(draft,'detail')");
+  await run("createTask(draft,'start')");
+  assert.deepEqual(Array.from(run('requests')), ['DEMO-00000001', 'DEMO-00000001', 'DEMO-00000002']);
+});
 
 test('the Router thinking checkbox saves its value and restores it on failure', async () => {
   const { get, run } = workbench();
@@ -81,12 +261,23 @@ test('appearance persists and follows changes made in another tab', () => {
   assert.equal(get('appearance')['aria-pressed'], 'false');
 });
 
-test('the current task shortcut opens Chat and remembers the last task from the workbench', () => {
+test('home and sidebar open the same test settings without creating a task', () => {
+  const { get, run } = workbench();
+  run('const tabs = []; openSettings = tab => tabs.push(tab)');
+  for (const name of ['plans', 'resources']) {
+    get('home-' + name).onclick();
+    get('rail-' + name).onclick();
+  }
+  assert.deepEqual(Array.from(run('tabs')), ['plans', 'plans', 'resources', 'resources']);
+});
+
+test('the current task shortcut restores each task tab without replacing explicit navigation', () => {
   const { get, run, storage } = workbench();
   run(`traceAvailable = true; taskFilter = 'completed'; const opened = [];
     tasks = [{id: 'task-a', messages: [{at: '2026-12-09T09:00:00Z'}]},
       {id: 'task-b', messages: [{at: '2026-12-09T08:00:00Z'}]}];
     loadTaskTrace = id => opened.push(id);
+    loadTaskVerification = id => opened.push(id);
     render = () => { displayedTask = selected; showTaskModule(taskModule); };`);
   get('task-search').value = '标题';
   get('rail-current-task').onclick();
@@ -101,16 +292,29 @@ test('the current task shortcut opens Chat and remembers the last task from the 
   assert.equal(get('task-chat-panel').inert, true);
   assert.equal(run('opened[0]'), 'task-a');
   get('rail-current-task').onclick();
+  assert.equal(get('detail').dataset.module, 'trace');
+  get('go-home').onclick();
+  get('rail-current-task').onclick();
+  assert.equal(get('task-trace-panel').inert, false);
+  assert.equal(get('task-chat-panel').inert, true);
+  run("openTask('task-b', lastTaskModule('task-b'))");
   assert.equal(get('detail').dataset.module, 'chat');
-  assert.equal(get('task-trace-panel').inert, true);
-  assert.equal(get('task-chat-panel').inert, false);
-  run("openTask('task-b')");
+  get('task-verification-tab').onclick({ detail: 0 });
   get('go-home').onclick();
   assert.equal(get('start-page').hidden, false);
   assert.equal(get('rail-current-task')['aria-pressed'], 'false');
   assert.equal(storage.get('sa-selected-task'), 'task-b');
   get('rail-current-task').onclick();
   assert.equal(run('displayedTask'), 'task-b');
+  assert.equal(get('detail').dataset.module, 'verification');
+  assert.equal(run('opened.at(-1)'), 'task-b');
+  assert.equal(run("lastTaskModule('task-a')"), 'trace');
+  run("openTask('task-b', 'chat')");
+  assert.equal(run("lastTaskModule('task-b')"), 'chat');
+  run("traceAvailable = false; openTask('task-a', lastTaskModule('task-a'))");
+  assert.equal(get('detail').dataset.module, 'chat');
+  assert.equal(get('task-trace-panel').inert, true);
+  assert.equal(run("lastTaskModule('task-a')"), 'chat');
   assert.equal(get('task-search').value, '标题');
   assert.equal(run('taskFilter'), 'completed');
 });
@@ -130,7 +334,7 @@ test('returning from Trace opens the selected task conversation', async () => {
   assert.equal(storage.get('sa-selected-task'), 'task-b');
 });
 
-test('task arrows move across Chat, Trace and verification without swallowing editor keys', () => {
+test('task arrows move across Chat, Test and Trace without swallowing editor keys', () => {
   const { get, handlers, run } = workbench();
   const tabs = get('task-tabs');
   tabs.getClientRects = () => [{}];
@@ -149,15 +353,15 @@ test('task arrows move across Chat, Trace and verification without swallowing ed
   assert.equal(press('ArrowRight', [], {isComposing: true}), false);
   assert.equal(press('ArrowRight', [], {shiftKey: true}), false);
   assert.equal(press('ArrowRight'), true);
-  assert.equal(run('taskModule'), 'trace');
-  press('ArrowRight', [tabs]);
   assert.equal(run('taskModule'), 'verification');
+  press('ArrowRight', [tabs]);
+  assert.equal(run('taskModule'), 'trace');
   assert.equal(press('ArrowRight'), false);
   assert.equal(press('ArrowLeft', [localTabs]), false);
   assert.equal(press('ArrowLeft', [tabs]), true);
-  assert.equal(run('taskModule'), 'trace');
-  press('End', [tabs]);
   assert.equal(run('taskModule'), 'verification');
+  press('End', [tabs]);
+  assert.equal(run('taskModule'), 'trace');
   press('Home', [tabs]);
   assert.equal(run('taskModule'), 'chat');
   run("displayedTask = undefined;");
@@ -191,8 +395,9 @@ test('CODING defects are listed without starting work until the approval form is
     const defect = {issue:'21', title:'复现问题', description:'<img>', labels:[], assigneeId:'7',
       url:'https://example.coding.net/p/novel/bug-tracking/issues/21', suggestedInstruction:'排查', draftId:'321'};
     const defects = [defect, {...defect, issue:'22', closed:true}, {...defect, issue:'23', taskId:'existing'}];
+    codingProject = {id:'novel', repositories:[{id:'app',role:'移动端',description:'阅读器'}]};
     worktreeAvailable = true;
-    renderCodingDefects(defects, 'now', '');
+    renderCodingDefects(defects, 'now', '', ['coding']);
   `);
   const statuses = () => get('coding-defects').children.map(row => row.children[1].textContent);
   const filter = value => {
@@ -200,17 +405,33 @@ test('CODING defects are listed without starting work until the approval form is
     get('coding-filter').onchange();
   };
   assert.deepEqual(statuses(), ['待审批']);
+  get('coding-defects').children[0].onclick();
+  assert.equal(get('coding-review-close').textContent, '取消');
+  get('coding-review-close').onclick();
+  assert.equal(get('coding-review').open, false);
+  assert.deepEqual(statuses(), ['待审批']);
+  assert.equal(run('calls.length'), 0);
   filter('closed');
   assert.deepEqual(statuses(), ['已关闭']);
-  run("renderCodingDefects(defects, 'later', '')");
+  run("renderCodingDefects(defects, 'later', '', ['coding'])");
   assert.deepEqual(statuses(), ['已关闭']);
   get('coding-defects').children[0].onclick();
   assert.equal(get('coding-approve').hidden, true);
+  assert.match(get('coding-review-meta').textContent, /CODING 已关闭/);
+  assert.equal(get('coding-review-close').textContent, '返回');
+  get('coding-review-close').onclick();
+  run("renderCodingDefects(defects.map(d => ({...d, closed:false})), 'reopened', '', ['coding'])");
+  assert.deepEqual(statuses(), []);
+  filter('pending');
+  assert.deepEqual(statuses(), ['待审批', '待审批']);
+  run("renderCodingDefects(defects, 'closed again', '', ['coding'])");
   filter('all');
   assert.deepEqual(statuses(), ['待审批', '已关闭', '已受理']);
   filter('pending');
   get('coding-defects').children[0].onclick();
   assert.equal(get('coding-review-description').textContent, '<img>');
+  assert.equal(get('coding-repositories').children[0].textContent, '项目 novel · 1 个仓库');
+  assert.equal(get('coding-repositories').children[1].children[0].children[2].textContent, '阅读器');
   assert.equal(get('coding-instruction').value, '排查');
   assert.equal(get('coding-workspace-mode').value, 'worktree');
   assert.equal(get('coding-merge-mode').value, 'review');
@@ -230,30 +451,36 @@ test('batch approval starts every confirmed defect concurrently and retries only
     refresh = async () => {};
     const first = {issue:'21', title:'第一项', suggestedInstruction:'核对前端', draftId:'321'};
     const second = {issue:'22', title:'第二项', draftId:null};
+    codingProject = {id:'novel', repositories:[{id:'web',role:'前端',description:'网页'}]};
     worktreeAvailable = true;
-    renderCodingDefects([first, second, {...first, issue:'23', closed:true}], 'now', '');
+    renderCodingDefects([first, second, {...first, issue:'23', closed:true}], 'now', '', ['coding']);
   `);
   get('coding-multiselect').onclick();
-  const pick = row => {
-    const checkbox = row.children[0];
-    checkbox.checked = true;
-    checkbox.onchange();
-  };
-  for (const row of get('coding-defects').children) pick(row);
+  const firstBox = get('coding-defects').children[0].children[0];
+  firstBox.checked = true;
+  firstBox.onchange();
+  assert.equal(get('coding-select-all').indeterminate, true);
+  assert.equal(get('coding-select-all').checked, false);
+  get('coding-select-all').onclick();
+  assert.equal(get('coding-select-all').checked, true);
+  assert.equal(get('coding-select-all').indeterminate, false);
   get('coding-batch-review-open').onclick();
   assert.equal(get('coding-batch-review').open, true);
+  assert.equal(get('coding-batch-repositories').children[0].textContent, '项目 novel · 1 个仓库');
+  assert.equal(get('coding-batch-repositories').children[1].children[0].children[2].textContent, '网页');
   assert.equal(run('requests.length'), 0);
   const rows = get('coding-batch-items').children;
   assert.equal(rows.length, 2);
   const secondInstruction = rows[1].children[0].children[0];
   secondInstruction.value = '核对 App 并验证';
+  rows[1].children[2].children[1].value = '弹层可关闭';
   const submit = get('coding-batch-form').onsubmit;
   const pending = submit({ preventDefault() {} });
   assert.equal(get('coding-batch-approve').disabled, true);
   await submit({ preventDefault() {} });
   assert.deepEqual(JSON.parse(run('JSON.stringify(requests)')), [
     { path: '/api/coding/defects/21/approve', body: { draftId: '321', instruction: '核对前端', workspaceKind: 'worktree', mergeMode: 'review' } },
-    { path: '/api/coding/defects/22/approve', body: { draftId: null, instruction: '核对 App 并验证', workspaceKind: 'worktree', mergeMode: 'review' } },
+    { path: '/api/coding/defects/22/approve', body: { draftId: null, criteria: '弹层可关闭', instruction: '核对 App 并验证', workspaceKind: 'worktree', mergeMode: 'review' } },
   ]);
   run("requests[0].resolve({taskId:'t1'}); requests[1].reject(new Error('状态已变更'));");
   await pending;
@@ -271,7 +498,38 @@ test('batch approval starts every confirmed defect concurrently and retries only
   assert.match(get('coding-batch-status').textContent, /已提交 2 项/);
 });
 
-test('message actions prepare a follow-up without submitting or overwriting a draft', () => {
+test('assistant replies only offer copy, even when the task accepts follow-ups', () => {
+  const { run, get } = workbench();
+  get('assistant-mark').content = {cloneNode: () => ({})};
+  run(`draftAction = 'follow-up';
+    renderMessages({messages:[{id:'answer',role:'assistant',at:1,text:'任务已交接'}]},true)`);
+  const message = get('messages').children[0].children[0];
+  const actions = message.children.find(child => child.className === 'message-actions');
+  assert.deepEqual(actions.children.map(button => button.title), ['复制回复']);
+});
+
+test('Chat opens the verification bound to a reply, including links added by polling', () => {
+  const { run, get } = workbench();
+  get('assistant-mark').content = {cloneNode: () => ({})};
+  run(`const reply = {id:'a',role:'assistant',at:1,text:'已交接测试'};
+    let opened;
+    showTaskModule = (module, options) => { opened = [module, options.verificationTarget.runId]; };
+    const display = runId => renderMessages({messages:[{...reply, handoff:runId &&
+      {runId, commits:{api:'123456789',app:'abcdef012'}}}]}, false);
+    renderMessages({messages:[reply]}, true);`);
+  const link = () => get('messages').children[0].children[0].children.find(el => el.className === 'chat-handoff');
+  assert.equal(link(), undefined);
+  run("display('first')");
+  assert.deepEqual(link().children.filter(el => el.tag === 'code').map(el => el.textContent),
+    ['api · 12345678', 'app · abcdef01']);
+  link().onclick();
+  assert.equal(run("opened.join('/')"), 'verification/first');
+  run("display('next')");
+  link().onclick();
+  assert.equal(run("opened.join('/')"), 'verification/next');
+});
+
+test('editing a user message prepares a follow-up without submitting or overwriting a draft', () => {
   const { run, get, storage } = workbench();
   run(`selected = 'task'; draftAction = 'follow-up'; draftKey = 'draft-follow-up-task';
     api = () => { throw new Error('Message actions must not send a request'); };`);
@@ -279,7 +537,7 @@ test('message actions prepare a follow-up without submitting or overwriting a dr
   assert.equal(get('reply-text').value, '原来的指令');
   assert.equal(storage.get('draft-follow-up-task'), '原来的指令');
   assert.equal(get('send').disabled, false);
-  run("stageMessageFollowUp('请重新回复')");
+  run("stageMessageFollowUp('请补充测试依据')");
   assert.equal(get('reply-text').value, '原来的指令');
   assert.match(get('message-action-status').textContent, /草稿/);
 });
@@ -368,7 +626,10 @@ test('the task panel groups real task states and searches by number or channel',
   get('filter-active').onclick();
   assert.deepEqual(ids(), ['queued', 'running', 'waiting']);
   assert.equal(get('filter-active').querySelector().textContent, 3);
-  assert.equal(rows().at(-1).children[1].children[1].textContent, '等待回复');
+  const waiting = rows().at(-1);
+  assert.deepEqual(waiting.children.map(child => child.textContent), ['等待任务', '等待回复']);
+  assert.equal(waiting.children[1].className, 'badge waiting');
+  assert.equal(waiting.title, undefined);
   get('task-search').value = 'localhost';
   get('task-search').oninput();
   assert.deepEqual(ids(), ['queued', 'waiting']);
@@ -381,6 +642,65 @@ test('the task panel groups real task states and searches by number or channel',
   assert.equal(run('resetRequested'), true);
   get('filter-completed').onclick();
   assert.deepEqual(ids(), ['history']);
+  assert.equal(rows()[0].children[1].textContent, '本轮完成');
+  run("tasks[0].verification = {status:'planned', steps:[]}; renderList()");
+  get('filter-active').onclick();
+  assert.equal(rows()[0].children[1].textContent, '待验证');
+  assert.equal(rows()[0].children[1].className, 'badge waiting');
+});
+
+test('侧栏提示卡延迟显示完整任务信息，支持移入阅读、键盘操作和列表刷新', () => {
+  const { run, get, handlers } = workbench();
+  run(`window.innerWidth = 1200; window.innerHeight = 800;
+    let pendingTimer;
+    setTimeout = (callback, delay) => pendingTimer = {callback, delay};
+    clearTimeout = timer => { if (timer === pendingTimer) pendingTimer = null; };
+    tasks = [{id:'one', source:'coding', issue:'4617', title:'影游 banner <轮播> & 左右切换',
+      status:'completed', verification:{status:'planned', steps:[]}}];
+    renderList();`);
+  const list = get('tasks'), card = list.children[0].children[0], tip = get('task-tooltip');
+  Object.assign(tip, {id:'task-tooltip', hidden:true, offsetWidth:376, offsetHeight:104,
+    style:{setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; }}});
+  get('task-sidebar').getBoundingClientRect = () => ({right:236});
+  list.getBoundingClientRect = () => ({top:400, bottom:700});
+  card.getBoundingClientRect = () => ({top:420, bottom:476});
+  card.removeAttribute = key => { delete card[key]; };
+  card.matches = () => false;
+
+  card.onpointerenter({pointerType:'mouse'});
+  assert.equal(run('pendingTimer.delay'), 250);
+  assert.equal(tip.hidden, true);
+  card.onpointerleave();
+  assert.equal(run('pendingTimer'), null);
+  card.onpointerenter({pointerType:'touch'});
+  assert.equal(run('pendingTimer'), null);
+  card.onpointerenter({pointerType:'mouse'});
+  list.onscroll();
+  run('pendingTimer.callback()');
+  assert.equal(tip.hidden, false);
+  assert.equal(card['aria-describedby'], 'task-tooltip');
+  assert.equal(get('task-tooltip-title').textContent, '影游 banner <轮播> & 左右切换');
+  assert.equal(get('task-tooltip-source').textContent, 'CODING');
+  assert.equal(get('task-tooltip-issue').textContent, '#4617');
+  assert.equal(get('task-tooltip-status').textContent, '待验证');
+  assert.equal(get('task-tooltip-status').className, 'badge waiting');
+  card.onpointerleave();
+  assert.equal(run('pendingTimer.delay'), 160);
+  tip.onpointerenter();
+  assert.equal(run('pendingTimer'), null);
+  run('renderList()');
+  assert.equal(tip.hidden, false);
+  handlers.keydown({key:'Escape'});
+  assert.equal(tip.hidden, true);
+  assert.equal(card['aria-describedby'], undefined);
+
+  card.matches = selector => selector === ':focus-visible';
+  card.onfocus();
+  list.onscroll();
+  assert.equal(tip.hidden, false);
+  get('task-search').value = 'missing';
+  get('task-search').oninput();
+  assert.equal(tip.hidden, true);
 });
 
 test('channel inbox combines real tracked defects and accepted tasks without demo adapters', () => {
@@ -395,7 +715,8 @@ test('channel inbox combines real tracked defects and accepted tasks without dem
     const entries = [{issue:'21',title:'已受理缺陷',taskId:'coding-task'}, {
       issue:'22',title:'待处理缺陷',description:'![界面截图](/attachment) [设计参考](https://example.com/design)',
     }];
-    renderCodingDefects(entries, 'now', '');
+    const connected = ['coding', 'webhook', 'local'];
+    renderCodingDefects(entries, 'now', '', connected);
   `);
   const channels = () => get('inbox-channels').children;
   const source = key => channels().find(button => button.dataset.channel === key);
@@ -403,8 +724,14 @@ test('channel inbox combines real tracked defects and accepted tasks without dem
   assert.deepEqual(channels().map(button => button.textContent), ['全部信道', 'CODING', 'webhook', 'localhost']);
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].children[0].children[1].children[2].textContent, '设计参考 · 1 个附件');
+  get('coding-multiselect').onclick();
+  get('coding-select-all').onclick();
+  assert.equal(run('selectedDefects.size'), 1);
   source('localhost').onclick();
   assert.equal(rows().length, 0);
+  assert.equal(get('coding-batch-bar').hidden, true);
+  assert.equal(get('coding-multiselect').hidden, true);
+  assert.equal(run('selectedDefects.size'), 0);
   get('coding-filter').value = 'accepted';
   get('coding-filter').onchange();
   assert.equal(rows().length, 1);
@@ -417,31 +744,119 @@ test('channel inbox combines real tracked defects and accepted tasks without dem
   get('inbox-search').value = '';
   get('inbox-search').oninput();
   const unchanged = rows()[0];
-  run("renderCodingDefects(entries, 'later', '')");
+  run("renderCodingDefects(entries, 'later', '', connected)");
   assert.equal(rows()[0], unchanged);
   source('coding').onclick();
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].dataset.inboxEntry, 'coding:21');
 });
 
+test('only connected sources populate the inbox, even with old tasks or cached defect rows', () => {
+  const { run, get } = workbench();
+  run(`tasks = [
+    {id:'imported', source:'github', issue:'42', title:'历史事项'},
+    {id:'past-demo', source:'demo', issue:'10', title:'演示数据'},
+    {id:'local-task', source:'localhost', issue:'local-3', title:'当前任务'},
+  ];
+  const defects = [{issue:'21', title:'原信源缺陷'}];
+  renderCodingDefects(defects, 'now', '', ['coding','local']);`);
+  const channels = () => get('inbox-channels').children;
+  const rows = () => get('coding-defects').children;
+  assert.deepEqual(channels().map(b => b.dataset.channel), ['', 'coding', 'localhost']);
+  channels()[1].onclick();
+  get('coding-filter').value = 'all';
+  get('coding-filter').onchange();
+  assert.equal(rows()[0].dataset.inboxEntry, 'coding:21');
+  run("renderCodingDefects(defects, 'now', '旧信源错误', ['local'])");
+  assert.equal(channels()[0]['aria-pressed'], 'true');
+  assert.deepEqual(rows().map(row => row.dataset.inboxEntry), ['local-task']);
+  assert.equal(get('coding-empty').hidden, true);
+  assert.equal(run('tasks.length'), 3);
+  run("renderCodingDefects(null, null, '', [])");
+  assert.equal(rows().length, 0);
+  assert.equal(get('coding-empty').textContent, '暂无已接入的信道。');
+  run("renderCodingDefects([], null, '', ['coding'])");
+  assert.deepEqual(channels().map(b => b.dataset.channel), ['', 'coding']);
+});
+
 test('worker mode opens the inbox on accepted local tasks when CODING is absent', () => {
   const { run, get } = workbench();
-  run("renderCodingDefects(null, null, '', true)");
+  run("renderCodingDefects(null, null, '', ['local'])");
   assert.equal(get('coding-filter').value, 'accepted');
   assert.equal(get('coding-inbox').hidden, false);
   assert.deepEqual(get('inbox-channels').children.map(button => button.textContent), ['全部信道', 'localhost']);
+});
+
+test('workbench prioritizes the last verification failure and opens Test instead of Chat', () => {
+  const { run, get } = workbench();
+  run(`tasks = [
+    { id:'check', status:'completed', messages:[], verification:{status:'failed', updatedAt:120, steps:[]} },
+    { id:'turn', status:'failed', retryable:true, messages:[{at:115}] }
+  ];
+  openTask = (id, view) => { selected = id + '/' + view; };
+  renderRecent()`);
+  assert.equal(run('taskSummary(tasks[0]).group'), 'failed');
+  get('card-check').onclick();
+  assert.equal(run('selected'), 'check/verification');
+  run('tasks[1].messages[0].at = 130');
+  get('card-check').onclick();
+  assert.equal(run('selected'), 'turn/chat');
+  for (const [status, group] of Object.entries({verified:'completed', blocked_uncovered:'failed', planned:'active', skipped:'active', running:'running'})) {
+    assert.equal(run(`taskSummary({status:'completed',verification:{status:'${status}',steps:[]}}).group`), group);
+  }
+});
+
+test('Chat 和最近任务区分节点通过与整轮验收覆盖', () => {
+  const { run, get } = workbench();
+  run(`tasks = [{id:'task',title:'回归',status:'completed',messages:[],verification:{
+    id:'run',status:'blocked_uncovered',commits:{app:'1234'},
+    steps:[{name:'编码测试',status:'pass'},{name:'视觉比对',status:'pass'}]
+  }}]; renderTestProgress(tasks[0]); renderRecent();`);
+  assert.equal(get('chat-test-status').textContent, '验证未完成');
+  assert.equal(get('chat-plan-note').hidden, false);
+  assert.match(get('chat-plan-note').textContent, /缺少证据/);
+  assert.equal(get('chat-test-open').textContent, '查看未覆盖项');
+  const entry = get('recent-tasks').children[0].children[0];
+  assert.match(entry.children[0].children[0].children[1].children.at(-1).textContent, /仍有未覆盖项/);
+});
+
+test('Chat shows separate repositories, tested commits and the pending human action', () => {
+  const { run, get } = workbench();
+  run(`const review = { id:'check', status:'completed', verification:{
+    id:'run', status:'running', commits:{api:'abcd1234ef', app:'abcd4567ef'},
+    steps:[{name:'编码测试',repository:'api',status:'pass'}, {name:'人工验收',repository:'app',status:'waiting_human'}]
+  }};
+  renderTestProgress(review)`);
+  assert.equal(run('taskSummary(review).label'), '待验收');
+  assert.equal(get('chat-test-status').textContent, '1 / 2 已通过');
+  assert.equal(get('chat-test-open').textContent, '前往验收');
+  const groups = get('chat-steps').children.filter(row => row.className === 'chat-step-group');
+  assert.deepEqual(groups.map(row => [row.textContent, row.children[0].textContent]), [['api','abcd1234'],['app','abcd4567']]);
 });
 
 test('status views include matches beyond the five most recent tasks', () => {
   const { run, get } = workbench();
   run("tasks = Array.from({length: 8}, (_,i) => ({id:String(i), title:'任务', status:i ? 'waiting' : 'running', messages:[]}))");
   get('view-waiting').onclick();
+  assert.equal(get('recent-count').textContent, '8');
   assert.equal(get('recent-tasks').children[0].children.length, 7);
   get('view-running').onclick();
   assert.equal(get('recent-tasks').children[0].children.length, 1);
   assert.equal(get('view-waiting')['aria-pressed'], 'false');
   get('view-').onclick();
   assert.equal(get('recent-tasks').children[0].children.length, 5);
+  assert.equal(get('recent-count').textContent, '8');
+});
+
+test('recent summaries count distinct repository plans and distinguish skipped tests from missing plans', () => {
+  const { run, get } = workbench();
+  run(`tasks = ['planned','skipped'].map(status => ({
+    id: status, title: status, status: 'completed', messages: [],
+    verification: {status, steps: status==='skipped'?[]:[{repository:'app'},{repository:'app'},{repository:'api'}]}
+  })); renderRecent();`);
+  const rows = get('recent-tasks').children[0].children;
+  const texts = rows.map(entry => entry.children[0].children[0].children[1].children.at(-1).textContent);
+  assert.deepEqual(texts.sort(), ['已选 2 个仓库方案','本次未测试']);
 });
 
 test('editing samples split on idle, blur, hidden document and question changes, without recording text', () => {
@@ -501,6 +916,24 @@ test('image-only replies keep the draft after failure and send it to the origina
   assert.equal(get('reply-images').hidden, true);
 });
 
+test('Chat previews only explicitly linked, task-bound images and refreshes pending material', () => {
+  const { run, get } = workbench();
+  run(`const file = {id:'i', name:'example.png', status:'pending', kind:'image', mimeType:'image/png', url:'/api/tasks/t/attachments/i'};
+    const task = {id:'t', attachments:[file, {...file,id:'x',status:'ready',url:'/api/tasks/other/attachments/x'}],
+      messages:[{id:'old',role:'user',text:'旧消息',at:0}, {id:'new',role:'user',text:'截图',at:1,attachmentIds:['i','x']}]};
+    renderMaterials(task,true); renderMessages(task,true)`);
+  const messages = () => get('messages').children[0].children;
+  assert.equal(messages()[0].children[0].className, 'message-body');
+  assert.equal(messages()[1].children[0].children[0].tag, 'button');
+  run("file.status='ready'; renderMaterials(task,false); renderMessages(task,false)");
+  const [photo, other] = messages()[1].children[0].children;
+  assert.equal(photo.href, '/api/tasks/t/attachments/i');
+  assert.equal(other.href, undefined);
+  photo.onclick({preventDefault() {}});
+  assert.equal(get('preview-image').src, photo.href);
+  assert.equal(get('image-viewer').open, true);
+});
+
 test('only exact ready local handles link, only raster images preview, and polling preserves the image', () => {
   const { run, get } = workbench();
   run(`const file = {id:'i', name:'<image>', status:'ready', kind:'image', mimeType:'image/png', url:'/api/tasks/t/attachments/i'};
@@ -530,7 +963,8 @@ test('recent tasks follow message time, preserve focus on unchanged polls and op
   renderRecent()`);
   const list = get('recent-tasks').children[0];
   assert.equal(list.children.length, 5);
-  const first = list.children[0];
+  const first = list.children[0].children[0];
+  assert.equal(list.children[0].children[1].textContent, 'Test');
   assert.equal(first.title, '任务0');
   assert.equal(first.children[0].children[1].children.find(child => child.className === 'recent-excerpt').textContent, '最近 消息0');
   first.onclick();
@@ -538,5 +972,73 @@ test('recent tasks follow message time, preserve focus on unchanged polls and op
   run('renderRecent()');
   assert.equal(get('recent-tasks').children[0], list);
   run("tasks[1].messages.push({at:'2026-12-05T11:00:00Z',text:'更新'}); renderRecent()");
-  assert.equal(get('recent-tasks').children[0].children[0].title, '任务1');
+  assert.equal(get('recent-tasks').children[0].children[0].children[0].title, '任务1');
+});
+
+test('VaC 按调用展示当前尝试的原始材料，保留同一验收项的不同结论', () => {
+  const file = (id, kind, detail) => ({ id, kind, detail, attempt_id: 'now' });
+  const request = { criterion_id: 'AC-2', data: { steps: [] } };
+  const records = [
+    { ...file('old', 'vac_request', request), attempt_id: 'before' },
+    file('r1', 'vac_request', request), file('tree', 'vac_source'),
+    file('p1', 'vac_report', { result: 'pass', references: ['r1', 'tree'] }),
+    file('r2', 'vac_request', request), file('step', 'vac_step', { data: { step: { action: 'tap_element' } } }),
+    file('p2', 'vac_report', { result: 'fail', references: ['r2', 'step'] }),
+  ];
+  const calls = collectChecks({ id: 'now' }, records);
+  assert.deepEqual(calls.map(c => [c.criterion, c.status, c.records.map(f => f.id)]),
+    [['AC-2', 'pass', ['r1', 'tree']], ['AC-2', 'fail', ['r2', 'step']]]);
+  assert.equal(calls[1].steps[0].step.action, 'tap_element');
+  assert.deepEqual(collectChecks(null, records), []);
+});
+
+test('设备断开和记录损坏均不产生业务判定', () => {
+  const request = { id: 'req', attempt_id: 'now', kind: 'vac_request', detail: { criterion_id: 'AC-1' } };
+  const attempt = { id: 'now', status: 'running' };
+  assert.equal(collectChecks(attempt, [request])[0].status, 'running');
+  for (const row of [{ kind: 'vac_error', detail: { data: { reason: '设备断开' } } },
+                     { kind: 'vac_report', damaged: true }]) {
+    const [call] = collectChecks(attempt, [request, { ...row, attempt_id: 'now' }]);
+    assert.equal(call.status, 'failed_execution');
+    assert.ok(call.error);
+    assert.equal(call.report, undefined);
+  }
+});
+
+test('现场证据只展示本次引用的设备材料，不补造 VaC 通过或失败报告', () => {
+  const item = { criterion_id: 'AC-1', observed: '分隔线粗细不同', references: ['old', 'shot', 'log', 'tree'] };
+  const files = ['device_screenshot', 'device_logs', 'device_ui_tree'].map((tool, index) => ({
+    id: item.references[index + 1], kind: 'tool_call', tool, attempt_id: 'now',
+  }));
+  const [call] = collectChecks({ id: 'now', result: 'fail', output: { evidence: [item] } },
+    [...files, { ...files[0], id: 'old', attempt_id: 'before' }, { ...files[0], id: 'unused' }]);
+  assert.deepEqual(call.records, files);
+  assert.equal(call.status, 'observation');
+  assert.equal(call.item.observed, item.observed);
+  assert.equal(call.report, undefined);
+});
+
+test('准备回执限定本次尝试，准备失败仅展示原因', () => {
+  const step = { device: 'mumu-0', repository_id: 'app' };
+  const attempt = { id: 'new', input: { repositories: [{ id: 'app', commit_id: 'v2' }] }, status: 'running' };
+  const receipt = { kind: 'device_session', attempt_id: 'old', detail: { commit_id: 'v2', app_restarted: true } };
+  const run = { artifacts: [receipt] };
+  assert.match(devicePreparation(step, attempt, run).text, /正在准备/);
+  const failure = devicePreparation(step, { ...attempt, status: 'failed_execution', error: '端口冲突' }, run);
+  assert.match(failure.text, /准备失败.*端口冲突/);
+  assert.equal(failure.tone, 'fail');
+  assert.equal('retry' in failure, false);
+  receipt.attempt_id = 'new';
+  receipt.detail = { commit_id: 'v2' };
+  assert.doesNotMatch(devicePreparation(step, attempt, run).text, /已重启/);
+  Object.assign(receipt.detail, { app_restarted: true, recovered_sessions: 1 });
+  const result = devicePreparation(step, attempt, run);
+  assert.equal(result.ready, true);
+  assert.match(result.text, /已回收 1 个残留会话.*已重启目标应用.*目标 v2.*实载 v2/);
+  receipt.detail = { commit_id: 'v2', reused: true, app_restarted: false };
+  const shared = devicePreparation(step, attempt, run);
+  assert.match(shared.text, /沿用上一节点的设备会话.*目标 v2.*实载 v2/);
+  assert.doesNotMatch(shared.text, /已重启|已回收/);
+  receipt.detail.commit_id = 'v1';
+  assert.equal(devicePreparation(step, attempt, run).tone, 'fail');
 });

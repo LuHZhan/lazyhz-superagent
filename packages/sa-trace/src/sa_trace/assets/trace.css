@@ -649,6 +649,8 @@ details[open] > summary > .trace-chevron, .trace-line-toggle[aria-expanded=true]
   --mark-fill: light-dark(#9babfc,#8692ed);
 }
 .lane-mark.worker { --mark-fill: light-dark(#9cbbeb,#749bd1); }
+.lane-mark.test { --mark-fill: light-dark(#72c4b0,#49ad98); }
+.lane-mark.human { --mark-fill: light-dark(#f1c37b,#c19a59); }
 .lane-mark.queue { --mark-fill: #929199; }
 .lane-mark.tool { --mark-fill: light-dark(#248877,#69c6b3); }
 .lane-mark.permission, .lane-face.permission { --mark-fill: light-dark(#d5b4eb,#ba95de); }
