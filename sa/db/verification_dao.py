@@ -6,8 +6,9 @@ from sqlite3 import Connection, Row
 
 from ..vac.VaCEvidenceManager import review_reports
 from ..verification.protocol import DEFAULT, check, encode, nonempty, validate
+from .conversation_dao import ConversationDAO
 from .store import identifier, now
-from .verification_schema import locked
+from .verification_schema import is_verification_locked
 
 
 def task_row(db, task_id):
@@ -21,55 +22,138 @@ def get_plan(db, task_id):
     return (json.loads(row["steps_json"]), row["revision"]) if row else ([step.copy() for step in DEFAULT], 0)
 
 
-def criteria(db, task_id):
-    rows = db.execute("SELECT * FROM task_acceptance_criteria WHERE task_id=? ORDER BY position", (task_id,)).fetchall()
-    items = [{"id": r["id"], "description": r["description"]} for r in rows if r["status"] != "deleted"]
-    confirmed = bool(items) and all(r["status"] != "draft" for r in rows)
-    return items, max((r["revision"] for r in rows), default=0), confirmed
+def criteria(db: Connection, task_id: str) -> tuple[list[dict[str, str]], int, bool]:
+    """按清单顺序读取任务的验收条件。
+
+    Args:
+        db: 当前事务的数据库连接。
+        task_id: 要查询的任务 ID。
+
+    Returns:
+        未删除的验收项、清单版本号和确认状态。未保存过的清单版本为 0。
+    """
+    checklist = db.execute(
+        "SELECT revision, confirmed_at FROM task_acceptance_sets WHERE task_id=?",
+        (task_id,),
+    ).fetchone()
+    if checklist is None:
+        return [], 0, False
+
+    rows = db.execute(
+        'SELECT id, description FROM task_acceptance_criteria WHERE task_id=? AND deleted=0 ORDER BY "index"',
+        (task_id,),
+    )
+    items = [dict(row) for row in rows]
+    return items, checklist["revision"], checklist["confirmed_at"] is not None
 
 
-def editable(db, task_id):
+def ensure_editable(db: Connection, task_id: str) -> None:
+    """检查任务是否存在且允许编辑验证计划和验收清单。
+
+    Args:
+        db: 当前事务的数据库连接。
+        task_id: 要检查的任务 ID。
+
+    Raises:
+        ValueError: 任务不存在，或验证流程已锁定计划和清单。
+    """
     task_row(db, task_id)
-    check(not locked(db, task_id), "验证计划和清单已锁定，请先中止验证")
+    check(not is_verification_locked(db, task_id), "验证计划和清单已锁定，请先中止验证")
 
 
-def save_criteria(db, task_id, items, confirm=False, revision=None):
-    editable(db, task_id)
+def save_criteria(
+    db: Connection,
+    task_id: str,
+    items: list[dict],
+    confirm: bool = False,
+    revision: int | None = None,
+) -> None:
+    """在同一事务内保存清单和明细，清空清单仍保留版本及已用编号。
+
+    Args:
+        db: 调用方持有的事务连接。
+        task_id: 所属任务 ID。
+        items: 按展示顺序提交的全部有效项，新增项不带 ID。
+        confirm: 为真时确认本次清单，否则保存为草稿。
+        revision: 调用方读取的清单版本，未提供时按当前版本保存。
+
+    Raises:
+        ValueError: 清单不可编辑、版本已过期或验收项无效。
+    """
+    ensure_editable(db, task_id)
     existing, current, _ = criteria(db, task_id)
+
     check(revision is None or current == revision, "清单已有更新，请刷新")
-    check(isinstance(items, list) and len(items) <= 100 and (not confirm or items)
-          and isinstance(confirm, bool), "请填写 1–100 条验收条件后再确认")
+    check(
+        isinstance(items, list)
+        and len(items) <= 100
+        and (not confirm or items)
+        and isinstance(confirm, bool),
+        "请填写 1–100 条验收条件后再确认",
+    )
+
     previous = {row["id"] for row in existing}
-    count = db.execute("SELECT count(*) FROM task_acceptance_criteria WHERE task_id=?", (task_id,)).fetchone()[0]
-    db.execute("UPDATE task_acceptance_criteria SET status='deleted',revision=? WHERE task_id=?", (current+1, task_id))
-    for position, item in enumerate(items):
-        check(isinstance(item, dict) and nonempty(item.get("description")) and len(item["description"]) <= 2000,
-              "验收条件需要 1–2000 字符的描述")
+    # 包含已删除的 AC-N，编号有空缺的旧库也不能复用历史编号。
+    last_number = db.execute(
+        "SELECT coalesce(max(CAST(substr(id, 4) AS INTEGER)), 0) FROM task_acceptance_criteria WHERE task_id=?",
+        (task_id,),
+    ).fetchone()[0]
+    details = []
+    for index, item in enumerate(items):
+        check(
+            isinstance(item, dict)
+            and nonempty(item.get("description"))
+            and len(item["description"]) <= 2000,
+            "验收条件需要 1–2000 字符的描述",
+        )
         key = item.get("id")
         if key is None:
-            count += 1
-            key = f"AC-{count}"
+            last_number += 1
+            key = f"AC-{last_number}"
         else:
             check(nonempty(key) and key in previous, "验收项 ID 不存在或重复")
             previous.remove(key)
-        db.execute("""INSERT INTO task_acceptance_criteria VALUES(?,?,?,?,?,?,?)
-                      ON CONFLICT(task_id,id) DO UPDATE SET description=excluded.description,status=excluded.status,
-                      revision=excluded.revision,confirmed_at=excluded.confirmed_at,position=excluded.position""",
-                   (task_id, key, item["description"].strip(), "confirmed" if confirm else "draft",
-                    current+1, now() if confirm else None, position))
+        details.append((task_id, key, item["description"].strip(), index))
+
+    saved = db.execute(
+        """
+        INSERT INTO task_acceptance_sets(task_id, revision, confirmed_at) VALUES(?,?,?)
+        ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision, confirmed_at=excluded.confirmed_at
+        WHERE task_acceptance_sets.revision=?
+    """,
+        (task_id, current + 1, now() if confirm else None, current),
+    )
+    check(saved.rowcount == 1, "清单已有更新，请刷新")
+    db.executemany(
+        "UPDATE task_acceptance_criteria SET deleted=1 WHERE task_id=? AND id=?",
+        [(task_id, key) for key in previous],
+    )
+    db.executemany(
+        """
+        INSERT INTO task_acceptance_criteria(task_id, id, description, "index") VALUES(?,?,?,?)
+        ON CONFLICT(task_id,id) DO UPDATE SET description=excluded.description, "index"=excluded."index"
+    """,
+        details,
+    )
 
 
 def transfer_draft(db, draft, target):
     items, _, _ = criteria(db, draft)
-    if items and not locked(db, target) and not criteria(db, target)[1]:
-        save_criteria(db, target, [{"description": item["description"]} for item in items])
+    if items and not is_verification_locked(db, target) and not criteria(db, target)[1]:
+        save_criteria(
+            db, target, [{"description": item["description"]} for item in items]
+        )
 
 
 def requirement(db, task):
-    messages = db.execute("SELECT id AS message_id,text FROM messages WHERE task_id=? AND role='user' ORDER BY rowid",
-                          (task["id"],)).fetchall()
-    return dict(requirement="\n".join(filter(None, (task["title"], task["description"], task["instruction"]))),
-                supplements=[dict(row) for row in messages if row["text"] != task["instruction"]])
+    return {
+        "requirement": "\n".join(
+            filter(None, (task["title"], task["description"], task["instruction"]))
+        ),
+        "supplements": ConversationDAO.list_supplements(
+            db, task["id"], task["instruction"]
+        ),
+    }
 
 
 def latest(db, task_id):
@@ -209,7 +293,7 @@ def snapshot(db: Connection, task_id: str, run_id: str | None = None) -> dict:
     history = [dict(r) for r in db.execute("""SELECT id,status,started_at,finished_at FROM verification_runs
                                           WHERE task_id=? ORDER BY rowid DESC""", (task_id,))]
     data = dict(taskId=task_id, criteria=items, revision=revision, confirmed=confirmed, steps=steps,
-                planRevision=version, locked=locked(db, task_id), history=history, run=None)
+                planRevision=version, locked=is_verification_locked(db, task_id), history=history, run=None)
     if not history:
         return data
     row = db.execute("SELECT * FROM verification_runs WHERE task_id=? AND id=?",
@@ -236,7 +320,7 @@ def snapshot(db: Connection, task_id: str, run_id: str | None = None) -> dict:
 
 
 def save_plan(db, task_id, clean, revision):
-    editable(db, task_id)
+    ensure_editable(db, task_id)
     _, version = get_plan(db, task_id)
     check(revision is None or revision == version, "测试计划已变化，请刷新")
     db.execute("INSERT OR REPLACE INTO verification_plans VALUES(?,?,?,?)",

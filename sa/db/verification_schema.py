@@ -1,11 +1,22 @@
 """验证表与重启恢复。原文随主体数据库保存。"""
 
-SCHEMA = """
+from sqlite3 import Connection
+
+CRITERIA_SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_acceptance_criteria (
-    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE, id TEXT, description TEXT NOT NULL,
-    status TEXT NOT NULL, revision INTEGER NOT NULL, confirmed_at TEXT, position INTEGER NOT NULL,
+    task_id TEXT NOT NULL REFERENCES task_acceptance_sets(task_id) ON DELETE CASCADE,
+    id TEXT NOT NULL, description TEXT NOT NULL, "index" INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
     PRIMARY KEY(task_id,id)
 );
+"""
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS task_acceptance_sets (
+    task_id TEXT NOT NULL PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0), confirmed_at TEXT
+);
+""" + CRITERIA_SCHEMA + """
 CREATE TABLE IF NOT EXISTS verification_plans (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, steps_json TEXT NOT NULL,
     revision INTEGER NOT NULL, updated_at TEXT NOT NULL
@@ -37,6 +48,47 @@ CREATE INDEX IF NOT EXISTS verification_materials ON verification_artifacts(run_
 """
 
 
+def migrate_acceptance_sets(db: Connection) -> None:
+    """在启动事务内拆分旧清单，保留软删除记录和历史测试引用。
+
+    Args:
+        db: 已创建新表并启用外键约束的数据库连接。
+
+    Raises:
+        ValueError: 旧记录的状态或确认时间无法可靠迁移，或迁移校验失败。
+    """
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
+    if "status" not in columns:
+        return  # 新数据库或尚未引入验收功能的旧库已经创建了新结构。
+
+    invalid = db.execute("""
+        SELECT task_id, id FROM task_acceptance_criteria
+        WHERE status NOT IN ('draft', 'confirmed', 'deleted')
+           OR (status='confirmed' AND coalesce(trim(confirmed_at), '')='')
+        LIMIT 1
+    """).fetchone()
+    if invalid:
+        raise ValueError(f"任务 {invalid[0]} 的验收项 {invalid[1]} 状态或确认时间异常，无法迁移")
+
+    db.execute("ALTER TABLE task_acceptance_criteria RENAME TO task_acceptance_criteria_v6")
+    db.execute(CRITERIA_SCHEMA)
+    # 旧版逐项生成确认时间，最后一项确认后整份清单才算确认。
+    db.execute("""
+        INSERT INTO task_acceptance_sets(task_id, revision, confirmed_at)
+        SELECT task_id, max(revision),
+               CASE WHEN sum(status='draft')=0 THEN max(CASE WHEN status='confirmed' THEN confirmed_at END) END
+        FROM task_acceptance_criteria_v6 GROUP BY task_id
+    """)
+    copied = db.execute("""
+        INSERT INTO task_acceptance_criteria(task_id, id, description, "index", deleted)
+        SELECT task_id, id, description, position, status='deleted' FROM task_acceptance_criteria_v6
+    """).rowcount
+    original = db.execute("SELECT count(*) FROM task_acceptance_criteria_v6").fetchone()[0]
+    if copied != original or db.execute("PRAGMA foreign_key_check(task_acceptance_criteria)").fetchone():
+        raise ValueError("验收清单迁移后明细数量或外键校验失败")
+    db.execute("DROP TABLE task_acceptance_criteria_v6")
+
+
 def recover_steps(db, timestamp):
     """重启只标记被打断的执行，等待人工和未领取节点保持原状。"""
     message = "后台在验证期间中断，请从本节点重试"
@@ -46,6 +98,7 @@ def recover_steps(db, timestamp):
                   WHERE status='running'""", (message, timestamp))
 
 
-def locked(db, task_id):
+def is_verification_locked(db: Connection, task_id: str) -> bool:
+    """判断任务是否因未结束的验证而锁定，不改变任务状态。"""
     return db.execute("""SELECT 1 FROM verification_runs WHERE task_id=?
                          AND status IN ('running','failed_execution','inconclusive')""", (task_id,)).fetchone() is not None

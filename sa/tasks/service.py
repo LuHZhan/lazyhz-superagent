@@ -19,7 +19,7 @@ from ..db.permission_dao import PermissionDAO
 from ..db.store import Store, identifier, now
 from ..db.task_dao import TaskDAO
 from ..db.task_views import build_task_view, iter_task_views
-from ..db.verification_schema import locked
+from ..db.verification_schema import is_verification_locked
 from ..db.workspace_dao import WorkspaceDAO
 from ..errors import BackendError
 from ..observability import safe_emit
@@ -209,7 +209,7 @@ class TaskService:
         if not task_id:
             raise ValueError("请在原任务内发送后续指令")
         row = TaskDAO.get_by_id(db, task_id)
-        if locked(db, task_id):
+        if is_verification_locked(db, task_id):
             raise ValueError("当前任务正在验证，请先中止验证再继续编码")
         if not row or not can_follow_up(row):
             raise ValueError("当前任务无法继续处理，请刷新任务状态")

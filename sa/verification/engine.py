@@ -98,7 +98,7 @@ class Verification:
 
     def draft(self, task_id):
         with self.store.transaction() as db:
-            dbs.editable(db, task_id)
+            dbs.ensure_editable(db, task_id)
             source = dbs.requirement(db, dbs.task_row(db, task_id))
         prompt = "只根据需求及用户补充提炼 2–5 个可观察的验收条件，不执行任务。返回 kind=result，text 为 JSON 字符串数组的序列化文本。"
         with self.worker(task_id, identifier(), prompt) as (worker, task):
@@ -132,7 +132,7 @@ class Verification:
     def start(self, task_id, expected_revision=None, expected_plan=None):
         """绑定开发交接。慢速 Git 操作前后复核计划、授权及任务输入。"""
         def capture(db):
-            dbs.editable(db, task_id)
+            dbs.ensure_editable(db, task_id)
             task = dbs.task_row(db, task_id)
             items, revision, confirmed = dbs.criteria(db, task_id)
             check(confirmed, "请先确认验收清单")
@@ -261,7 +261,7 @@ class Verification:
         with self.guard:
             lock = self.writes.get(attempt)
         with lock or nullcontext(), self.store.transaction() as db:
-            check(dbs.locked(db, task_id) and dbs.latest(db, task_id)["id"] == run_id, "验证已结束")
+            check(dbs.is_verification_locked(db, task_id) and dbs.latest(db, task_id)["id"] == run_id, "验证已结束")
             dbs.cancel(db, run_id)
         with self.guard:
             active = self.active.get(attempt)

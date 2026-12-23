@@ -17,7 +17,7 @@ from .issue_dao import IssueDAO
 from .recovery import recover_claims
 from .task_views import iter_task_views
 from .verification_schema import SCHEMA as VERIFICATION_SCHEMA
-from .verification_schema import recover_steps
+from .verification_schema import migrate_acceptance_sets, recover_steps
 
 
 def identifier() -> str:
@@ -147,16 +147,19 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7):
                 raise ValueError("无法识别此 SA 数据库版本")
-            self._db.executescript(SCHEMA)
             with self.transaction() as db:
-                task_columns = {r[1] for r in db.execute("PRAGMA table_info(tasks)")}
+                # 在脚本内显式开启事务，让建表、迁移和版本号更新一起提交或回滚。
+                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+                if version < 7:
+                    migrate_acceptance_sets(db)
+                task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
                 if "workspace_kind" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
                 if "merge_mode" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN merge_mode TEXT NOT NULL DEFAULT 'review'")
-                columns = {r[1] for r in db.execute("PRAGMA table_info(repository_requests)")}
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_requests)")}
                 for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
                                          ("granted_access", "TEXT"),
                                          ("granted_decision", "TEXT"), ("granted_cursor", "INTEGER"),
@@ -166,12 +169,12 @@ class Store:
                         db.execute(f"ALTER TABLE repository_requests ADD COLUMN {name} {definition}")
                 db.execute("UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL")
                 db.execute("UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL")
-                permission_columns = {r[1] for r in db.execute("PRAGMA table_info(repository_permissions)")}
+                permission_columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_permissions)")}
                 for name in ("read_revision", "write_revision"):
                     if name not in permission_columns:
                         db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
                         db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("PRAGMA user_version=6")
+                db.execute("PRAGMA user_version=7")
                 recover_steps(db, now())
                 recover_claims(db)
         except BaseException:
