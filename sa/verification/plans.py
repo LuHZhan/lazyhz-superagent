@@ -1,0 +1,241 @@
+"""SA 本地仓库方案。客户端只提交选择，执行节点由 SA 从已登记的仓库解析。"""
+
+import hashlib
+import re
+import threading
+import tomllib
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import tomlkit
+
+from .protocol import (
+    KEY,
+    UnconfiguredStep,
+    check,
+    nonempty,
+    plan,
+    skills,
+)
+
+DEVICE_FIELDS = {"service", "device", "package", "scheme"}
+RESOURCE_FIELDS = {"devices": "device", "services": "service", "environments": "environment", "skills": "skill"}
+
+
+def selections(steps: list[dict]) -> list[dict]:
+    """从每个仓库唯一的编码节点还原有序选择。
+
+    Args:
+        steps: 已保存的节点列表。
+
+    Returns:
+        按执行顺序排列的仓库方案，旧计划返回空列表。
+    """
+    return [
+        {k: step[k] for k in ("repository_id", "plan_id", "supplement")}
+        for step in steps if step.get("repository_id") and step["role"] == "coding_test"
+    ]
+
+
+def _expand(group, document, repo, methods, *, freeze=False):
+    """按仓库校验一次节点协议，并把调度字段与角色的指令分开。
+
+    Args:
+        group: 本次仓库选择。
+        document: 已解析的仓库方案文件。
+        repo: 注册仓库。
+        methods: 已安装的 Skill。
+        freeze: 是否固定运行指令和工具。
+
+    Returns:
+        带仓库、方案和节点 ID 的有序节点。
+
+    Raises:
+        ValueError: 引用、角色或设备条件不满足要求。
+    """
+    key, note = group["plan_id"], group.get("supplement", "")
+    check(isinstance(key, str) and key in document["plans"], "未找到所选方案")
+    check(isinstance(note, str) and len(note) <= 12000, "补充说明过长或无效")
+    entry = document["plans"][key]
+    raw, bindings = [], []
+    for node in entry["steps"]:
+        check(isinstance(node, str) and node in document["steps"], f"未找到节点 {node}")
+        fields = document["steps"][node].copy()
+        role = fields.get("role")
+        binding = {}
+        if role in ("coding_test", "custom"):
+            environment = fields.pop("environment", repo.environment)
+            check(nonempty(environment), f"{node}.environment 无效")
+            binding["environment"] = environment
+        if role == "custom" and not DEVICE_FIELDS.intersection(fields):
+            skill = fields.get("skill")
+            if isinstance(skill, str) and methods.get(skill, {}).get("requires_device") and bindings:
+                binding.update({k: bindings[-1][k] for k in DEVICE_FIELDS if k in bindings[-1]})
+        if role == "real_test" or role == "custom" and DEVICE_FIELDS.intersection(fields):
+            for field in sorted(DEVICE_FIELDS):
+                check(nonempty(fields.get(field)), f"{node}.{field} 未配置")
+                binding[field] = fields.pop(field)
+            check(nonempty(fields.get("skill")), f"{node}.skill 未配置")
+        if note:
+            check(isinstance(fields.get("prompt", ""), str), f"{node}.prompt 无效")
+            fields["prompt"] = fields.get("prompt", "") + "\n本次补充说明\n" + note
+        raw.append({**fields, "id": node})
+        bindings.append(binding)
+    result = plan(raw, methods, freeze=freeze, repository_draft=not freeze)
+    for step, binding in zip(result, bindings, strict=True):
+        if freeze and step["role"] == "custom":
+            if step["tools"] and "device" not in binding:
+                raise UnconfiguredStep(step, "需要设备，请放在设备节点之后或指定设备和 Metro")
+            if not step["tools"] and "device" in binding:
+                raise UnconfiguredStep(step, "未声明设备工具，请重新保存节点配置")
+        step.update(binding)
+        step.update(repository_id=repo.id, plan_id=key, plan_name=entry["name"], supplement=note,
+                    node_id=step["id"], id=f"{repo.id}:{step['id']}")
+    return result
+
+
+def _decode(content: bytes, project: str, repo, methods: dict) -> dict:
+    """校验整个仓库文件，包括共享节点和默认引用。
+
+    Args:
+        content: TOML 文件内容。
+        project: 所属项目。
+        repo: 已注册的仓库。
+        methods: 本地 Skill。
+
+    Returns:
+        经校验的方案配置。
+
+    Raises:
+        ValueError: 文件格式、方案或引用无效。
+    """
+    config = tomllib.loads(content.decode("utf-8-sig")) if content else {"project": project, "repository": repo.id}
+    check(config.get("project") == project and config.get("repository") == repo.id, "方案与仓库登记不匹配")
+    check(config.keys() <= {"project", "repository", "default_plan", "plans", "steps"}, "仓库方案包含未知字段")
+    for table in ("plans", "steps"):
+        rows = config.setdefault(table, {})
+        check(isinstance(rows, dict) and all(KEY.fullmatch(k) and isinstance(v, dict) for k, v in rows.items()),
+              f"{table} 需要有效的 ID 和配置表")
+    for node, fields in config["steps"].items():
+        check("id" not in fields and all(isinstance(v, (str, bool)) for v in fields.values()), f"{node} 字段无效")
+    for key, entry in config["plans"].items():
+        check(entry.keys() <= {"steps", "name", "enabled"} and nonempty(entry.get("name"))
+              and isinstance(entry.get("enabled", True), bool) and isinstance(entry.get("steps"), list),
+              f"{key} 方案需要名称、有序节点和有效的启用状态")
+        _expand({"plan_id": key}, config, repo, methods)
+    default = config.get("default_plan", "")
+    check(isinstance(default, str) and (not default or default in config["plans"]
+          and config["plans"][default].get("enabled", True)), "默认方案不存在或已停用")
+    return config
+
+
+class RepositoryPlans:
+    """只在已注册仓库和 SA 自己的方案目录中读写。"""
+
+    def __init__(self, root: Path, workspaces, workspace, busy_instances):
+        """连接方案目录与执行端的设备状态。
+
+        Args:
+            root: 本机 Skill 根目录。
+            workspaces: 仓库登记与任务存储。
+            workspace: 当前工作区工具。
+            busy_instances: 读取被验证执行器独占的模拟器实例。
+        """
+        self.root = root
+        self.directory = root.parent / "verification-plans"
+        self.workspaces = workspaces
+        self.workspace = workspace
+        self.busy_instances = busy_instances
+        self.edit_lock = threading.Lock()
+
+    def _file(self, repo: str) -> Path:
+        """目录和文件均不能通过链接改指向其他位置。
+
+        Args:
+            repo: 已登记的仓库 ID。
+
+        Returns:
+            该仓库在 SA 目录内的方案路径。
+
+        Raises:
+            ValueError: 路径指向其他位置或使用保留名。
+        """
+        path = self.directory / f"{repo}.toml"
+        check(path.resolve() == path.absolute() and not re.fullmatch(
+            r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])", repo.split(".")[0]), "仓库方案路径无效")
+        return path
+
+    def _read(self, project, repo, methods):
+        """读取单个方案和编辑版本，防止覆盖另一窗口的修改。
+
+        Args:
+            project: 所属项目。
+            repo: 已注册的仓库。
+            methods: 本地 Skill。
+
+        Returns:
+            方案配置、原文与内容摘要。
+        """
+        path = self._file(repo.id)
+        content = path.read_bytes() if path.exists() else b""
+        config = _decode(content, project, repo, methods)
+        return {"config": config, "revision": hashlib.sha256(content).hexdigest(), "toml": content.decode("utf-8-sig")}
+
+    def save_form(self, request: dict) -> dict:
+        """从工作台表单生成方案文件，预览的 TOML 不作为保存输入。
+
+        Args:
+            request: 目标仓库、版本号、结构化配置及可选的同步节点 ID。
+
+        Returns:
+            保存后的方案和新版本号。
+        """
+        config = request.get("config")
+        check("toml" not in request and isinstance(config, dict), "方案 TOML 只读，请通过表单修改")
+        check(isinstance(config.get("plans"), dict) and isinstance(config.get("steps"), dict),
+              "请提交完整的方案和节点")
+        return self.save(request["project"], request["repository"], tomlkit.dumps(config), request["revision"],
+                         sync_step=request.get("syncStep"))
+
+    def save(self, project, repository, content, revision, *, sync_step=None):
+        """校验后在同一目录内原子替换当前仓库方案。
+
+        Args:
+            project: 所属项目。
+            repository: 仓库 ID。
+            content: 新版 TOML。
+            revision: 编辑时读取的文件摘要。
+            sync_step: 用户明确选择同步修改的共用节点 ID。
+
+        Returns:
+            保存后的方案和新版本号。
+
+        Raises:
+            ValueError: 仓库未登记、配置无效或已被其他窗口修改。
+        """
+        catalog = self.workspaces.catalog
+        check(isinstance(project, str) and isinstance(repository, str) and catalog
+              and repository in catalog.for_project(project), "未登记的仓库")
+        check(nonempty(content), "请输入仓库方案 TOML")
+        repo = catalog.for_project(project)[repository]
+        methods = skills(self.root)
+        config = _decode(content.encode(), project, repo, methods)
+        with self.edit_lock:
+            path = self._file(repo.id)
+            current = path.read_bytes() if path.exists() else b""
+            check(revision == hashlib.sha256(current).hexdigest(), "方案已有更新，请刷新后重试")
+            if current:
+                existing = tomllib.loads(current.decode("utf-8-sig"))
+                check(existing.get("project") == project and existing.get("repository") == repository,
+                      "同名仓库的方案归属不同，禁止覆盖")
+                uses = Counter(step for plan in existing.get("plans", {}).values() for step in plan["steps"])
+                for step, count in uses.items():
+                    if count > 1 and existing["steps"][step] != config["steps"].get(step):
+                        check(step == sync_step, "修改共用节点前，请确认同步更新关联方案")
+            self.directory.mkdir(exist_ok=True, parents=True)
+            with TemporaryDirectory(dir=self.directory) as temp:
+                staged = Path(temp) / path.name
+                staged.write_bytes(content.encode())
+                staged.replace(path)
+        return self._read(project, repo, methods)

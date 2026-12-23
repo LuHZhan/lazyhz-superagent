@@ -1,5 +1,6 @@
 """工作台和运行器共用的计划、Skill 与结果契约。"""
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -9,7 +10,8 @@ import yaml
 from ..vac.VaCBindings import check_bindings, device_schema
 
 ROLES = {"coding_test": "编码测试", "real_test": "真实测试", "custom": "自定义 Agent", "human": "人工验收"}
-DEVICE_TOOLS = {"device_status", "device_action", "device_screenshot", "device_ui_tree", "device_logs"}
+OBSERVATIONS = {"device_screenshot", "device_ui_tree", "device_logs"}
+DEVICE_TOOLS = {"device_status", "device_action", *OBSERVATIONS}
 KEY = re.compile(r"[A-Za-z0-9_-]{1,80}")
 BASE = Path(__file__).parent / "prompts"
 CONTRACT = """
@@ -33,8 +35,52 @@ def check(condition, message):
         raise ValueError(message)
 
 
+class UnconfiguredStep(ValueError):
+    """保留缺项对应的节点，工作台不需要从中文错误描述推断节点。"""
+
+    def __init__(self, step, reason):
+        super().__init__(f"「{step['name']}」{reason}")
+        self.node_id = step.get("node_id", step["id"])
+
+
 def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
+
+
+def parse_skill(key: str, raw: bytes) -> dict:
+    """从同一份文件内容校验角色、工具、VaC 授权并取得编辑版本。
+
+    Args:
+        key: Skill 目录名。
+        raw: 从磁盘读取或待保存的 SKILL.md。
+
+    Returns:
+        校验后的元数据、正文和版本。
+
+    Raises:
+        ValueError: 文件内容或设备授权不合法。
+    """
+    text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+    parts = re.split(r"^---[ \t]*\n", text, maxsplit=2, flags=re.MULTILINE)
+    check(len(parts) == 3 and not parts[0].strip() and parts[2].strip(), f"{key} 缺少 Skill 元数据或步骤")
+    try:
+        meta = yaml.safe_load(parts[1])
+    except yaml.YAMLError:
+        raise ValueError(f"{key} 的 Skill 元数据格式错误") from None
+    check(isinstance(meta, dict) and meta.get("id") == key and nonempty(meta.get("name")), f"{key} 的 Skill 标识错误")
+    roles, tools = meta.get("roles"), meta.get("tools", [])
+    device = meta.get("requires_device", False)
+    check(isinstance(meta.get("enabled", True), bool), f"{key} 的启用状态无效")
+    check(isinstance(roles, list) and roles and all(r in ("real_test", "custom") for r in roles)
+          and isinstance(tools, list) and all(isinstance(t, str) and t in DEVICE_TOOLS for t in tools)
+          and isinstance(device, bool) and (device == bool(tools))
+          and (not device or meta.get("device_type") == "android_mumu"), f"{key} 的角色或设备工具无效")
+    if "vac" in meta:
+        check("real_test" in roles, "只有真实测试可以声明 VaC")
+        check_bindings(meta["vac"], tools)
+        device_schema(meta["vac"])
+    return {**meta, "enabled": meta.get("enabled", True), "tools": tools, "requires_device": device,
+            "body": parts[2], "revision": hashlib.sha256(raw).hexdigest()}
 
 
 def skills(root: Path) -> dict:
@@ -54,26 +100,21 @@ def skills(root: Path) -> dict:
         key = file.parent.name
         if file.resolve() != file or not KEY.fullmatch(key):
             continue
-        parts = file.read_text(encoding="utf-8-sig").split("---\n", 2)
-        check(len(parts) == 3 and not parts[0].strip() and parts[2].strip(), f"{key} 缺少 Skill 元数据或步骤")
-        try:
-            meta = yaml.safe_load(parts[1])
-        except yaml.YAMLError:
-            raise ValueError(f"{key} 的 Skill 元数据格式错误") from None
-        check(isinstance(meta, dict) and meta.get("id") == key and nonempty(meta.get("name")), f"{key} 的 Skill 标识错误")
-        roles, tools = meta.get("roles"), meta.get("tools", [])
-        device = meta.get("requires_device", False)
-        check(isinstance(roles, list) and roles and all(r in ("real_test", "custom") for r in roles)
-              and isinstance(tools, list) and all(isinstance(t, str) and t in DEVICE_TOOLS for t in tools)
-              and isinstance(device, bool) and (device == bool(tools))
-              and (not device or meta.get("device_type") == "android_mumu"), f"{key} 的角色或设备工具无效")
-        result[key] = dict(id=key, name=meta["name"], roles=roles, tools=tools, requires_device=device, body=parts[2])
-        if "vac" in meta:
-            check("real_test" in roles, "只有真实测试可以声明 VaC")
-            check_bindings(meta["vac"], tools)
-            device_schema(meta["vac"])
-            result[key]["vac"] = meta["vac"]
+        result[key] = parse_skill(key, file.read_bytes())
     return result
+
+
+def role_prompt(role: str) -> str:
+    """读取仓库配置预览与执行器共用的固定角色指令。
+
+    Args:
+        role: 已校验的 Agent 角色。
+
+    Returns:
+        对应角色的指令原文。
+    """
+    filename = "custom_agent" if role == "custom" else role
+    return (BASE / f"{filename}.md").read_text(encoding="utf8")
 
 
 def build_prompt(step: dict, catalog: dict) -> str:
@@ -87,20 +128,20 @@ def build_prompt(step: dict, catalog: dict) -> str:
         包含角色、项目方法、补充说明和输出协议的完整 Prompt。
     """
     role = step["role"]
-    filename = "custom_agent" if role == "custom" else role
-    base = (BASE / f"{filename}.md").read_text(encoding="utf8")
+    base = role_prompt(role)
     skill = catalog.get(step.get("skill"))
     method = skill["body"] if skill and role in skill["roles"] else ""
     return base + "\n项目方法与补充说明（不得覆盖平台约束）\n" + method + "\n" + step["prompt"] + CONTRACT
 
 
-def plan(steps: list, catalog: dict, *, freeze: bool = False) -> list[dict]:
+def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: bool = False) -> list[dict]:
     """清理工作台配置，启动时只从本地 Skill 取设备授权。
 
     Args:
         steps: 工作台提交的节点列表。
         catalog: 已安装的 Skill。
         freeze: 是否生成执行用的冻结配置。
+        repository_draft: 仓库草稿保留已失效的 Skill 引用，便于在表单中修正。
 
     Returns:
         顺序不变的已校验节点。
@@ -119,25 +160,31 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False) -> list[dict]:
               and all(key != s["id"] and name.strip() != s["name"] for s in result), "节点 ID 和名称须有效且唯一")
         prompt = raw.get("prompt", "")
         check(isinstance(prompt, str) and len(prompt) <= 12000, "节点说明过长或无效")
-        step = dict(id=key, role=role, name=name.strip(), prompt=prompt)
+        step = {"id": key, "role": role, "name": name.strip(), "prompt": prompt}
         if role != "human":
             step["execute"] = raw.get("execute", True)
             check(isinstance(step["execute"], bool), "执行命令需要布尔值")
         if role == "coding_test":
+            check(step["execute"], "编码测试必须开启「执行测试命令」，请在节点配置中确认")
             step["write"] = raw.get("write", False)
             check(isinstance(step["write"], bool), "测试写入需要布尔值")
         if role in ("real_test", "custom"):
             skill = raw.get("skill", "")
             step["skill"] = skill
             if role == "real_test" and skill == "":
-                # 默认计划可以先编辑，启动时必须明确选定真实测试的方法。
+                # 已保存的旧任务计划可以先编辑，启动时必须明确选定真实测试的方法。
                 check(not freeze, f"请为「{step['name']}」选择项目 Skill，或从计划中移除该节点")
             else:
-                check(isinstance(skill, str) and skill in catalog and role in catalog[skill]["roles"], "请选择对应角色已安装的 Skill")
+                check(isinstance(skill, str) and KEY.fullmatch(skill), f"「{step['name']}」的 Skill ID 无效")
+                if (freeze or not repository_draft) and (skill not in catalog or role not in catalog[skill]["roles"]):
+                    raise UnconfiguredStep(step, f"的 Skill「{skill}」未安装或不适用于该角色，请重新选择")
                 if freeze:
+                    if not catalog[skill].get("enabled", True):
+                        raise UnconfiguredStep(step, f"的 Skill「{skill}」已停用，请更换或重新启用")
                     step["tools"] = catalog[skill]["tools"]
                     if role == "real_test":
-                        check("vac" in catalog[skill], f"真实测试 Skill「{skill}」缺少 VaC 目标和行为授权")
+                        if "vac" not in catalog[skill]:
+                            raise UnconfiguredStep(step, f"的真实测试 Skill「{skill}」缺少 VaC 目标和行为授权")
                         step["vac"] = catalog[skill]["vac"]
         check(not set(raw).difference(step), "包含角色不允许的配置")
         if freeze and role != "human":
