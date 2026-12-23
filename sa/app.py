@@ -83,13 +83,14 @@ class Application:
         self.auth = None
         self.auth_mode = "disabled"
         catalog = RepositoryCatalog.load(project_root / ".sa" / "repositories.toml")
-        self.local_projects = catalog.local_projects() if mode == "worker" else []
         environment_file = project_root / ".sa" / "environments.toml"
         execution = env.get("SA_WORKSPACE_EXECUTION") or ("docker" if environment_file.is_file() else "disabled")
         if execution not in ("docker", "disabled"):
             raise ValueError("SA_WORKSPACE_EXECUTION 可选 docker 或 disabled")
         if mode == "worker" and execution != "docker":
             raise ValueError("本地真实 Worker 模式需要配置 Docker 工作区（.sa/environments.toml）")
+        projects = catalog.local_projects() if mode in ("worker", "live") else []
+        self.local_projects = projects if execution == "docker" else []
         self.workspace_tools = None
         self.workspace_executor = None
         if mode == "demo":
@@ -123,6 +124,8 @@ class Application:
                                         thinking_enabled=self.store.router_thinking_enabled)
             self.workers = Workers(factory)
             self.service = TaskService(self.store, router, self.workers, catalog, trace=self.trace)
+            if mode == "live":
+                self.service.routers_by_source["local"] = LocalRouter()
             if execution == "docker":
                 from .execution.docker import DockerExecutor
                 from .execution.environments import EnvironmentCatalog
@@ -144,14 +147,18 @@ class Application:
             self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root,
                                                  inbox=DefectInbox(self.store))
                            if mode == "live" else None)
+            self.service.workspaces.source_projects.update(
+                {"local:" + project["id"]: project["id"] for project in self.local_projects})
+            self.coding_project = None
             if self.source:
+                self.coding_project = next(
+                    (project for project in projects if project["id"] == self.source.config.project),
+                    None,
+                )
                 self.service.workspaces.source_projects[self.source.config.source_instance] = self.source.config.project
                 self.service.materials.loaders[self.source.config.source_instance] = self.source.fetch_attachment
             elif mode == "demo":
                 self.service.workspaces.source_projects["demo"] = "demo"
-            elif mode == "worker":
-                self.service.workspaces.source_projects.update(
-                    {"local:" + project["id"]: project["id"] for project in self.local_projects})
         except BaseException:
             if self.workspace_executor:
                 self.workspace_executor.close()
@@ -165,8 +172,23 @@ class Application:
 
     def create_local_task(self, *, event_id: str, project: str, title: str,
                           instruction: str, description: str = "", criteria_draft: str = "") -> str:
-        if self.mode != "worker" or project not in {item["id"] for item in self.local_projects}:
-            raise ValueError("请从当前后台配置的仓库项目中选择；本地创建仅适用于真实 Worker 模式")
+        """在当前工作台创建本地任务，项目由本机登记表限定。
+
+        Args:
+            event_id: 客户端生成的提交标识，重试时沿用。
+            project: 本地项目 ID。
+            title: 任务标题。
+            instruction: 用户指令。
+            description: 补充描述。
+            criteria_draft: 逐行填写的验收条件草稿。
+
+        Returns:
+            新任务或同一提交已创建的任务 ID。
+        """
+        if self.workspace_tools is None:
+            raise ValueError("本地新建任务需要启用 Docker 工作区")
+        if project not in {item["id"] for item in self.local_projects}:
+            raise ValueError("请从当前后台配置的仓库项目中选择")
         trigger = Trigger(source="local", source_instance="local:" + project, event_id=event_id,
                           thread_id="local:" + event_id, issue="LOCAL-" + event_id,
                           title=title, actor_id="owner", content=instruction, description=description,
@@ -202,6 +224,11 @@ class Application:
             self._stop.wait(delay)
 
     def snapshot(self) -> dict:
+        """汇总当前运行状态。收件箱信源取自已启用的入口，历史任务只保留来源标记。
+
+        Returns:
+            供本地工作台展示的信源、任务及运行配置。
+        """
         authentication = {"mode": self.auth_mode}
         if self.auth:
             try:
@@ -214,12 +241,20 @@ class Application:
             authentication["restartRequired"] = self.workers.auth_restart_required
         defects = (self.source.inbox.snapshot(self.source.config.source_instance)
                    if self.source and self.source.inbox else None)
+        inbox_sources = ["coding"] if defects is not None else []
+        if self.mode == "worker" or self.local_projects:
+            inbox_sources.append("local")
+        elif self.mode == "demo":
+            inbox_sources.append("demo")
         return {"runtime": "python", "mode": self.mode, "codingDefects": defects,
+                "inboxSources": inbox_sources,
                 "routerThinking": self.store.router_thinking_enabled() if self.mode == "live" else None,
                 "worktreeAvailable": bool(self.workspace_tools and self.workspace_tools.worktree_enabled),
-                "source": "CODING" if self.source else "localhost" if self.mode == "worker" else "未配置",
-                "canCreateLocalTask": self.mode == "worker" and bool(self.local_projects),
+                "source": " · ".join({"coding": "CODING", "local": "localhost", "demo": "演示"}[s]
+                                    for s in inbox_sources) or "未配置",
+                "canCreateLocalTask": bool(self.local_projects),
                 "localProjects": self.local_projects,
+                "codingProject": self.coding_project,
                 "sourceError": self.source_error, "lastScan": self.last_scan,
                 "authentication": authentication,
                 "trace": self.trace.health(),

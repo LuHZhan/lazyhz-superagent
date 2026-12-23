@@ -76,6 +76,7 @@ class TaskMaterialsTests(unittest.TestCase):
         self.assertEqual(after["attachments"][0]["status"], "ready")
         self.assertNotIn("inputImages", after)
         attachment_id = after["attachments"][0]["id"]
+        self.assertEqual(after["messages"][0]["attachmentIds"], [attachment_id])
         self.assertEqual(self.service.materials.read(task_id, attachment_id), ("image/png", PNG))
         self.assertIsNone(self.service.materials.read("different-task", attachment_id))
         self.service.materials.prepare(task_id)
@@ -93,6 +94,9 @@ class TaskMaterialsTests(unittest.TestCase):
         task, = self.service.list_tasks()
         material, = task["attachments"]
         self.assertEqual((material["name"], material["status"]), ("expected.png", "ready"))
+        self.assertNotIn("attachmentIds", task["messages"][0])
+        self.assertEqual(task["messages"][-1]["attachmentIds"], [material["id"]])
+        self.assertNotIn("upload:", json.dumps(task))
         self.assertEqual(self.service.materials.read(task_id, material["id"]), ("image/png", PNG))
         self.service.execute(self.service.claim(True))
         self.assertEqual(self.runtime.calls[-1]["threadId"], "test-session")
@@ -101,6 +105,24 @@ class TaskMaterialsTests(unittest.TestCase):
         with self.store.transaction() as db:
             event = db.execute("SELECT data FROM events WHERE event_id='follow-up:photo'").fetchone()["data"]
         self.assertNotIn("image-fixture", event)
+
+    def test_reused_message_images(self):
+        """两轮上传同一张图，重开数据库后仍能按消息找到同一材料。"""
+        task_id = self.accept(attachments=[])
+        self.service.route_next()
+        self.service.execute(self.service.claim(True))
+        for index in range(2):
+            trigger = Trigger("localhost", "localhost", f"event:{index}", f"localhost:{task_id}",
+                              "", "", "owner", f"对照图片 {index}", task_id=task_id)
+            self.service.accept(trigger, uploads=[("expected.png", "image/png", PNG)])
+            self.service.execute(self.service.claim(True))
+        self.store.close()
+        reopened = Store(self.directory)
+        self.addCleanup(reopened.close)
+        task, = reopened.tasks()
+        file, = task["attachments"]
+        links = [msg["attachmentIds"] for msg in task["messages"] if "attachmentIds" in msg]
+        self.assertEqual(links, [[file["id"]], [file["id"]]])
 
     def test_failure_is_explicit_and_does_not_claim_image_was_read(self):
         self.loader.side_effect = BackendError("CODING 附件权限不足")

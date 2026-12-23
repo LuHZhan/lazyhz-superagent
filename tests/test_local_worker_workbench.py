@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from sa.__main__ import main
 from sa.app import Application
+from sa.verification.engine import Verification
 from sa.web import Workbench
 from sa.workers.runtime import WorkerOutput
 from tests.test_repository_workflow import git
@@ -70,6 +71,7 @@ def local_workbench(root, worker=None, *, mode="worker", execution="docker"):
         patch("sa.app.siwc_auth", return_value=auth) as authentication,
         patch("sa.app.DeepSeekRouter") as deepseek,
         patch("sa.app.CodingSource.from_env") as coding,
+        # Verification 已在模块顶部导入，避免引擎将这里的替身当作 isinstance 的类型。
         patch("sa.execution.docker.DockerExecutor") as docker,
     ):
         app = Application(mode, root / "state", env, project_root=root)
@@ -116,8 +118,13 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             status, state = request(server, "/api/state")
             self.assertEqual(status, 200)
             self.assertEqual(state["mode"], "worker")
+            self.assertEqual(state["inboxSources"], ["local"])
+            self.assertIsInstance(server.app.service.verification, Verification)
             self.assertTrue(state["canCreateLocalTask"])
             self.assertEqual([item["id"] for item in state["localProjects"]], ["acceptance"])
+            self.assertEqual(state["localProjects"][0]["repositories"], [
+                {"id": "web", "role": "frontend", "description": "本地测试前端"},
+            ])
             self.assertEqual(state["workspaceExecution"], "docker")
             constructor.assert_not_called()
             self.assertIsNone(worker.tools)

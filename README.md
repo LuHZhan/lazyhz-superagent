@@ -22,13 +22,15 @@ python -m sa --mode demo --open
 
 工作台可直接打开 `http://127.0.0.1:4310/`（指定 `--port` 时使用对应端口），不需要随机访问密钥，后台重启后仍使用同一地址。服务只监听本机 loopback，并保留 Host/Origin 检查；当前不提供本地用户认证，本机能访问该端口的程序可以调用工作台 API。任务授权、仓库读写校验和 Codex 的 SIWC 授权分别保留。
 
-要演示同一张 BUG 对应两个 Task，沿用同一 BUG 编号，再提交一条演示指令，如「另建任务：排查加载时间过长」。此后若模拟 Router 询问一条新指令属于哪个任务，可直接回复列出的 Task ID。真实模式由 DeepSeek Router 理解自然语言。
+工作台自动为新建的演示任务分配 `DEMO-…` 编号。要演示同一张 BUG 对应两个 Task，可向 `POST /api/demo` 提交两条 `issue` 相同、`eventId` 不同的指令，第二条可写「另建任务：排查加载时间过长」。可参考[同一 BUG 的多任务用例](tests/test_workbench.py)。
 
 ### 在 localhost 使用真实 Worker
 
 `worker` 模式用于直接在本地工作台创建真实 Codex 任务。它复用 SA 自己已取得的订阅授权，不启动 CODING 轮询或 DeepSeek。本人已经明确选择“新建任务”，因此入口直接建立 Task 并交给 Worker，不增加模型路由判断。
 
-先配置独立 `SA_CODEX_BIN`、本人 SA 授权、`.sa/repositories.toml` 和 `.sa/environments.toml`；Docker 必须启用且所需镜像已在本机。已有有效授权时无须再次 `--login`。启动后从页面选择仓库项目，再输入任务：
+同时处理 CODING 和本地任务时，用 `--mode live` 即可。启用 Docker 工作区并在 `.sa/repositories.toml` 登记包含仓库的项目后，工作台会提供本地新建入口。CODING 审批沿用绑定项目和 DeepSeek Router。本地任务使用你选择的项目，由 LocalRouter 直接交给 Codex，仍会使用订阅额度。`live` 启动仍需配置 DeepSeek，默认不会导入独立 `worker` 的历史任务。
+
+先配置独立 `SA_CODEX_BIN`、本人 SA 授权、`.sa/repositories.toml` 和 `.sa/environments.toml`。Docker 必须启用且所需镜像已在本机。已有有效授权时无须再次 `--login`。启动后选择项目，核对仓库及职责，再输入任务。SA 自动分配 `LOCAL-…` 编号，Worker 按需申请仓库权限。
 
 ```powershell
 python -m sa --mode worker --port 4311 --open

@@ -116,8 +116,11 @@ class WorkbenchTest(unittest.TestCase):
             directory = Path(temp)
             with workbench(directory) as server:
                 self.assertEqual(request(server, path, {"thinking": False})[0], 404)
+                self.assertEqual(request(server, "/api/state")[1]["inboxSources"], ["demo"])
                 server.app.mode = "live"
-                self.assertIs(request(server, "/api/state")[1]["routerThinking"], True)
+                state = request(server, "/api/state")[1]
+                self.assertEqual(state["inboxSources"], [])
+                self.assertIs(state["routerThinking"], True)
                 self.assertEqual(request(server, path, {"thinking": "false"})[0], 400)
                 self.assertEqual(request(server, path, {"thinking": False},
                                          {"Origin": "https://example.org"})[0], 403)

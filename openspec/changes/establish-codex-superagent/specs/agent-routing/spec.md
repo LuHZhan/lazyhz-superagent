@@ -21,7 +21,7 @@ SA SHALL 允许不同 Task 的就绪回合并行执行，调度器不得因运�
 
 实现与验证状态（2026-12-03）：本地入口和下述业务行为已实现，HTTP/Git 程序回归通过。真实 4311 页面已完成创建、web 修复与工具展示，答复已进入原任务；续办遇到 `rate_limited` 后按本人选择保持暂停，正式批准后的真实执行仍待完成。此状态不修改下述要求，也不表示完整真实闭环已通过。[证据](../../design.md#local-worker-workbench)
 
-SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口。本人在工作台明确新建任务时，SA SHALL 从当前配置中核对仓库项目，持久化统一输入后交给真实 Worker；无需为明确的新任务调用模型 Router。此入口 SHALL 复用 SA 独立授权、工作区权限与 Docker 执行，不启动 CODING 或 DeepSeek，也不读取桌面 Codex 登录缓存。
+SA SHALL 在 `worker` 和 `live` 工作台提供本地真实 Worker 入口。本人明确新建任务时，SA SHALL 核对仓库项目，持久化统一输入，由 LocalRouter 直接分派给 Codex Worker。此入口 SHALL 复用 SA 独立授权、工作区权限与 Docker 执行，不读取桌面 Codex 登录缓存。独立 `worker` 模式不启动 CODING 或 DeepSeek。
 
 2026-12-04 本地访问修订：工作台与 Trace SHALL 支持不带随机访问密钥的本地 URL，SHALL NOT 生成或要求工作台 Bearer 凭据。服务 SHALL 保留 loopback 监听和 Host/Origin 检查。当前不提供本地用户认证；本地输入的 owner 是部署约定，不是操作人身份验证。任务授权、仓库权限、CODING 作者验证和 SIWC 授权 SHALL 保持原规则。
 
@@ -30,10 +30,18 @@ SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口
 - WHEN 用户直接打开工作台或 `/trace?task=<Task ID>`，没有本地访问密钥或 Authorization 请求头
 - THEN 页面可以读取对应业务和轨迹数据；同一端口的后台重启后仍可使用原 URL，不要求重新领取密钥。Trace 的查询保持只读。
 
+#### Scenario: 在任务页新建普通任务
+- GIVEN 当前工作区允许创建本地任务
+- WHEN 用户在 Chat、Test 或 Trace 点击侧栏「新建」
+- THEN 打开工作台「新建任务」使用的表单。取消后保留原任务及当前标签。
+- AND 创建成功后进入新任务的 Chat。填写的验收条件仅保存为草稿，启动测试仍需开发交接。
+
 #### Scenario: 从侧栏打开当前任务
 - GIVEN 工作台已有任务
 - WHEN 用户选择侧栏「当前任务」
-- THEN 打开当前或上一次查看的任务 Chat。无有效的查看记录时，打开最后一条消息时间最近的任务。此入口不依赖 Trace 扩展。
+- THEN 返回当前或上一次查看的任务，恢复上次打开的 Chat、Test 或 Trace。没有有效任务记录时，打开最后一条消息时间最近的任务。
+- AND 同一浏览器标签页按任务记住选择。刷新任务页或从侧栏任务列表切换回来时沿用该选择。首次查看或原标签不可用时回到 Chat。
+- AND 显式进入某个标签时按指定目标打开。恢复页面不会启动 Worker 或验证。
 
 #### Scenario: 在选中的任务内打开 Trace
 - GIVEN 工作台已选中任务，Trace 扩展已安装并启用，页面处于真实数据模式
@@ -49,8 +57,21 @@ SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口
 - WHEN 请求 Host 不匹配服务地址和端口，或 API 请求携带的 Origin 与服务 origin 不一致
 - THEN SA SHALL 拒绝该请求；移除访问密钥不得改变本机监听地址或允许跨来源请求。
 
+#### Scenario: 创建任务时查看项目仓库
+- GIVEN 本地工作台已配置多个项目及其仓库职责
+- WHEN 用户在快速创建或详细创建中选择项目，或切换到另一个项目
+- THEN 清单显示当前项目的仓库名称、角色和职责。打开详细创建时沿用快速创建选中的项目。
+- AND 新建表单沿用首页草稿，以指令首行生成可编辑的标题。验收条件按非空行计数，收起后仍随任务提交。取消保留首页草稿，成功后清空。
+- AND 仓库清单仅供查看。提交任务时只指定项目，Worker 按需申请仓库，SA 按既有规则核对权限。
+
+#### Scenario: live 同时处理 CODING 与本地任务
+- GIVEN `live` 工作台已接入 CODING 并具备本地新建条件
+- WHEN 用户在同一工作台批准一项 CODING 缺陷并新建一项本地任务
+- THEN CODING 使用 DeepSeek Router 和信源绑定项目。本地任务使用 LocalRouter 和用户选择的项目，分派过程不调用 DeepSeek。两类任务使用同一任务列表，按信源筛选。
+- AND 服务重启后，路由澄清仍按任务的初始来源分派，给 Worker 的回复继续原会话。缺少 Docker 或可选项目时关闭本地创建入口，保留已接入的 CODING 审批。
+
 #### Scenario: 从本地创建真实任务
-- GIVEN 本地真实 Worker 模式已启用 Docker，当前配置中存在有仓库的项目
+- GIVEN `worker` 或 `live` 已启用 Docker，当前配置中存在有仓库的项目
 - WHEN 本人通过 localhost 入口选择项目并提交新任务，且本地来源检查通过
 - THEN SA 创建唯一 Task、保留输入与来源关联，调度真实 Worker；页面明确标示真实执行和已授权订阅。不存在的项目、来源检查失败或缺失必要工作区配置不得开始该任务。
 
@@ -73,6 +94,11 @@ SA SHALL 提供与演示和外部信源接入区分的本地真实 Worker 入口
 ### Requirement: ARCH-01 统一信源入口
 
 SA SHALL 将平台消息转换为保留来源身份、事件和 Thread 关联的统一事件。CODING SHALL 是可选信源；代码托管和回传渠道 SHALL 独立配置。
+
+#### Scenario: 工作台只展示当前接入的信源
+- WHEN 工作台加载或刷新收件箱
+- THEN 以 SA 当前启用的信源为准。已接入但尚无事项的信源显示 0 条，未接入的信源不参与筛选和计数。
+- AND 历史任务保留原来源和对话入口。原型中的 GitHub、Slack 和邮件样例不接入正式收件箱。
 
 #### Scenario: 相同事项来自不同平台
 - WHEN 两个信源出现同号事项

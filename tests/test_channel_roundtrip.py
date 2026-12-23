@@ -13,11 +13,23 @@ from unittest.mock import Mock, patch
 
 from sa.app import Application
 from sa.auth import AccessGrant
+from sa.routing.router import RoutingDecision
 from sa.web import Workbench
 from sa.workers.codex import CodexWorkerRuntime
 from tests.test_backends import PEER
 from tests.test_coding import comment, issue
+from tests.test_local_worker_workbench import RecordingWorker
 from tests.test_workbench import await_task, request
+
+
+def live_env(root: Path, auth_mode: str) -> dict[str, str]:
+    return {
+        "SA_CODEX_BIN": sys.executable, "SA_CODEX_HOME": str(root / "codex-home"),
+        "SA_CODEX_AUTH_MODE": auth_mode,
+        "DEEPSEEK_API_KEY": "test-router", "CODING_TOKEN": "test-coding",
+        "CODING_ENDPOINT": "https://example.coding.net/open-api", "CODING_PROJECT": "novel",
+        "CODING_AUTHOR_ID": "7", "CODING_ASSIGNEE_IDS": "7,8", "CODING_CLOSED_STATUS_IDS": "3",
+    }
 
 
 @contextmanager
@@ -38,6 +50,97 @@ def live_workbench(directory, env):
 
 
 class ChannelRoundtrip(unittest.TestCase):
+    def test_approval_only_lists_repositories_in_the_configured_coding_project(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / ".sa").mkdir()
+            (root / ".sa" / "repositories.toml").write_text(
+                "".join(
+                    f'[projects.{name}.repositories.app]\nrole = "移动端"\ndescription = "阅读器"\n'
+                    f'clone_path = {json.dumps(str(root / name))}\nremote_url = "private-{name}"\n'
+                    'base_branch = "main"\n'
+                    for name in ("other", "novel")
+                ), encoding="utf-8",
+            )
+            app = Application("live", root / "data", live_env(root, "cli"), project_root=root)
+            try:
+                state = app.snapshot()
+                with self.assertRaisesRegex(ValueError, "Docker"):
+                    app.create_local_task(event_id="blocked", project="novel", title="本地检查", instruction="检查列表")
+                self.assertEqual(app.store.tasks(), [])
+            finally:
+                app.close()
+            self.assertEqual(state["localProjects"], [])
+            self.assertFalse(state["canCreateLocalTask"])
+            self.assertEqual(state["inboxSources"], ["coding"])
+            self.assertEqual(state["codingProject"], {
+                "id": "novel", "description": "app：阅读器",
+                "repositories": [{"id": "app", "role": "移动端", "description": "阅读器"}],
+            })
+            self.assertEqual(state["tasks"], [])
+
+    def test_live_local_and_coding_tasks_keep_their_router_and_project(self):
+        """两种入口共用存储。重启后澄清仍找原 Router，回复继续原会话。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            env = live_env(root, "cli")
+            (root / ".sa").mkdir()
+            (root / ".sa" / "environments.toml").write_text(
+                '[environments.default]\nimage = "python:3.13-slim"\nnetwork = "none"\n', encoding="utf-8")
+            (root / ".sa" / "repositories.toml").write_text("".join(
+                f'[projects.{project}.repositories.{repo}]\nrole = "前端"\ndescription = "{repo}"\n'
+                f'clone_path = {json.dumps(str(root / repo))}\nremote_url = "remote-{repo}"\nbase_branch = "main"\n'
+                for project, repo in (("novel", "app"), ("admin", "web"))
+            ), encoding="utf-8")
+            local = {"eventId": "same", "project": "admin", "title": "BUG 21", "instruction": "检查本地列表"}
+            with (
+                patch("sa.sources.coding.source.CodingSource.poll"),
+                patch("sa.sources.coding.source.CodingSource._issue_details", return_value=issue(21)),
+                patch("sa.execution.docker.DockerExecutor"),
+                patch("sa.app.CodexWorkerRuntime", side_effect=lambda *args, **kwargs: RecordingWorker()),
+                patch("sa.app.DeepSeekRouter.route_observed", side_effect=[
+                    RoutingDecision("clarify", None, "是否新建？"), RoutingDecision("new", None, "新建"),
+                ]) as deepseek,
+            ):
+                with live_workbench(root / "data", env) as server:
+                    source = server.app.source
+                    server.app.inputs.observe_issue(source.config.source_instance, "21", True, False)
+                    source.inbox.sync(source.config.source_instance, [
+                        {"issue": "21", "title": "BUG 21", "description": "读档失败", "labels": []}])
+                    state = request(server, "/api/state")[1]
+                    self.assertEqual([row["issue"] for row in state["codingDefects"]], ["21"])
+                    self.assertEqual(state["inboxSources"], ["coding", "local"])
+                    self.assertTrue(state["canCreateLocalTask"])
+                    self.assertEqual([p["id"] for p in state["localProjects"]], ["admin", "novel"])
+                    self.assertEqual(state["codingProject"]["id"], "novel")
+                    self.assertEqual(request(server, "/api/tasks", local | {"project": "unknown"})[0], 400)
+                    self.assertEqual(request(server, "/api/tasks", local, {"Origin": "https://example.org"})[0], 403)
+                    code, created = request(server, "/api/tasks", local)
+                    self.assertEqual(code, 200, created)
+                    first = await_task(server, "waiting", created["taskId"])
+                    self.assertEqual((first["source"], first["projectId"], first["issue"]), ("local", "admin", "LOCAL-same"))
+                    self.assertEqual([r["id"] for r in first["repositoryCatalog"]], ["web"])
+                    deepseek.assert_not_called()
+                    code, approved = request(server, "/api/coding/defects/21/approve", {"instruction": "检查读档"})
+                    self.assertEqual(code, 200, approved)
+                    question = await_task(server, "waiting", approved["taskId"])
+                    self.assertEqual((question["source"], question["projectId"]), ("coding", "novel"))
+                    self.assertEqual([r["id"] for r in question["repositoryCatalog"]], ["app"])
+                    self.assertNotEqual(first["id"], question["id"])
+                with live_workbench(root / "data", env) as server:
+                    self.assertEqual(request(server, "/api/tasks", local), (200, created))
+                    for task in (first, question):
+                        reply = {"questionId": task["questionId"], "text": "继续"}
+                        self.assertEqual(request(server, f"/api/tasks/{task['id']}/reply", reply)[0], 200)
+                    done = await_task(server, "completed", first["id"])
+                    self.assertEqual(done["threadId"], first["threadId"])
+                    coding = await_task(server, "waiting", question["id"])
+                    self.assertTrue(coding["threadId"])
+                    self.assertNotEqual(coding["threadId"], done["threadId"])
+                    self.assertEqual(len(server.app.store.tasks()), 2)
+                self.assertEqual([call.args[1].source for call in deepseek.call_args_list], ["coding", "coding"])
+                self.assertTrue(all(not call.args[2] for call in deepseek.call_args_list))
+
     def test_coding_to_local_answer_across_restart(self):
         for auth_mode in ('siwc', 'cli'):
             with self.subTest(auth_mode=auth_mode):
@@ -92,13 +195,7 @@ class ChannelRoundtrip(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            env = {
-                "SA_CODEX_BIN": sys.executable, "SA_CODEX_HOME": str(root / "codex-home"),
-                "SA_CODEX_AUTH_MODE": auth_mode,
-                "DEEPSEEK_API_KEY": "test-router", "CODING_TOKEN": "test-coding",
-                "CODING_ENDPOINT": "https://example.coding.net/open-api", "CODING_PROJECT": "novel",
-                "CODING_AUTHOR_ID": "7", "CODING_ASSIGNEE_IDS": "7,8", "CODING_CLOSED_STATUS_IDS": "3",
-            }
+            env = live_env(root, auth_mode)
             auth = Mock()
             auth.access.return_value = AccessGrant('test-access', 'oaiapp_test', 'test-owner', 1)
             auth.status.return_value = {'authenticated': True, 'planAuthorized': True, 'authEpoch': 1}
@@ -111,6 +208,8 @@ class ChannelRoundtrip(unittest.TestCase):
                     while server.app.last_scan is None and time.monotonic() < until:
                         time.sleep(0.02)
                     _, state = request(server, "/api/state")
+                    self.assertEqual(state["inboxSources"], ["coding"])
+                    self.assertIsNone(state["codingProject"])
                     defects = {row["issue"]: row for row in state["codingDefects"]}
                     self.assertEqual(set(defects), {"21", "22", "23"})
                     self.assertEqual(defects["21"]["suggestedInstruction"], "排查读档")

@@ -110,8 +110,20 @@ class RepositoryCatalog:
     def for_project(self, project: str) -> dict[str, Repository]:
         return self._projects.get(project, {}).copy()
 
-    def local_projects(self) -> list[dict[str, str]]:
-        """Expose selectable project descriptions without host paths or remotes."""
-        return [{"id": project, "description": "；".join(
-                    f"{repo.id}：{repo.description}" for repo in repositories.values())}
-                for project, repositories in sorted(self._projects.items()) if repositories]
+    def local_projects(self) -> list[dict]:
+        """列出创建本地任务时可选的项目及仓库职责。
+
+        Returns:
+            非空项目及其仓库的公开说明，不包含本机路径、远端地址或授权。
+        """
+        return [
+            {
+                "id": project,
+                "description": "；".join(f"{repo.id}：{repo.description}" for repo in repositories.values()),
+                "repositories": [
+                    {"id": repo.id, "role": repo.role, "description": repo.description}
+                    for repo in repositories.values()
+                ],
+            }
+            for project, repositories in sorted(self._projects.items()) if repositories
+        ]

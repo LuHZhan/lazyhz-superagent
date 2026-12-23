@@ -217,7 +217,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             result = app.trace.query(task_id, after=after, limit=limit, related_task_ids=aliases)
             self._json(200, {**result, "taskId": task_id})
             return
-        if self.command == "POST" and path == "/api/tasks" and app.mode == "worker":
+        if self.command == "POST" and path == "/api/tasks" and app.mode in ("worker", "live"):
             data = self._body()
             description = data.get("description", "")
             if not isinstance(description, str) or len(description) > 12_000:

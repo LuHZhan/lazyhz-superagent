@@ -48,7 +48,7 @@ def build_task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "workspaceOperations": WorkspaceDAO.list_recent_operations(db, task_id, limit=30),
         "mergedTaskIds": TaskDAO.list_aliases(db, task_id),
         "pendingInputs": EventDAO.count_ready(db, task_id),
-        "messages": [dict(message) for message in ConversationDAO.list_messages(db, task_id)],
+        "messages": ConversationDAO.messages_with_attachments(db, task_id),
     }
 
 

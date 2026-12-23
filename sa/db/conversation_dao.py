@@ -14,6 +14,57 @@ class ConversationDAO:
         return db.execute("SELECT id,role,text,at FROM messages WHERE task_id=? ORDER BY rowid", (task_id,)).fetchall()
 
     @staticmethod
+    def list_supplements(db: sqlite3.Connection, task_id: str, instruction: str) -> list[dict]:
+        """读取验证输入和工作台判断版本变化所用的补充消息。
+
+        Args:
+            db: 当前事务。
+            task_id: 任务 ID。
+            instruction: 已单独提供的初始指令。
+
+        Returns:
+            按对话顺序排列的补充消息 ID 和正文。
+        """
+        rows = db.execute("""SELECT id AS message_id,text FROM messages
+                             WHERE task_id=? AND role='user' AND text<>? ORDER BY rowid""",
+                          (task_id, instruction))
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def link_attachments(db: sqlite3.Connection, message_id: str, keys: list[str]) -> None:
+        """在新建消息的事务中按顺序关联本次材料。
+
+        Args:
+            db: 当前事务。
+            message_id: 本条用户消息的 ID。
+            keys: 材料入库时生成的去重键。
+        """
+        db.executemany("INSERT INTO message_attachments(message_id,reference_key) VALUES (?,?)",
+                       [(message_id, key) for key in dict.fromkeys(keys)])
+
+    @staticmethod
+    def messages_with_attachments(db: sqlite3.Connection, task_id: str) -> list[dict]:
+        """返回对话及每条消息关联的本任务附件 ID。合并任务后按去重键找目标附件。
+
+        Args:
+            db: 当前事务。
+            task_id: 任务 ID。
+
+        Returns:
+            按发送顺序排列的消息，未记录关联的历史消息不推断附件归属。
+        """
+        messages = {row["id"]: dict(row) for row in ConversationDAO.list_messages(db, task_id)}
+        links = db.execute(
+            """SELECT m.id, a.id FROM messages m
+               JOIN message_attachments l ON m.id=l.message_id
+               JOIN task_attachments a ON a.task_id=m.task_id AND a.reference_key=l.reference_key
+               WHERE m.task_id=? ORDER BY l.rowid""", (task_id,),
+        )
+        for message_id, attachment_id in links:
+            messages[message_id].setdefault("attachmentIds", []).append(attachment_id)
+        return list(messages.values())
+
+    @staticmethod
     def link_thread(db: sqlite3.Connection, task_id: str, source_instance: str, thread_id: str) -> None:
         db.execute("INSERT OR IGNORE INTO threads(task_id,source_instance,thread_id) VALUES (?,?,?)",
                    (task_id, source_instance, thread_id))

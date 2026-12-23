@@ -69,6 +69,7 @@ class TaskService:
         self.trace = trace
         self.timing = TaskTiming()
         self.router = router
+        self.routers_by_source: dict[str, Router] = {}
         self.workers = workers
         self.workspaces = TaskWorkspaces(store, repositories)
         self.verification = None
@@ -106,6 +107,7 @@ class TaskService:
         with self.store.transaction() as db:
             tasks = []
             for row, task in iter_task_views(db):
+                task["projectId"] = self.workspaces.source_projects.get(row["source_instance"])
                 self.workspaces.worker_context(row, task, db)
                 tasks.append(task)
             return tasks
@@ -161,16 +163,18 @@ class TaskService:
                                status="paused" if blocked else "queued", error=blocked)
                 if trigger.criteria_draft:
                     if not isinstance(trigger.criteria_draft, str):
-                        raise ValueError("验收条件应为每行一条的文本")  # noqa: TRY004
+                        raise ValueError("验收条件应为每行一条的文本")
                     items = [{"description": line.strip()} for line in trigger.criteria_draft.splitlines() if line.strip()]
                     verification_records.save_criteria(db, task_id, items)
                 priority = 0
             if not old:
                 if uploads:
-                    self.materials.add_uploads(db, task_id, trigger.attachments, uploads)
+                    keys = self.materials.add_uploads(db, task_id, trigger.attachments, uploads)
                 else:
-                    self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
-                self.store.add_message(db, task_id, "user", trigger.content)
+                    keys = self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
+                message_id = self.store.add_message(db, task_id, "user", trigger.content)
+                if keys:
+                    ConversationDAO.link_attachments(db, message_id, keys)
                 ConversationDAO.link_thread(db, task_id, trigger.source_instance, trigger.thread_id)
                 EventDAO.append_ready(db, task_id, trigger, priority, worker_input)
         if not old:
@@ -230,7 +234,11 @@ class TaskService:
         return task_id
 
     def route_next(self) -> bool:
-        """Dispatch the oldest pending input on the scheduler's single routing thread."""
+        """按任务原始信源分派最早的待处理输入，澄清回复仍使用原 Router。
+
+        Returns:
+            本轮是否处理了待分派的任务。
+        """
         with self.store.transaction() as db:
             task_id = TaskDAO.get_next_routing_id(db)
             if task_id is None:
@@ -242,6 +250,7 @@ class TaskService:
                 messages = ConversationDAO.list_messages(db, task_id)
                 request = replace(original, content="\n".join(m["role"] + "：" + m["text"] for m in messages))
             candidates = TaskDAO.list_routing_candidates(db, task_id, original)
+        router = self.routers_by_source.get(original.source, self.router)
         started = monotonic()
         routing_id = identifier()
         routed_event = json.loads(events[-1]["data"])
@@ -249,11 +258,11 @@ class TaskService:
                             source_instance=routed_event["source_instance"], event_id=routed_event["event_id"])
         safe_emit(self.trace, "router.started", component="router", task_id=task_id, run_id=routing_id,
                   data={"instruction": request.content, "title": request.title, "candidates": candidates,
-                        "backend": type(self.router).__name__})
+                        "backend": type(router).__name__})
         try:
-            observed = getattr(type(self.router), "route_observed", None)
-            decision = (observed(self.router, request, candidates, self.trace, task_id) if callable(observed)
-                        else self.router.route(request, candidates))
+            observed = getattr(type(router), "route_observed", None)
+            decision = (observed(router, request, candidates, self.trace, task_id) if callable(observed)
+                        else router.route(request, candidates))
             if decision.action not in {"new", "existing", "clarify"}:
                 raise ValueError("Router 返回了无效的任务分派")
             if decision.action == "existing" and decision.task_id not in {c["id"] for c in candidates}:

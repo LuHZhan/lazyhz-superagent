@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS task_messages ON messages(task_id);
+CREATE TABLE IF NOT EXISTS message_attachments (
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    reference_key TEXT NOT NULL,
+    PRIMARY KEY(message_id, reference_key)
+);
 CREATE TABLE IF NOT EXISTS repository_requests (
     task_id TEXT NOT NULL REFERENCES tasks(id), repo_id TEXT NOT NULL,
     reason TEXT NOT NULL, status TEXT NOT NULL, config TEXT NOT NULL,

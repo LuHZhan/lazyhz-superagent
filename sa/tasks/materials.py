@@ -80,7 +80,7 @@ class TaskMaterials:
                  "sha256": hashlib.sha256(content).hexdigest()} for name, _, content in uploads]
 
     @staticmethod
-    def add_uploads(db: sqlite3.Connection, task_id: str, refs: list[dict], uploads: list[LocalImage]) -> None:
+    def add_uploads(db: sqlite3.Connection, task_id: str, refs: list[dict], uploads: list[LocalImage]) -> list[str]:
         """去重并保存本地图片，已存在的图片不重复占用配额。
 
         Args:
@@ -89,15 +89,20 @@ class TaskMaterials:
             refs: 与上传图片逐一对应的引用。
             uploads: 已校验的文件名、类型和图片内容。
 
+        Returns:
+            本条消息实际引用的附件键，包含已经在任务中保存的图片。
+
         Raises:
             ValueError: 引用数量不匹配或新增图片会超出任务配额。
         """
         rows = AttachmentDAO.list_sizes(db, task_id)
         keys = {row["reference_key"] for row in rows}
         total = sum(row["size"] or 0 for row in rows)
+        linked = []
         for reference, (name, mime, content) in zip(refs, uploads, strict=True):
             ref = json.dumps(reference, ensure_ascii=False, sort_keys=True)
             key = "upload:" + hashlib.sha256(ref.encode()).hexdigest()
+            linked.append(key)
             if key in keys:
                 continue
             if len(keys) >= MAX_ATTACHMENTS or total + len(content) > MAX_TASK_BYTES:
@@ -105,9 +110,10 @@ class TaskMaterials:
             AttachmentDAO.insert_upload(db, task_id, key, ref, name, mime, content)
             keys.add(key)
             total += len(content)
+        return linked
 
     @staticmethod
-    def add(db: sqlite3.Connection, task_id: str, instance: str, references: list[dict]) -> None:
+    def add(db: sqlite3.Connection, task_id: str, instance: str, references: list[dict]) -> list[str]:
         """登记信源附件，对重复引用仅重试之前失败的读取。
 
         Args:
@@ -116,12 +122,16 @@ class TaskMaterials:
             instance: 信源实例标识。
             references: 由已配置信源提供的附件引用。
 
+        Returns:
+            这条消息引用的附件键，保留信源顺序。
+
         Raises:
             TypeError: 附件引用不是对象。
         """
         existing = AttachmentDAO.list_keys(db, task_id)
         count = len(existing)
         keys = set(existing)
+        linked = []
         for reference in references:
             # 输入只来自已配置的信源，不接受浏览器指定下载地址。
             if not isinstance(reference, dict):
@@ -132,6 +142,7 @@ class TaskMaterials:
                 identity.append(reference.get("commentId"))
             key = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
             if key in keys:
+                linked.append(key)
                 # 新指令可重试之前未成功的读取；已保存内容保持原快照。
                 AttachmentDAO.retry_failed(db, task_id, key, serialized)
                 continue
@@ -141,12 +152,15 @@ class TaskMaterials:
                         db, task_id, instance, "overflow", "{}", "其余附件", "file", "unsupported",
                         "单个任务最多自动读取 8 个附件，其余材料尚未读取",
                     )
+                linked.append("overflow")
                 break
             name = str(reference.get("name") or "附件")[:240]
             kind = "image" if reference.get("kind") == "image" else "file"
             AttachmentDAO.insert_reference(db, task_id, instance, key, serialized, name, kind, "pending")
             keys.add(key)
+            linked.append(key)
             count += 1
+        return linked
 
     @staticmethod
     def view(db: sqlite3.Connection, task_id: str) -> list[dict]:
