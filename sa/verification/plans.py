@@ -13,7 +13,7 @@ import tomlkit
 
 from ..db import verification_dao
 from ..repositories.catalog import RepositoryCatalog
-from . import resources, skill_files
+from . import mumu, resources, skill_files
 from .protocol import (
     KEY,
     ROLES,
@@ -330,3 +330,114 @@ class RepositoryPlans:
                 resources.save(self.root.parent / "environments.toml", request,
                                catalog=self.workspace.executor.catalog if self.workspace and kind == "environments" else None)
         return self.inventory()
+
+    def preview_resources(self, steps):
+        """只读检查节点资源，返回当前需排队的设备名，不启动 Docker 或模拟器。
+
+        Args:
+            steps: 已按启动规则解析的方案节点。
+
+        Returns:
+            方案引用且已被占用的设备 ID。
+        """
+        check(self.workspace is not None, "当前未配置测试执行环境")
+        catalog = self.workspace.executor.catalog
+        busy = self.busy_instances()
+        waiting = set()
+        for step in steps:
+            try:
+                if "environment" in step:
+                    catalog.get(step["environment"])
+                if step.get("tools"):
+                    runtime = mumu.resolve_resources(self.root.parent, step)
+                    catalog.get(runtime["environment"])
+                    if (runtime["manager"].casefold(), runtime["index"]) in busy:
+                        waiting.add(step["device"])
+            except OSError as exc:
+                raise UnconfiguredStep(step, "无法读取本机测试资源") from exc
+            except ValueError as exc:
+                raise UnconfiguredStep(step, str(exc)) from exc
+        return sorted(waiting)
+
+    def _choice(self, config, key, repo, methods):
+        """逐方案检查，缺少资源时仍允许保存选择和补充说明。"""
+        entry = config["plans"][key]
+        nodes = [config["steps"][node] for node in entry["steps"]]
+        option = {"id": key, "name": entry["name"], "busyDevices": [], "problem": "", "problemNode": None,
+                  "steps": [s.get("name", ROLES[s["role"]]).strip() for s in nodes],
+                  "vacSteps": [i for i, s in enumerate(nodes) if s["role"] == "real_test"]}
+        try:
+            steps = _expand({"plan_id": key}, config, repo, methods, freeze=True)
+            option["busyDevices"] = self.preview_resources(steps)
+        except ValueError as exc:
+            option["problem"] = str(exc)
+            if isinstance(exc, UnconfiguredStep):
+                option["problemNode"] = exc.node_id
+        return option
+
+    def choices(self, project, repositories):
+        """只列任务涉及的仓库，单个文件错误不影响其他仓库。
+
+        Args:
+            project: 任务所属项目。
+            repositories: 本次已授权的仓库。
+
+        Returns:
+            每个仓库的可选方案、默认方案和读取错误。
+        """
+        result = []
+        methods = None
+        for key, repo in repositories.items():
+            item = {"id": key, "plans": [], "default_plan": ""}
+            try:
+                if self._file(key).exists():
+                    if methods is None:
+                        methods = skills(self.root)
+                    config = self._read(project, repo, methods)["config"]
+                    item["default_plan"] = config.get("default_plan", "")
+                    item["plans"] = [
+                        self._choice(config, name, repo, methods)
+                        for name, entry in config["plans"].items() if entry.get("enabled", True)
+                    ]
+            except ValueError as exc:
+                item["error"] = str(exc)
+            result.append(item)
+        return result
+
+    def confirmed_steps(self, project, repositories, steps):
+        """确认范围与启动时都按当前配置重新解析，防止静默替换已选节点。"""
+        frozen = self.resolve(project, repositories, selections(steps), freeze=True)
+        preview = [{k: v for k, v in step.items() if k not in ("instructions", "tools", "vac")} for step in frozen]
+        check(preview == steps, "所选仓库方案已变化，请重新选择并确认")
+        return frozen
+
+    def resolve(self, project, repositories, groups, *, freeze=False):
+        """按确认顺序解析，每个仓库独立调用角色协议。
+
+        Args:
+            project: Task 所属项目。
+            repositories: 任务已获准使用的仓库。
+            groups: 有序的仓库、方案与本次说明。
+            freeze: 启动时冻结指令与工具。
+
+        Returns:
+            带仓库和方案标识的节点列表。
+        """
+        check(isinstance(groups, list), "请选择仓库测试方案")
+        methods = skills(self.root)
+        selected, steps = set(), []
+        for group in groups:
+            check(isinstance(group, dict) and group.keys() <= {"repository_id", "plan_id", "supplement"},
+                  "选择只接受仓库、方案和补充说明")
+            key, name = group.get("repository_id"), group.get("plan_id")
+            check(isinstance(key, str) and key in repositories and key not in selected, "仓库未授权或重复选择")
+            selected.add(key)
+            repo = repositories[key]
+            try:
+                doc = self._read(project, repo, methods)["config"]
+                check(isinstance(name, str) and name in doc["plans"] and doc["plans"][name].get("enabled", True),
+                      "方案不存在或已停用")
+                steps.extend(_expand(group, doc, repo, methods, freeze=freeze))
+            except ValueError as exc:
+                raise ValueError(f"{key} / {name} · {exc}") from exc
+        return steps

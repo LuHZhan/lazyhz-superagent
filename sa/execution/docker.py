@@ -259,15 +259,30 @@ class DockerExecutor:
         self._check(self._run(["container", "rm", "--force", info["Id"]]), "回收任务容器")
         return True
 
-    def _ensure(self, task_id: str, environment_id: str, mounts: list[WorkspaceMount]) -> tuple[str, Environment]:
-        environment = self.catalog.get(environment_id)
-        checked = self._mounts(mounts)
-        image_result = self._run(["image", "inspect", "--format", "{{.Id}}", environment.image])
+    def image_id(self, image: str) -> str:
+        """解析本地镜像，不自动拉取。
+
+        Args:
+            image: 环境登记的镜像名。
+
+        Returns:
+            不可变的镜像 ID。
+
+        Raises:
+            BackendError: 本地镜像不可用。
+        """
+        image_result = self._run(["image", "inspect", "--format", "{{.Id}}", image])
         if image_result.code:
-            raise BackendError(f"本机缺少或无法读取镜像 {environment.image}；请先准备镜像并确认 Docker 正常，SA 不会自动拉取")
+            raise BackendError(f"本机缺少或无法读取镜像 {image}；请先准备镜像并确认 Docker 正常，SA 不会自动拉取")
         image_id = self._check(image_result, "核对镜像")
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
             raise BackendError("无法取得固定的 Docker image ID")
+        return image_id
+
+    def _ensure(self, task_id: str, environment_id: str, mounts: list[WorkspaceMount]) -> tuple[str, Environment]:
+        environment = self.catalog.get(environment_id)
+        checked = self._mounts(mounts)
+        image_id = self.image_id(environment.image)
         spec = {"taskId": task_id, "environmentId": environment_id, "imageId": image_id,
                 "profile": asdict(environment), "mounts": checked}
         spec["fingerprint"] = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()

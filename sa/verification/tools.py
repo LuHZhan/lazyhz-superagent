@@ -26,9 +26,16 @@ REQUEST_TIMEOUT = 90
 class Device:
     """一个安装配置一台专用模拟器，按完整阶段互斥。"""
 
-    def __init__(self, serial):
+    def __init__(self, serial, server_port=None):
+        """绑定设备和 ADB 服务。
+
+        Args:
+            serial: 已授权的设备序列号。
+            server_port: 仓库设备专用 ADB 端口。
+        """
         self.serial = serial
-        self.lock = threading.Lock()
+        self.adb = ["adb", "-P", str(server_port)] if server_port else ["adb"]
+        self.verify = None
 
     def call(self, name: str, args: dict, *, timeout: float = 20) -> str | bytes | bool:
         """仅向显式登记的设备发送固定 ADB 命令。
@@ -44,7 +51,9 @@ class Device:
         Raises:
             ValueError: 未配置设备、调用中断或回执无效。
         """
-        check(self.serial, "未配置专用测试设备 SA_VERIFY_ADB_SERIAL")
+        check(self.serial, "请检查仓库方案的设备连接")
+        if self.verify:
+            self.verify()
         commands = {
             "device_status": ["get-state"],
             "device_screenshot": ["exec-out", "screencap", "-p"],
@@ -60,7 +69,7 @@ class Device:
                   "仅支持点击、滑动和返回")
             commands[name] = ["shell", "input", *(["keyevent", "4"] if action == "back" else [action, *map(str, points)])]
         try:
-            output = subprocess.run(["adb", "-s", self.serial, *commands[name]], timeout=min(timeout, 20),
+            output = subprocess.run([*self.adb, "-s", self.serial, *commands[name]], timeout=min(timeout, 20),
                                     capture_output=True, check=True).stdout
         except subprocess.TimeoutExpired:
             raise ValueError("设备操作超时，禁止重放本次手势") from None
