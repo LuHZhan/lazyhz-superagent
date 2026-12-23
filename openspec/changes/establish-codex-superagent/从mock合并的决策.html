@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>从mock合并的决策</title>
+<style>
+:root{--bg:#f6f7fa;--paper:#fff;--ink:#17243d;--hint:#52647d;--line:#dde4ee;--blue:#3557dc;--soft:#eaf0ff;--good:#10755d;--ok:#e3f5ed;--warn:#945506;--wait:#fff1db;--alt:#6751a5;--purple:#f0ecff}
+@media(prefers-color-scheme:dark){:root{--bg:#10151c;--paper:#191f29;--ink:#ebf1ff;--hint:#b0bdd3;--line:#343f51;--blue:#9cb5ff;--soft:#223356;--good:#74dcbe;--ok:#163a34;--warn:#ffd593;--wait:#41301b;--alt:#d0bbff;--purple:#352a4c}}
+*{box-sizing:border-box}html{scroll-padding-top:20px}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.78 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+a{color:var(--blue);text-underline-offset:4px}button,a{font:inherit}button{color:inherit;cursor:pointer}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+header{padding:20px 5vw;background:var(--paper);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;font-size:14px}
+header b{font-size:16px}header span{color:var(--hint)}header a{margin-left:auto;text-decoration:none}.mark{background:#435ff0;color:#fff;width:30px;height:30px;border-radius:9px;display:grid;place-items:center}
+main{display:grid;grid-template-columns:180px minmax(0,1fr);gap:clamp(28px,5vw,70px);max-width:1210px;padding:44px 38px 80px;margin:auto}
+aside{position:sticky;top:30px;align-self:start}nav{display:grid;gap:5px}nav a{padding:8px 12px;text-decoration:none;color:var(--hint);border-radius:9px;font-size:14px;font-weight:550}nav a:hover,nav a.on{background:var(--soft);color:var(--blue)}
+aside p,.eyebrow{font-size:12px;font-weight:650;letter-spacing:.1em;color:var(--hint)}aside p{padding-left:12px;margin:0 0 14px}.eyebrow{color:var(--blue)}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(30px,4vw,44px);letter-spacing:-.045em;line-height:1.3;margin:8px 0 12px}h2{font-size:22px;letter-spacing:-.025em;margin-bottom:14px}h3{font-size:17px;line-height:1.55}
+p{color:var(--hint)}p+p{margin-top:8px}strong{color:var(--ink)}.lead{max-width:46em;font-size:16px}
+section+section{margin-top:40px}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:24px 0 0}
+@media(max-width:820px){.pair{grid-template-columns:1fr}}
+article,.sheet{background:var(--paper);border:1px solid var(--line);border-radius:16px;overflow:hidden}article{padding:21px 23px;position:relative}article h3{margin:12px 0 6px;font-size:19px}
+.tag{border-radius:6px;background:var(--ok);color:var(--good);font:600 12px/1.6 system-ui,"Microsoft YaHei",sans-serif;padding:3px 8px;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}.tag:before{content:"";width:6px;height:6px;display:inline-block;border-radius:50%;background:currentColor}.warn{background:var(--wait);color:var(--warn)}.info{color:var(--blue);background:var(--soft)}.future{color:var(--alt);background:var(--purple)}
+.row{padding:19px 24px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start}.row+.row,.row+details,details+details,.sheet>div+details{border-top:1px solid var(--line)}.row p{margin-top:5px}.row>.tag{justify-self:end}
+code{font: .91em/1.65 Consolas,monospace;color:var(--ink);padding:1px 4px;background:var(--bg);border-radius:4px}
+details{padding:14px 24px;font-size:14px}summary{cursor:pointer;color:var(--blue);font-weight:600}details p{margin:10px 0 3px}
+.flow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:13px 0 5px}.flow span{padding:4px 10px;font-size:13px;border-radius:7px;background:var(--soft);color:var(--blue)}.flow i{color:var(--hint);font-style:normal}
+.preview{padding:23px;display:flex;align-items:center;justify-content:space-between;gap:18px;background:linear-gradient(105deg,var(--soft),var(--paper))}
+.node{position:relative;flex:0 1 235px;padding:16px 18px 19px;overflow:hidden;display:grid;gap:8px;border-radius:14px;border:1px solid var(--blue);background:var(--paper)}
+.node span{display:flex;align-items:center;gap:10px;color:var(--blue);font-size:13px}
+.spinner{display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:100%;animation:spin 1.2s linear infinite}
+.bar{position:absolute;bottom:0;left:0;width:100%;height:4px;background:var(--soft)}
+.bar:before{content:"";display:block;width:36%;height:100%;background:var(--blue);animation:sweep 1.6s ease-in-out infinite alternate}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes sweep{to{transform:translateX(177%)}}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}button{border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:5px 13px;font-size:14px}
+button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent}.note{font-size:13px}#decision article{border-left:4px solid var(--good)}footer{margin-top:36px;font-size:13px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+@media(min-width:861px){aside{max-height:calc(100dvh - 60px);overflow-y:auto;scrollbar-width:thin}}
+@media(max-width:860px){main{display:block;padding:22px 5vw 50px}aside{position:static;margin-bottom:27px}aside p{display:none}nav{display:flex;flex-wrap:wrap;gap:4px}nav a{padding:6px 9px}}
+@media(max-width:620px){.pair{grid-template-columns:1fr}header span{display:none}header{padding:14px 5vw}header b{font-size:14px}.row,article,details,.preview{padding:16px}.row{display:flex;flex-direction:column-reverse;gap:7px}.preview{display:grid}.node{width:100%}h2{font-size:20px}.lead,body{font-size:14px}section+section{margin-top:29px}article h3{font-size:17px}}
+@media(prefers-reduced-motion:reduce){.spinner,.bar:before{animation:none}.actions{display:none}}
+@media print{header,aside,.actions{display:none}main{display:block;padding:0}.sheet{overflow:visible}.row,article{break-inside:avoid}body{background:white;color:black;font-size:11pt}}
+</style>
+</head>
+<body>
+<header><div class="mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2 22 7v10l-10 5-10-5V7zM2 7l10 5 10-5M12 12v10M7 4.5l10 5v5"/></svg></div><b>LazyHz SuperAgent</b><span> /　工作台</span><a href="../../../public/mock/verification-workbench.html">打开原型 ↗</a></header>
+<main>
+<aside><p>决策记录 · 首版</p><nav aria-label="本文目录">
+<a href="#summary" class="on">二十五项决策</a><a href="#workbench">工作台与任务</a><a href="#test">测试与完成判定</a><a href="#device">Docker 与 MuMu</a><a href="#motion">旋转与加载</a><a href="#checks">验证记录</a><a href="#decision">失败举证</a><a href="#preparation">MuMu 前置清理</a><a href="#installation">MuMu 安装目录</a><a href="#environment">Docker 环境权限</a><a href="#skill">Skill 授权</a><a href="#repo-settings">仓库设置只读</a><a href="#no-plan">新任务先选方案</a><a href="#legacy-device">旧计划与真实测试</a><a href="#custom-device">跨节点设备会话</a><a href="#failed-run">执行异常与重新验证</a><a href="#chat-reply">Chat 回复操作</a><a href="#chat-images">Chat 图片上传</a><a href="#task-project">创建任务与仓库职责</a>
+<a href="#task-number">任务自动编号</a>
+<a href="#issue-status">缺陷关闭状态</a>
+<a href="#current-task">返回当前任务</a>
+<a href="#new-task">统一新建任务</a>
+<a href="#toml-preview">TOML 只读预览</a>
+<a href="#inbox-sources">收件箱信源</a>
+<a href="#live-local">live 双入口</a>
+<a href="#human-review">人工验收范围</a>
+<a href="#task-criteria">任务级验收清单</a>
+<a href="#custom-evidence">自定义 Agent 独立举证</a>
+</nav></aside>
+<div>
+<section id="summary">
+<div class="eyebrow">工作台原型 → 正式前后端</div>
+<h1>从mock合并的决策</h1>
+<p class="lead">同一个任务可以验证多个仓库。每组使用自己的代码版本和测试方案，轮到需要设备的节点时才占用 MuMu。</p>
+<div class="pair">
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 按仓库分组串行</h3><p>先跑完一个仓库的全部节点，再进入下一个仓库。不同仓库的提交和证据分开保存，最后按同一份验收清单汇总。</p></article>
+<article><span class="tag warn">已确认 · 待实机联调</span><h3>方案 A · 复用预装客户端</h3><p>用户准备 Android Dev Client。SA 为当前任务启动独立 Metro，确认 MuMu 加载本轮代码后才开放操作。原生依赖变化时由用户换包。</p></article>
+<article><span class="tag">已确认 · 首版</span><h3>方案 A · 失败可用现场证据</h3><p>通过必须引用 VaC 通过报告。发现可见缺陷时，可用本次截图、界面树或日志说明失败。<a href="#decision">查看判定规则</a></p></article>
+<article><span class="tag">已确认 · 替身测试通过</span><h3>方案 A · 只重启目标应用</h3><p>每轮回收 SA 残留连接，保留登录、缓存和本地数据库。准备失败会终止本轮。<a href="#preparation">查看清理范围</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 选择本机 MuMu 安装</h3><p>SA 查找 Windows 已安装和本机已登记的 MuMu。工作台只提交选项 ID，不接受手填程序路径。<a href="#installation">查看登记方式</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 开发环境只读，测试可复制配置</h3><p>测试可以沿用开发环境。要换镜像或调整配额，先复制为测试专用环境，再由节点或 Metro 选用。<a href="#environment">查看示例</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 B · 从工作台创建真实测试 Skill</h3><p>在页面填写应用、控件、动作和测试说明，预览授权后再保存。不需要事先准备本机模板。<a href="#skill">查看授权方式</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>仓库设置全部只读</h3><p>测试直接沿用仓库设置的基线分支、默认 Docker 环境和测试写入范围。页面可查看生效值，不能改写仓库配置。<a href="#repo-settings">查看写入范围</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 新任务先选仓库方案</h3><p>仓库还没有可用方案时，Test 显示「暂无测试方案」，可前往仓库创建。以后同一仓库的任务都可以复用。<a href="#no-plan">查看规则</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 真实测试须用仓库方案</h3><p>旧版独立计划可以继续跑编码测试。真实测试须由 SA 核对设备加载的代码版本，不能再直连旧设备。<a href="#legacy-device">查看旧计划如何切换</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>相邻节点共用设备会话</h3><p>真实测试结束后，视觉比对可直接截取当前页面。设备工具由每个 Skill 分别声明。<a href="#custom-device">查看交接与授权</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>执行异常结束整轮验证</h3><p>记录故障、释放资源，保留原始证据。重新验证从首个编码测试开始。<a href="#failed-run">查看失败处理</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>Chat 不提供重新生成回复</h3><p>保留原回复和复制操作。需要解释或继续处理时，在输入框发送后续指令。<a href="#chat-reply">查看原因</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · Chat 只上传图片</h3><p>支持选择图片和粘贴截图。日志或其他文字可以直接粘贴到输入框。<a href="#chat-images">查看上传限制</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 创建任务时选择项目</h3><p>显示项目中的仓库及职责。Worker 按需申请仓库，SA 核对权限。<a href="#task-project">查看授权与测试范围</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 本地任务自动编号</h3><p>快速创建和详细创建都由系统分配编号。外部信源仍保留原单号。<a href="#task-number">查看编号规则</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 缺陷状态跟随 CODING</h3><p>在 CODING 关闭或重新打开缺陷。工作台取消审批只收起弹窗。<a href="#issue-status">查看同步规则</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 B · 返回上次查看的标签</h3><p>从工作台点击「当前任务」，继续查看该任务的 Chat、Test 或 Trace。<a href="#current-task">查看返回规则</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 统一新建普通任务</h3><p>在 Test 点击侧栏「新建」，也会先创建普通任务，等开发交接后再测试。<a href="#new-task">查看创建流程</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · TOML 只读预览</h3><p>通过表单修改方案与节点，明确勾选后才同步共用节点。<a href="#toml-preview">查看修改范围</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 只显示已接入的信源</h3><p>收件箱保留多信源筛选。GitHub、Slack 和邮件只在原型中演示。<a href="#inbox-sources">查看展示规则</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · live 同时支持两种来源</h3><p>在同一工作台审批 CODING 缺陷或新建本地任务。SA 根据任务来源选择 Router。<a href="#live-local">查看分派规则</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 人工验收要选实测项</h3><p>至少勾选一项并写明依据，才能提交通过或未通过。<a href="#human-review">查看例子</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 A · 一个任务共用一份验收清单</h3><p>验收项不绑定仓库。各组分别举证，SA 按验收项编号汇总。<a href="#task-criteria">查看多仓库示例</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 B · 自定义 Agent 可独立举证</h3><p>专项检查可单独判定，不增加验收项覆盖数。<a href="#custom-evidence">查看视觉比对示例</a></p></article>
+</div>
+</section>
+<section id="workbench"><h2>工作台与任务</h2><div class="sheet">
+<div class="row"><div><h3>从一个入口继续任务</h3><p>工作台保留本地任务与 CODING 缺陷入口。创建或批准时可填验收条件，批量审批仍逐项处理。任务内统一按 <strong>Chat → Test → Trace</strong> 排列。关闭 Trace 时隐藏对应入口，测试可以照常执行。</p></div><span class="tag">已接入</span></div>
+<div class="row"><div><h3>Chat 负责对话，Test 负责验收</h3><p>聊天主栏去掉整块白底，保留底部输入框、图片附件和任务材料。侧栏展示真实节点进度，等待人工时可以直接前往验收。编码交接后仍要核对方案、版本和验收清单。</p></div><span class="tag">已接入</span></div>
+<div class="row"><div><h3>方案放在仓库，选择留在任务</h3><p>在 SA 管理方案、复制、停用或设为默认。列表只显示名称和状态，节点顺序在右侧查看。修改共用节点默认只改当前方案，明确勾选才同步。任务补充说明只影响当次选择。</p></div><span class="tag">已接入</span></div>
+<div class="row"><div><h3>从引用进入测试资源</h3><p>点击默认环境、服务、设备或 Skill 查看详情和引用。测试专用环境、MuMu 设备和 Metro 服务可以登记、编辑和停用。开发默认环境可复制。Skill 可在资源页维护，也可在节点编辑器中新建。</p></div><span class="tag">已实现</span></div>
+<details><summary>查看配置关联和实现位置</summary><p><code>.sa/repositories.toml</code> 登记仓库与写入范围。<code>.sa/verification-plans/&lt;仓库 ID&gt;.toml</code> 保存节点和有序方案。</p>
+<p>节点的 <code>service</code> 引用服务，服务的 <code>environment</code> 引用环境，环境的 <code>image</code> 指定镜像。设备与服务均在 <code>.sa/environments.toml</code> 登记。<code>skill</code> 对应 <code>.sa/verification-skills/&lt;ID&gt;/SKILL.md</code>。</p>
+<p><a href="../../../public/repository-plans.js">方案界面</a> · <a href="../../../sa/verification/plans.py">仓库方案解析</a> · <a href="repository-verification-plans/overview.human.html#implementation">TOML 示例</a></p></details>
+</div></section>
+<section id="test"><h2>测试与完成判定</h2><div class="sheet">
+<div class="row"><div><h3>每个仓库选零或一套，按确认顺序执行</h3><p>未选择的仓库明确标为未测试。每组只接收本仓库的工作区、改动和组内交接。某组失败时停止后续执行。首版没有跨仓库联合测试。</p>
+<div class="flow" aria-label="多仓库顺序示例"><span>App · 编码测试</span><i>→</i><span>App · 真实测试</span><i>→</i><span>Web · 编码测试</span><i>→</i><span>汇总验收项</span></div></div><span class="tag info">已确认</span></div>
+<div class="row"><div><h3>每组从编码测试开始</h3><p>真实测试、自定义 Agent 和人工验收按方案选用。SA 用有序列表串行调度，独立会话通过结果、描述、证据和产物交接。长产物保留原文，提供摘要。人工结论由本人提交。</p></div><span class="tag">已实现</span></div>
+<div class="row"><div><h3>使用实际受测 commit</h3><p>开发最后一步先提交。编码测试可通过专用工具补测，提交后只更新本仓库的受测版本，旧版本的执行结果不能替代本轮证据。以 castloop-app 为例，可写范围限于 <code>__tests__/**</code> 和 <code>tests/**</code>。需要节点开启写入，且不能存在明确的拒绝授权。</p></div><span class="tag">已实现</span></div>
+<div class="row"><div><h3>把一次回复、开发、验证和交付分开</h3><p>Turn 结束只表示本轮执行结束。开发完成需要提交并交接。验证完成要求所选节点全部通过且已确认的验收项有证据覆盖。交付完成还要有对应的平台回执。MR 由本人 Review，禁止自动合并。</p></div><span class="tag info">已确认</span></div>
+<details><summary>遇到失败、待定或异常时如何处理</summary>
+<p><strong>业务失败</strong>　观察与预期不符，停止验证，保留依据。由用户决定是否返工。</p>
+<p><strong>待定</strong>　证据不足以判断时说明原因、已有依据与继续条件。补充说明后开启新一轮。</p>
+<p><strong>等待人工</strong>　等待提交结论。<strong>执行异常</strong>　设备断开、版本不符或返回无效时本轮验证失败，排障后从编码测试重新验证。</p>
+<p><strong>覆盖不足</strong>　只核对用户确认的验收项 ID。仍有遗漏时列出缺项，不能显示验证完成。</p>
+<p><a href="../../../GLOSSARY.md">术语</a> · <a href="../../../sa/verification/engine.py">串行调度</a> · <a href="../../../sa/db/verification_dao.py">记录与判定</a></p></details>
+</div></section>
+<section id="device"><h2>Docker 与 MuMu</h2><div class="sheet">
+<div class="row"><div><h3>任务独享服务，设备按实例排队</h3><p>SA 用本仓库的受测提交启动离线 Metro。MuMu 通过 ADB 反向转发连接宿主回环端口，宿主只转发到当前容器内的 Metro。Agent 可用的手势和读取能力由 Skill 与 SA 限定。</p>
+<div class="flow"><span>MuMu · 8081</span><i>→</i><span>本机 · 动态端口</span><i>→</i><span>独立 Metro · 8081</span></div></div><span class="tag warn">待实机联调</span></div>
+<div class="row"><div><h3>确认设备实际加载了本轮代码</h3><p>SA 在容器临时副本注入 commit 和本轮随机标记。核对应用包名、版本和前台进程后，必须收到该进程的完整标记。只看到旧日志或 Metro 就绪不能放行。版本回执和业务核验报告分别保存。</p></div><span class="tag warn">待实机联调</span></div>
+<div class="row"><div><h3>保留本机已有的连接</h3><p>端口冲突即停止。成功、异常或中止后，只回收端口对仍匹配的本轮转发和对应容器。SA 重启时依据本机记录重试回收，不重置全局 ADB，也不关闭模拟器。</p></div><span class="tag">替身测试通过</span></div>
+<details><summary>为什么需要手工准备 APK</summary><p>Metro 分发 JavaScript。Android 原生模块、插件、配置或依赖变化时，需用户提供兼容客户端。更新设备登记的 <code>native_commit</code> 和 <code>apk_sha256</code> 后，SA 比对来源与设备上的单 APK 摘要。首版不负责构建或安装。</p><p>当前适配 npm、静态 app.json 和项目内 JS/TS 入口。详见 <a href="../../../sa/verification/mumu.py">设备会话</a>、<a href="../../../sa/verification/metro.py">离线转发</a> 和 <a href="repository-verification-plans/implementation.ai.md">技术说明</a>。</p>
+<p>技术参考　<a href="https://docs.expo.dev/eas-update/expo-dev-client/">Expo 开发客户端链接</a> · <a href="https://docs.expo.dev/more/expo-cli/">Expo CLI</a> · <a href="https://docs.docker.com/engine/network/port-publishing/">Docker 端口发布</a></p></details>
+</div></section>
+<section id="motion"><h2>旋转与加载</h2><div class="sheet">
+<div class="preview">
+<div class="node"><b>真实测试</b><span><i class="spinner" aria-hidden="true"></i><span id="motionState" aria-live="polite">执行中 · 1×</span></span><i class="bar" aria-hidden="true"></i></div>
+<div><strong>动画对照演示</strong><p class="note">仅演示速度变化，不会发起测试。</p>
+<div class="actions"><button data-rate="1" aria-pressed="true">1×</button><button data-rate="2" aria-pressed="false">2×</button><button id="pause">暂停</button></div></div>
+</div>
+<div class="row"><div><h3>Mock 的 2× 倍速</h3><p>节点右上角、流程底部和核验步骤的旋转图标与连线动画随演示倍速更新。进度条按模拟已用时间与总时长绘制。更新状态时保留节点，避免动画回到起点或双击失效。</p></div><span class="tag info">原型行为</span></div>
+<div class="row"><div><h3>正式版显示真实耗时</h3><p>由后端状态驱动旋转和加载条。无法估算完成时间时，加载条往返移动。节点通过后变为完整绿条。轮询不替换未变的节点，双击可以看配置。系统开启减少动态效果时只保留静态状态。</p></div><span class="tag">已接入</span></div>
+<details><summary>查看动画对应的实现</summary><p>原型的 <code>syncSpeed</code> 和 <code>paintProgress</code> 负责倍速与进度。正式版的 <a href="../../../public/verification.js">buildTrack 与 render</a> 保留节点和状态图标，<a href="../../../public/verification.css">spin 与 sweep</a> 控制等待动画。正式页面不提供演示倍速。</p></details>
+</div></section>
+<section id="checks"><h2>验证记录</h2><div class="sheet">
+<div class="row"><div><h3>首版本地回归</h3><p>工作台与 Trace 前端 99 项通过。SA 主测试集 428 项通过、5 项跳过，Trace 扩展另有 23 项通过。浏览器回归使用临时任务。真实 Codex、项目 Metro 和 MuMu 的联合验收仍待完成。</p></div><span class="tag">本地回归</span></div>
+<div class="row"><div><h3>方案选择与人工验收</h3><p>在临时 SA 中用 Edge 检查仓库顺序、缺少 Skill、设备排队提示、未测试仓库和版本确认。用设备替身核对 VaC 报告与全链覆盖。Mock 和正式 Test 都会拦截漏选和空白依据，正式页面提交后刷新仍能查看人工记录。<a href="#human-review">决策 23</a></p></div><span class="tag">临时环境通过</span></div>
+<div class="row"><div><h3>live 同时接收 CODING 和本地任务</h3><p>用 Edge 在临时工作台新建两项本地任务，审批一项 CODING 缺陷。只有 CODING 调用了 DeepSeek Router 的测试替身。已核对项目范围、信源筛选、验收草稿、窄屏提交和 Trace 分派记录。</p><p>后端回归覆盖重启续办、路由澄清和重复提交。Python 通过 423 项，跳过 1 项 POSIX 和 4 项 Docker 测试。前端通过 93 项。Ruff 0.17.8 检查涉及的 8 个 Python 文件通过。未调用真实账号。<a href="#live-local">决策 22</a></p></div><span class="tag">临时环境通过</span></div>
+<div class="row"><div><h3>工作台、Chat 与 Trace 回看同一任务</h3><p>临时 SA 中，首轮 api 通过、app 超时，工作台将任务归到失败。重新验证两个仓库都通过后，从 Trace 打开首轮异常，仍能看到当时的 app 节点。再从 Chat 进入 Test，显示最新结果。Edge 已检查仓库筛选和跨轮跳转，查看记录没有触发执行。</p><p>Chat 只在有明确关联的消息下显示附件。已验证同一张图片跨轮复用和重启回读。旧消息缺少关联时，可在「任务材料」中查看。</p></div><span class="tag">临时环境通过</span></div>
+<div class="row"><div><h3>执行异常与重新验证</h3><p>用两个临时仓库模拟 API 通过、App 超时。本轮立即失败。重新验证后按 API → App 完整执行，上一轮仍可查看。Edge 也已验证截图故障和待定补充后的重新验证。测试使用本地 Docker、临时 Git 仓库、模拟的 Codex App Server 和设备替身。</p><p><a href="#failed-run">决策 12</a> · <a href="../../../tests/test_repository_plans.py">多仓库回归</a> · <a href="../../../tests/test_verification.py">超时、中断与恢复</a></p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>真实测试只走仓库方案</h3><p>临时 SA 和设备替身已验证旧计划无法直接启动真实测试。即使已经配置了 Skill 和设备序列号，旧入口也会停止。升级前排队的节点不能直连，不会发出设备命令。</p><p>Edge 已验证中止旧验证后仍可回看证据、取消替换保留原配置、删除真实测试后可运行编码测试。仓库方案使用设备替身完成了版本核对与 VaC 报告流程。尚未在本机 MuMu 上运行实际业务。</p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>真实测试交给视觉比对</h3><p>Edge 已验证新建自定义 Skill、勾选截图、沿用设备并刷新回读。设备替身验证了只加载一次应用、分开保存证据、拒绝未授权的界面树调用，以及取消或截图失败后释放设备。重新验证时从编码测试开始。尚未连接真实 MuMu 验收。</p></div><span class="tag">替身通过</span></div>
+<div class="row"><div><h3>从空任务选用仓库方案</h3><p>在临时 SA 中用 Edge 验证创建方案、返回 Test、手动选择、跳过和重新应用。多仓库任务可只选择其中一个仓库，往返配置页后保留未保存的验收清单。独立页也可跳到指定仓库。以上操作均未启动测试。</p><p>旧计划从 Test 或仓库页取消替换后，原节点均保留。已验证旧计划必须由用户开启命令，以及新方案关闭写入后仍保留命令执行权限。</p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>仓库设置只读</h3><p>Edge 已验证正式页和 Mock 的只读预览。打开仓库设置、查看 TOML 和跳转默认环境都没有发送写入请求。仓库方案回归覆盖方案、节点、任务尝试改写仓库设置的情况。</p><p>Edge 另已验证无写入目录时节点只读，以及配置锁定、模拟器占用和释放后的状态。使用临时 SA 和设备替身，未启动真实模拟器。Python 106 项中通过 105 项，Windows 跳过 1 项 POSIX 测试。前端通过 25 项。</p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>从页面新建 Skill 到生成 VaC 报告</h3><p>在临时 SA 中用 Edge 新建真实测试 Skill，绑定弹层和遮罩，保存到方案。刷新后重新启用该 Skill，执行端使用设备替身完成核验并生成报告。另已验证从节点新建、保留补充说明、坐标校验及自定义 Agent。</p><p>相关 Python 测试共 105 项，通过 104 项。Windows 跳过 1 项依赖 POSIX 的测试。前端 25 项通过，Ruff 0.17.8 检查本次修改的 7 个 Python 文件通过。未修改日常使用的 SA 配置。</p></div><span class="tag">替身测试通过</span></div>
+<div class="row"><div><h3>Docker 环境复制与隔离</h3><p>第六项相关 Python 回归 78 项，77 项通过。Windows 跳过 1 项依赖 POSIX 的文件操作测试。前端通过 25 项。Ruff 0.17.8 检查当时涉及的 6 个 Python 文件通过。</p><p>Edge 已验证开发环境只读、复制、切换节点与 Metro、停用和重新启用。临时 SA 用本机镜像运行了测试副本，容器实测 0.5 核、256 MB，开发环境保持不变。示例只验证编码回归，缺少 AC-2 的界面证据，系统按预期阻止整体验证通过。</p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>工作台与验证服务早期回归</h3><p>当时 Python 回归共 104 项，103 项通过，Windows 跳过 1 项。全仓 Ruff 有 139 条既有报告，详见下方记录。</p></div><span class="tag">历史记录</span></div>
+<div class="row"><div><h3>浏览器交互</h3><p>在临时 SA 和 Git 仓库上用 Edge 检查方案新建、复制和独立编辑，资源跳转，应用与取消选择，启动和中止。双击运行节点查看配置后，跨过轮询周期，旋转计时仍连续。</p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>从验收项回看证据</h3><p>用临时任务和设备替身在 Edge 中核对三种结果。弹层未关闭时，界面区分动作已完成与验收未通过。只有界面树时，直接展示预期和实测。设备断开时，保留已执行的动作和异常信息，不生成业务判定。</p><p>从 Trace 打开 VaC 报告，Test 会选中原轮次、节点和验收项，可切回全部核验记录。另起一轮再中止后，仍可只读查看上一轮的 AC-2，当前轮次保持中止。</p></div><span class="tag">已验证</span></div>
+<div class="row"><div><h3>专项检查和任务验收分开统计</h3><p>在临时工作台中用 Edge 核对视觉比对的独立证据、原件链接和覆盖数。设备替身验证了专项检查失败时中断本轮。另用漏测任务验证从 Chat 进入 Test 查看未覆盖项。</p></div><span class="tag">替身验证通过</span></div>
+<div class="row"><div><h3>实机验收仍缺什么</h3><p>已只读核对本机 MuMu 0 号实例。设备授权、版本标记、取消和回收使用测试替身，转发测试使用本机 TCP。</p><p>本机 SA 目前只登记了 Python 镜像，castloop-app 已配置测试写入目录。还需准备能运行项目 Metro 的 Linux 镜像、使用真实控件标识的 Skill 和仓库测试方案，并确认 MuMu 已安装匹配的 Dev Client。</p></div><span class="tag warn">待实机联调</span></div>
+<details><summary>回归中修复的问题与剩余检查项</summary><p>Trace 测试启动 Demo 时出现 <code>AttributeError: 'NoneType' object has no attribute 'executor'</code>。Demo 没有 Docker 工作区，初始化时直接读取执行器会中断启动。现在只对具备 Docker 执行器的工作区执行资源恢复，原有 Trace 启动和重启用例复测通过。</p>
+<p>本次修改涉及的文件仍有两类已有的 Ruff 提示。<code>tests/test_verification.py</code> 中的 <code>C408</code> 建议用字典字面量。<code>sa/workers/codex.py</code> 中的 <code>S110</code> 提醒检查两个静默忽略异常的清理分支。与仓库原版本对照，这两类提示的数量没有增加。</p>
+<p><a href="../../../tests/test_metro.py">设备与转发测试</a> · <a href="../../../tests/test_repository_plans.py">仓库方案测试</a> · <a href="../../../tests/test_verification_evidence.py">失败举证测试</a> · <a href="../../../tests/workbench_frontend.test.mjs">前端回归</a></p></details>
+</div></section>
+<section id="decision"><h2>真实测试如何举证</h2>
+<article><span class="tag">已确认 · 方案 A</span>
+<h3>通过要有 VaC 报告，失败也可用现场证据</h3>
+<p><strong>通过</strong>　已测的每个验收项都要引用对应的 VaC 通过报告。本次尝试只要出现失败或待定报告，节点就不能通过。</p>
+<p><strong>失败</strong>　可引用对应的失败报告，也可以用本次截图、界面树或日志说明预期和实测的差异。出现 VaC 失败时必须上报失败并逐项举证，不能只挑通过报告。所有依据限定在同一任务、运行、节点尝试和受测版本。</p>
+<p><strong>取舍</strong>　例如两条分隔线粗细不同，截图能说明问题，即使没有程序化断言也可以报失败。如果截图不足以判断，写明待定依据与继续条件。设备断线、采集超时单独记为执行异常。</p>
+<p><strong>在工作台查看</strong>　进入 Test，选中真实测试节点，打开「VaC 核验」。点击右侧验收项的结论，查看该次尝试的请求、判定和原始依据。单独使用现场证据时只展示实际采集的材料。</p>
+<p class="note"><a href="vac/product.ai.md">VaC 产品需求</a> · <a href="task-verification/product.ai.md">测试环节产品需求</a> · <a href="../../../sa/verification/protocol.py">判定规则</a> · <a href="../../../public/verification-evidence.js">核验详情</a></p></article>
+</section>
+<section id="preparation"><h2>MuMu 每轮开始前清理到哪一步</h2>
+<article><span class="tag">已确认 · 方案 A</span>
+<h3>重启指定应用，保留登录和本地数据</h3>
+<p><strong>每轮准备</strong>　SA 独占指定实例，核对预装客户端，检查旧连接，只回收能确认归属的转发和服务。随后重启目标应用，并等待本轮代码标记。重复尝试也执行相同检查。</p>
+<p><strong>保留的状态</strong>　不清空缓存和数据库，不重置业务数据，不重启模拟器。未保存的操作可能丢失。若用例要求书架内容等恢复到指定状态，需另行准备。</p>
+<p><strong>失败处理</strong>　已有外部连接占用目标端口时不覆盖。清理、应用重启或版本核对失败时，不启动 Tester。保留原因，结束整轮验证。<a href="#failed-run">查看决策 12</a></p>
+<p class="note"><a href="task-verification/architecture.ai.md">设备前置准备</a> · <a href="../../../sa/verification/mumu.py">设备会话</a> · <a href="https://developer.android.com/tools/adb">Android Activity Manager 的 -S 选项</a></p></article></section>
+<section id="installation"><h2>MuMu 安装目录由谁选择</h2>
+<article><span class="tag">已确认 · 方案 A</span>
+<h3>SA 查找本机安装，工作台选择实例</h3>
+<p><strong>登记设备</strong>　在「测试资源 → MuMu 设备」点击「登记资源」。选择已发现的安装，填写实例编号和 ADB 服务端口。Windows 安装记录缺失时，可在本机 <code>.sa/environments.toml</code> 预先登记设备目录。</p>
+<p><strong>执行权限</strong>　安装目录决定 SA 启动哪个管理程序。工作台只提交选项 ID，保存时 SA 再检查本机是否存在 <code>nx_main/MuMuManager.exe</code>。禁止从网页直接传入目录。安装失效后仍可停用旧记录。</p>
+<p><strong>资源引用</strong>　编辑前展示直接引用的方案。本轮使用中的设备或服务不可修改，停用不会删除引用。浏览器已验证登记、修改、停用和重新启用，验证写入临时配置。</p>
+<p class="note"><a href="../../../sa/verification/resources.py">安装发现和保存</a> · <a href="../../../tests/test_verification_resources.py">资源测试</a> · <a href="repository-verification-plans/overview.human.html">资源管理说明</a></p></article></section>
+<section id="environment"><h2>开发与测试共用 Docker 环境时，谁能修改配置</h2>
+<article><span class="tag">已确认 · 方案 A</span>
+<h3>开发仓库引用的环境，在测试资源页只读</h3>
+<p>开发 Worker 和测试节点可以共同使用 <code>castloop-node</code>。只要有一个仓库把它作为默认环境，测试资源页就不能修改或停用它。否则，一次测试配置调整会同时改变后续开发任务。</p>
+<p><strong>示例</strong>　开发继续使用 Node 22。要用 Node 24 验证，在「测试资源」将 <code>castloop-node</code> 复制为 <code>castloop-test</code>，填入本机已准备的 Node 24 镜像。保存后在测试节点或 Metro 服务中选择新环境。</p>
+<p><strong>复制范围</strong>　只复制配置，不复制镜像或容器，不自动切换任何已有引用。测试专用环境可以编辑和停用。验证运行期间，直接使用或经 Metro 使用的环境都不能更改。</p>
+<p class="note"><a href="../../../sa/tasks/workspace_tools.py">开发工作区</a> · <a href="../../../sa/verification/tools.py">测试命令</a></p></article></section>
+<section id="skill"><h2>工作台可以修改真实测试 Skill 的哪些内容</h2>
+<article><span class="tag">已确认 · 方案 B</span>
+<h3>用户在工作台维护测试步骤和设备授权</h3>
+<p>在「测试资源 → Skill」或节点编辑器中点「新建 Skill」，选择「真实测试」，填写测试说明和应用包名，登记页面标记、控件及允许的动作。提交前查看授权和生成的 SKILL.md。SA 将配置保存在本机，无需改动业务仓库。</p>
+<p>在节点中新建并启用后，自动选中该 Skill，保留已填的补充说明。编辑时可查看关联方案和授权变化。保存会重新生成 YAML 文件头，ID 和角色保持不变。运行中的 Skill 不能修改。</p>
+<p><strong>例子</strong>　验证「点击弹层外部关闭」时，先登记原页面、弹层和遮罩，勾选「点击弹层外部」，将弹层关联到遮罩。运行时 VaC 用页面标记核对当前界面，再根据实测结果判定。</p>
+<p><strong>权限边界</strong>　用户决定允许哪些操作。SA 校验绑定和坐标范围，手势只由 VaC 驱动执行。Agent 只能从这份授权中选择步骤，不能通过 Prompt 增加操作权限。</p>
+<p class="note"><a href="../../../examples/verification-skills/android-dialog/SKILL.md">真实测试 Skill 示例</a> · <a href="../../../sa/verification/protocol.py">角色与工具校验</a> · <a href="../../../sa/verification/skill_files.py">生成与保存</a></p></article></section>
+<section id="repo-settings"><h2>仓库设置全部只读</h2>
+<article><span class="tag">已确认 · 已实现</span>
+<p>「仓库设置」只展示仓库已登记的基线分支、默认 Docker 环境和测试写入范围。工作台可以预览生效值，不能修改这三项。Mock 同步移除编辑入口。</p>
+<p><strong>以 castloop-app 为例</strong>　编码测试开启写入后，只能在 <code>__tests__/**</code> 和 <code>tests/**</code> 范围内补测。方案和任务都不能追加 <code>e2e/**</code>。仓库未配置路径时，编码测试只读。</p>
+<p>测试节点仍可选用单独的 Docker 环境。更换节点环境或指定默认测试方案不会改变开发工作区的设置。</p>
+<p><strong>资源页</strong>　点击「刷新状态」可查看正在使用配置的任务。本轮引用的资源在验证结束前不可编辑。只有实际取得设备锁后，MuMu 才显示「占用中」。</p>
+<p class="note"><a href="../../../sa/repositories/clones.py">开发工作区的基线分支</a> · <a href="../../../sa/tasks/workspace_tools.py">开发使用的环境</a></p></article></section>
+<section id="no-plan"><h2>仓库还没有测试方案时，新任务显示什么</h2>
+<article><span class="tag">方案 A · 已实现</span>
+<p>新任务不自动添加「编码测试 → 真实测试」。先由仓库提供可复用的测试方案，任务只选择本次要用的方案。</p>
+<p><strong>暂无测试方案</strong>　从 Test 前往对应仓库，新建方案并应用到任务。应用后回到 Test，仍需用户确认才开始验证。</p>
+<p><strong>已有计划</strong>　旧版独立计划在确认替换前保留，历史结果可继续查看。选择「本次不测试」后显示「未测试」。</p>
+<p><strong>编码测试</strong>　运行测试命令是必需项。旧计划曾关闭此项时，用户需主动开启。写入测试文件仍需单独授权，并沿用仓库设置的范围。</p>
+<p class="note"><a href="../../../sa/db/verification_dao.py">任务计划读取</a> · <a href="../../../sa/verification/engine.py">方案选择与启动</a></p></article></section>
+<section id="legacy-device"><h2>旧计划还能直接连接设备做真实测试吗？</h2>
+<article><span class="tag">方案 A · 已实现</span>
+<p><strong>为什么改</strong>　原先用 <code>SA_VERIFY_ADB_SERIAL</code> 只能指定设备。若设备上运行的还是昨天的应用，界面测试通过也不能证明今天的提交正确。</p>
+<p><strong>要做真实测试</strong>　打开 Test，点「选择测试方案」，为目标仓库选择包含真实测试的方案。运行时由 SA 核对 MuMu 加载的版本。已中断的旧验证需先中止，再选方案。</p>
+<p><strong>只做编码测试</strong>　从旧计划移除真实测试即可继续。旧计划可以查看和编辑，历史结果和证据保留。</p>
+<p class="note">启动和恢复执行都受此约束。<a href="../../../sa/verification/engine.py">设备分配</a> · <a href="../../../sa/verification/tools.py">设备调用</a></p></article></section>
+<section id="custom-device"><h2>视觉比对如何截到上一步的页面？</h2>
+<article><span class="tag">决策 11 · 已确认 · 已实现</span>
+<p><strong>操作示例</strong>　在「测试资源 → Skill」新建自定义 Agent 的 Skill，只勾选「截图」。在仓库方案中把「视觉比对」放在「真实测试」后面，选择「沿用上一节点的设备配置」。</p>
+<div class="flow"><span>真实测试打开弹层</span><i>→</i><span>保留当前页面</span><i>→</i><span>视觉比对自行截图</span></div>
+<p><strong>保留现场</strong>　同一次验证内，前一步通过，相邻节点使用同一仓库、受测版本、MuMu、应用和 Metro 配置时，SA 保持设备独占和转发，不再重启应用。切换资源、遇到非设备节点、停止或异常时结束会话。</p>
+<p><strong>权限独立</strong>　自定义 Skill 按需声明截图、界面树、设备状态和日志。只勾选截图时，Agent 只能调用 <code>device_screenshot</code> 观察设备。点击、滑动仍由 VaC 驱动。只分析已有截图无需设备授权。</p>
+<p><strong>证据独立</strong>　每个节点有独立 Agent 上下文。SA 重新核对授权、前台进程和受测版本，分别保存截图和回执。两步的 <code>session_id</code> 相同，第二步标记 <code>reused=true</code>。会话结束后不会自动恢复原页面。</p>
+<p class="note"><a href="../../../public/skill-editor.js">工具勾选</a> · <a href="../../../sa/verification/plans.py">设备配置</a> · <a href="../../../sa/verification/engine.py">串行交接</a> · <a href="../../../tests/test_metro.py">联测</a></p></article></section>
+<section id="failed-run"><h2>执行异常后从哪里开始？</h2>
+<article><span class="tag">决策 12 · 已确认 · 已实现</span>
+<p><strong>所有测试节点使用同一规则</strong>　任一节点执行异常，本轮即为「验证失败」。SA 停止派发后续节点，释放占用，保留已提交的代码、错误和原始证据。用户可返回开发，也可排障后点「重新验证」。</p>
+<div class="flow"><span>视觉比对截图失败</span><i>→</i><span>本轮验证失败</span><i>→</i><span>用户重新验证</span><i>→</i><span>编码测试</span></div>
+<p><strong>为什么取消节点重试</strong>　如果上一步刚打开弹层，截图失败后设备已释放。单独重跑视觉比对可能截到首页。统一从头验证能让同一轮的操作和证据对应，代价是前面通过的测试也要重跑。</p>
+<p><strong>如何区分原因</strong>　业务未通过时节点返回 <code>fail</code>。超时、设备断开或运行中断时，节点记为 <code>failed_execution</code>，没有业务结论。两者都将本轮记为 <code>failed</code>。待定仍需补充说明，等待人工时仍可提交验收结果。</p>
+<p><strong>执行边界</strong>　参数写错可以更正。设备截图失败或命令超时后，SA 直接结束本轮，不再让模型重试。即使模型已报告通过，容器回收失败也会阻止后续节点启动。</p>
+<p><strong>新一轮</strong>　SA 重新核对仓库、提交和验收清单，创建新的验证记录，从第一个仓库的编码测试开始。旧证据只供回看。不会自动重复设备操作。</p>
+<p class="note">已用临时 SA 和设备替身在 Edge 验证截图失败、从头验证、历史回看和待定补充。<a href="../../../sa/db/verification_dao.py">状态写入</a> · <a href="../../../sa/db/verification_schema.py">重启恢复</a> · <a href="../../../public/verification.js">工作台</a> · <a href="../../../tests/test_codex_tools.py">Codex 工具异常测试</a></p></article></section>
+<section id="chat-reply"><h2>为什么去掉重新生成回复？</h2>
+<article><span class="tag">决策 13 · 已确认 · 已实现</span>
+<p>Mock 原先会直接替换上一条示例回复。正式环境里，发送后续指令会让 Worker 再次执行任务，可能修改代码，也会影响原验证结果。首版去掉这一入口，保留原始对话。</p>
+<p>用户可以复制回复，也可以编辑自己的上一条指令。编辑只填入草稿，确认发送后才继续任务。任务失败后的恢复和 Test 中的重新验证保持独立。</p>
+<p class="note"><a href="../../../public/app.js">正式 Chat</a> · <a href="../../../public/mock/verification-workbench.html">工作台 Mock</a></p></article></section>
+<section id="chat-images"><h2>Chat 可以上传哪些文件？</h2>
+<article><span class="tag">决策 14 · 方案 A · 已实现</span>
+<p>首版支持 PNG、JPEG、GIF 和 WebP。每条消息最多 8 张，每张最大 8 MB，合计最大 32 MB。选择的图片不符合要求时，保留原有草稿。</p>
+<p>Mock 和正式版使用相同的上传限制。TXT、Markdown、JSON 和日志文件暂不开放上传。已有任务材料仍可查看。</p>
+<p class="note"><a href="../../../public/mock/verification-workbench.html">工作台 Mock</a> · <a href="../../../public/app.js">正式 Chat</a> · <a href="../../../sa/tasks/materials.py">服务端校验</a></p></article></section>
+<section id="task-project"><h2>创建任务时，哪些仓库会参与？</h2>
+<article><span class="tag">决策 15 · 方案 A · 已实现</span>
+<p>在工作台快速创建或填写详细任务时，选择一个项目即可查看各仓库的名称、角色与职责说明。切换项目后清单随之更新，用户无需提前勾选仓库。</p>
+<p>审批 CODING 缺陷时，SA 展示信源绑定项目的仓库及职责。批量审批共用一份清单，每项缺陷仍独立创建任务。</p>
+<p>例如排查 App 的会员状态，Worker 可以先申请移动端仓库，定位到接口问题后再申请读取服务端。SA 逐项核对读写权限，缺少授权时在任务里询问。查看清单不会授权或创建工作区。</p>
+<p>进入 Test 后，只能为本任务已就绪且有读取权限的仓库选择测试方案。选择项目不会自动启动测试。</p>
+<p class="note"><a href="../../../sa/repositories/catalog.py">项目目录</a> · <a href="../../../public/app.js">创建任务</a> · <a href="../../../sa/tasks/workspaces.py">仓库授权</a></p></article></section>
+<section id="task-number"><h2>创建任务时需要填写编号吗？</h2>
+<article><span class="tag">决策 16 · 方案 A · 已实现</span>
+<p>不用。快速创建和详细创建沿用同一套规则。本地 Worker 任务由 SA 生成 <code>LOCAL-…</code>，演示任务自动生成 <code>DEMO-…</code>。独立 Mock 沿用示例数字编号。</p>
+<p>从 CODING 审批的任务保留原缺陷编号。手动创建本地任务时，可以把相关单号写进描述，SA 不会据此关联外部工单。</p>
+<p class="note"><a href="../../../public/mock/verification-workbench.html#home">工作台 Mock</a> · <a href="../../../public/app.js">任务表单</a> · <a href="../../../sa/app.py">本地任务编号</a></p></article></section>
+<section id="issue-status"><h2>如何关闭缺陷？</h2>
+<article><span class="tag">决策 17 · 方案 A · 已实现</span>
+<p>在审批窗口点击「在 CODING 查看原单」，到 CODING 操作。SA 不提供「关闭事项」或本地隐藏功能。点击「取消」只收起审批窗口，缺陷仍在「待审批」列表中。</p>
+<p>下次同步后，已关闭的缺陷可在「已关闭」或「全部」中查看。原单重新打开后，仍在监听范围内、尚未受理的缺陷会回到「待审批」。同步不会自动启动 Worker。</p>
+<p class="note"><a href="../../../public/app.js">审批窗口</a> · <a href="../../../sa/sources/coding/source.py">CODING 原单核对</a></p></article></section>
+<section id="current-task"><h2>点击「当前任务」回到哪里？</h2>
+<article><span class="tag">决策 18 · 方案 B · 已实现</span>
+<p>例如你在任务 A 查看 Test，去工作台后点击「当前任务」，会回到 A 的 Test。从侧栏切换到任务 B 查看 Trace，再点回 A，仍会打开 A 的 Test。</p>
+<p>正式工作台在当前浏览器标签页内按任务记住选择，刷新后保留。首次查看或上次的标签不可用时打开 Chat。明确点击 Test、Trace 或「返回对话」时，直接打开指定页面。</p>
+<p>恢复标签只打开页面，不会启动 Worker 或重新验证。</p>
+<p class="note"><a href="../../../public/app.js">工作台导航</a> · <a href="specs/agent-routing/spec.md">导航规格</a> · <a href="../../../tests/workbench_frontend.test.mjs">前端回归</a></p></article></section>
+<section id="new-task"><h2>在 Test 点击「新建」会创建什么？</h2>
+<article><span class="tag">决策 19 · 方案 A · 已实现</span>
+<p>侧栏「新建」和工作台「新建任务」打开同一份表单。取消后留在原页，创建成功后进入新任务的 Chat。填写的验收条件会保留为草稿。</p>
+<p>首版不提供单独测试已有提交的入口。原型也去掉了自动填入示例提交的步骤。启动测试前仍需开发交接、选择仓库方案并确认验收清单。</p>
+<p class="note"><a href="../../../public/app.js">创建任务</a> · <a href="specs/agent-routing/spec.md">创建场景</a> · <a href="../../../public/mock/verification-workbench.html">交互原型</a></p></article></section>
+<section id="toml-preview"><h2>可以直接修改方案 TOML 吗？</h2>
+<article><span class="tag">决策 20 · 方案 A · 已实现</span>
+<p>「预览 TOML」只供核对。测试方案与仓库配置可切换查看，测试资源页可预览 Docker 环境、Metro 服务和 MuMu 设备的生效配置，隐藏安装路径。</p>
+<p>修改时使用表单。比如两套方案共用一个编码测试节点，默认只改当前方案。要一起修改，先核对受影响的方案，再勾选同步。SA 拒绝直接提交 TOML 原文。</p>
+<p class="note"><a href="../../../public/repository-plans.js">工作台表单</a> · <a href="../../../sa/verification/plans.py">方案保存与检查</a> · <a href="repository-verification-plans/overview.human.html#product">产品说明</a></p></article></section>
+<section id="inbox-sources"><h2>哪些信源会出现在收件箱？</h2>
+<article><span class="tag">决策 21 · 方案 A · 已实现</span>
+<p>正式工作台根据 SA 当前启用的入口显示信源。接入 CODING 后可审批缺陷，启用本地新建后可在「已受理」查看本地任务。接入后尚无事项时显示 0 条。</p>
+<p>信源停用后，收件箱不再显示该信源或统计其事项。历史任务保留原来源，可以从侧栏继续查看。GitHub、Slack 和邮件仅在 Mock 演示，首版不读取这些平台的消息。</p>
+<p class="note"><a href="../../../sa/app.py">信源列表</a> · <a href="../../../public/app.js">收件箱筛选</a> · <a href="specs/agent-routing/spec.md">信源规则</a></p></article></section>
+<section id="live-local"><h2>live 如何处理两种来源的任务？</h2>
+<article><span class="tag">决策 22 · 方案 A · 已实现</span>
+<p>同一个 live 工作台可以审批 CODING 缺陷，也可以直接新建本地任务。两种任务共用任务列表和 Codex Worker，本地新建也会使用 Codex 额度。</p>
+<ul><li><strong>CODING</strong>　批准缺陷后交给 DeepSeek Router 判断任务归属，仓库范围由 CODING 绑定的项目决定。</li>
+<li><strong>本地新建</strong>　启用 Docker 工作区且有已登记仓库的项目时开放。用户选定项目后，由 LocalRouter 直接新建任务，分派时不调用 DeepSeek。</li></ul>
+<p>后续在网页回复，仍按任务最初的来源处理。重启后也沿用这条规则。只需要本地任务时可继续用 worker 模式，两个模式默认各自保存历史记录。</p>
+<p class="note"><a href="../../../sa/app.py">工作台入口与项目</a> · <a href="../../../sa/tasks/service.py">分派逻辑</a> · <a href="../../../tests/test_channel_roundtrip.py">双信源回归</a></p></article></section>
+<section id="human-review"><h2>人工验收可以只写总体感受吗？</h2>
+<article><span class="tag">决策 23 · 方案 A · 已实现</span>
+<p>提交「通过验收」或「未通过」前，至少勾选一条实际检查过的验收条件，并写下观察结果。缺少任一项时，保留填写内容，继续等待人工验收。</p>
+<p>例如，编码测试已验证 AC-1。你手动确认点击空白处后弹层关闭，勾选 AC-2 并写下这一现象。提交通过后，本节点通过 1 项，全链覆盖 2 项。即使前面的节点已覆盖全部条件，人工验收仍要明确这次复核了哪一项。</p>
+<p>提交未通过会停止本轮。只有已通过节点的实测项计入全链覆盖，重复核对同一项只统计一次。</p>
+<p class="note"><a href="../../../public/mock/verification-workbench.html#task/4729">工作台 Mock</a> · <a href="../../../public/verification.js">正式 Test</a> · <a href="../../../sa/verification/engine.py">提交校验</a> · <a href="../../../tests/test_repository_plans.py">仓库方案回归</a></p></article></section>
+<section id="task-criteria"><h2>同一项需求涉及 App 和 Web，验收条件要分给哪个仓库？</h2>
+<article><span class="tag">决策 24 · 方案 A · 已实现</span>
+<p>一个 Task 维护一份固定清单。每个仓库的测试节点都能看到所有条目。用户在描述中写清适用范围，SA 不根据文案指定举证仓库。</p>
+<p>例如 AC-1 要求「Web 刷新后显示最新状态」，AC-2 要求「App 重新进入后显示最新状态」。只测试 App 且只证明了 AC-2 时，Web 标为未测试，AC-1 仍未覆盖，本轮不能标记验证完成。</p>
+<p>每组只能使用自己的工作区、交接材料和执行依据。SA 按编号汇总所有已通过节点的有效证据，重复覆盖只算一次。验收项和未测试仓库分开展示。</p>
+<p class="note"><a href="../../../public/mock/verification-workbench.html#task/4803">多仓库示例</a> · <a href="repository-verification-plans/architecture.ai.md">执行边界</a> · <a href="../../../sa/db/verification_dao.py">覆盖判定</a> · <a href="../../../tests/test_repository_plans.py">多仓库回归</a></p></article></section>
+<section id="custom-evidence"><h2>清单只要求弹层能关闭，视觉比对可以单独通过吗？</h2>
+<article><span class="tag">决策 25 · 方案 B · 已实现</span>
+<p>可以。首版仅自定义 Agent 可以提交独立证据。例如视觉比对引用本步截图，说明预期布局和实测结果。比对通过后继续下一步，比对失败则停止本轮，即使验收项已全部覆盖。</p>
+<p>独立证据用 <code>criterion_id: null</code> 标记。SA 校验回执归属和受测版本，保留原件。它不能证明点击或下滑能关闭弹层，这两项仍需按编号举证。</p>
+<p>同一节点可以同时提交两类证据。全链只统计通过节点实际验证的验收项，重复编号只算一次。编码测试、真实测试和人工验收继续按验收项举证。</p>
+<p class="note"><a href="../../../public/mock/verification-workbench.html#task/4729">视觉比对示例</a> · <a href="task-verification/implementation.ai.md">输出契约</a> · <a href="../../../sa/verification/protocol.py">校验规则</a> · <a href="../../../tests/test_verification_evidence.py">协议测试</a> · <a href="../../../tests/test_metro.py">设备交接回归</a></p></article></section>
+<footer><a href="#summary">回到顶部 ↑</a><span>LazyHz SuperAgent　·　首版合并记录　·　可离线阅读</span></footer>
+</div></main>
+<script>
+const links=[...document.querySelectorAll('nav a')];
+function syncNav(){
+  const bottom=scrollY+innerHeight>=document.documentElement.scrollHeight-1;
+  const target=bottom&&links.find(a=>a.hash===location.hash&&document.querySelector(a.hash).getBoundingClientRect().top>=0);
+  const active=target||links.filter(a=>document.querySelector(a.hash).getBoundingClientRect().top<95).at(-1)||links[0];
+  for(const a of links) a.classList.toggle('on',a===active);
+}
+addEventListener('scroll',syncNav,{passive:true});addEventListener('hashchange',syncNav);syncNav();
+const node=document.querySelector('.node'),pause=document.querySelector('#pause'),state=document.querySelector('#motionState');
+const reduce=matchMedia('(prefers-reduced-motion: reduce)');
+let rate=1,paused=false;
+function draw(){
+  node.getAnimations({subtree:true}).forEach(animation=>{
+    animation.updatePlaybackRate(rate);
+    if(paused)animation.pause();else animation.play();
+  });
+  pause.textContent=paused?'继续':'暂停';
+  for(const b of document.querySelectorAll('[data-rate]'))b.setAttribute('aria-pressed',String(Number(b.dataset.rate)===rate));
+  state.textContent=reduce.matches?'执行中 · 已减少动态效果':(paused?'已暂停':'执行中')+' · '+rate+'×';
+}
+for(const b of document.querySelectorAll('[data-rate]'))b.onclick=()=>{rate=Number(b.dataset.rate);draw()};
+pause.onclick=()=>{paused=!paused;draw()};reduce.addEventListener('change',draw);draw();
+</script>
+</body>
+</html>
