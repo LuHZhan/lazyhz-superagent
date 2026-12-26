@@ -1,6 +1,7 @@
 """从 Android UI 树解析当前应用的唯一目标，区分缺失与不可判读。"""
 
 import re
+from collections.abc import Sequence
 from xml.etree import ElementTree as ET
 
 from .VaCDriver import PreconditionNotMet
@@ -41,7 +42,7 @@ def center(rect: Bounds) -> list[int]:
     return [(left + right) // 2, (top + bottom) // 2]
 
 
-def contains(rect: Bounds, x: int, y: int) -> bool:
+def contains(rect: Sequence[int], x: int, y: int) -> bool:
     """判断坐标是否在半开矩形内。
 
     Args:
@@ -52,7 +53,8 @@ def contains(rect: Bounds, x: int, y: int) -> bool:
     Returns:
         点是否落在区域内。
     """
-    return rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
+    left, top, right, bottom = rect
+    return left <= x < right and top <= y < bottom
 
 
 class Page:
@@ -63,7 +65,7 @@ class Page:
 
         Args:
             xml: UIAutomator 原始输出。
-            config: 本次 Skill 的包名和选择器。
+            config: 本次核验的包名和选择器。
 
         Raises:
             ValueError: 采集内容损坏。
@@ -80,10 +82,10 @@ class Page:
         self.nodes = [n for n in self.root.iter("node") if n.get("visible-to-user") != "false"]
 
     def find(self, target: str, *, required: bool = True) -> ET.Element | None:
-        """严格按项目登记的标识定位，不按相似文本猜测。
+        """严格按绑定的标识定位，不按相似文本猜测。
 
         Args:
-            target: Skill 中的逻辑目标。
+            target: 规则中的逻辑目标。
             required: 目标缺失时是否中止依赖它的操作。
 
         Returns:
@@ -93,8 +95,14 @@ class Page:
             PreconditionNotMet: 目标有歧义、缺失或边界不明。
         """
         spec = self.config["targets"][target]
-        key, value = ("resource-id", spec["id"]) if "id" in spec else ("content-desc", spec["description"])
-        matches = [n for n in self.nodes if n.get("package") == self.config["package"] and n.get(key) == value]
+        if "id" in spec:
+            attribute, identifier = "resource-id", spec["id"]
+        else:
+            attribute, identifier = "content-desc", spec["description"]
+        matches = [
+            node for node in self.nodes
+            if node.get("package") == self.config["package"] and node.get(attribute) == identifier
+        ]
         if len(matches) > 1:
             raise PreconditionNotMet(f"{target} 匹配多个控件")
         if not matches:
@@ -131,7 +139,7 @@ class Page:
             return None
 
     def outside_point(self, target: str) -> list[int]:
-        """在管理员绑定的空白区域内选取弹层外、不覆盖其他交互控件的点。
+        """在绑定的空白区域内选取弹层外、不覆盖其他交互控件的点。
 
         Args:
             target: 弹层目标。
@@ -142,17 +150,28 @@ class Page:
         Raises:
             PreconditionNotMet: 无法证明候选点安全。
         """
-        dialog = bounds(self.find(target))
+        dialog_left, dialog_top, dialog_right, dialog_bottom = bounds(self.find(target))
         blank = self.find(self.config["targets"][target]["outside"])
-        area = bounds(blank)
-        left, top, right, bottom = area
-        regions = [(left, top, right, min(bottom, dialog[1])), (left, max(top, dialog[3]), right, bottom),
-                   (left, top, min(right, dialog[0]), bottom), (max(left, dialog[2]), top, right, bottom)]
-        for rect in regions:
-            if rect[2] - rect[0] < 4 or rect[3] - rect[1] < 4:
+        left, top, right, bottom = bounds(blank)
+        # 保持候选位置的顺序，依次尝试弹层上方、下方、左侧和右侧。
+        regions = [
+            (left, top, right, min(bottom, dialog_top)),
+            (left, max(top, dialog_bottom), right, bottom),
+            (left, top, min(right, dialog_left), bottom),
+            (max(left, dialog_right), top, right, bottom),
+        ]
+        for region in regions:
+            x1, y1, x2, y2 = region
+            if x2 - x1 < 4 or y2 - y1 < 4:
                 continue
-            point = center(rect)
-            if not any(n is not blank and n.get("clickable") == "true" and contains(bounds(n), *point)
-                       and blank not in n.iter() for n in self.nodes):
+            point = center(region)
+            overlaps_control = any(
+                node is not blank
+                and node.get("clickable") == "true"
+                and contains(bounds(node), *point)
+                and blank not in node.iter()
+                for node in self.nodes
+            )
+            if not overlaps_control:
                 return point
         raise PreconditionNotMet("未找到已授权的弹层外安全空白区域")

@@ -24,20 +24,27 @@ def validate_and_bind(request: dict, driver: VaCDriver) -> VaCIR:
     """
     if not isinstance(request, dict) or set(request) != {"steps", "expect"}:
         raise ValueError("核验请求只接受 steps 和 expect")
-    steps, rules = request["steps"], request["expect"]
+    steps, assertions = request["steps"], request["expect"]
     if not isinstance(steps, list) or not 1 <= len(steps) <= STEP_LIMIT:
         raise ValueError(f"需要 1–{STEP_LIMIT} 个行为")
-    if not isinstance(rules, list) or not rules:
+    if not isinstance(assertions, list) or not assertions:
         raise ValueError("至少声明一条独立断言")
     for step in steps:
-        if (not isinstance(step, dict) or not isinstance(step.get("action"), str)
-                or step["action"] not in driver.actions):
+        if (
+            not isinstance(step, dict)
+            or not isinstance(step.get("action"), str)
+            or step["action"] not in driver.actions
+        ):
             raise ValueError("行为未授权")
         driver.require_step(step)
-    for rule in rules:
-        if (not isinstance(rule, dict) or set(rule) != {"target", "property", "expected"}
-                or not isinstance(rule["target"], str) or not isinstance(rule["property"], str)
-                or rule["property"] not in driver.readers):
+    for assertion in assertions:
+        if (
+            not isinstance(assertion, dict)
+            or set(assertion) != {"target", "property", "expected"}
+            or not isinstance(assertion["target"], str)
+            or not isinstance(assertion["property"], str)
+            or assertion["property"] not in driver.readers
+        ):
             raise ValueError("断言字段无效或属性未授权")
-        driver.require_rule(rule, steps)
+        driver.require_rule(assertion, steps)
     return cast(VaCIR, deepcopy(request))

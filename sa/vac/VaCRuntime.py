@@ -4,10 +4,11 @@ from .VaCCompiler import validate_and_bind
 from .VaCContext import VaCContext
 from .VaCDriver import PreconditionNotMet, VaCDriver, collect_observations
 from .VaCEvidenceManager import VaCEvidenceManager
+from .VaCIR import ReportSummary
 from .VaCOracle import VaCOracle
 
 
-def run_check(request: dict, driver: VaCDriver, evidence: VaCEvidenceManager) -> dict:
+def run_check(request: dict, driver: VaCDriver, evidence: VaCEvidenceManager) -> ReportSummary:
     """VaCRuntime 按计划执行一次，报告落库成功后才返回。
 
     Args:
@@ -22,21 +23,24 @@ def run_check(request: dict, driver: VaCDriver, evidence: VaCEvidenceManager) ->
         ValueError: 请求无效、授权失效或采集故障，交由测试环节处理。
     """
     plan = validate_and_bind(request, driver)
-    ctx = VaCContext()
+    context = VaCContext()
     driver.check_active()
     evidence.begin(plan)
     try:
         for step in plan["steps"]:
             driver.check_active()
-            detail = driver.actions[step["action"]](step, ctx.state)
-            ref = evidence.save("step", dict(step=step, detail=detail))
-            ctx.history.append(dict(step, ref=ref))
+            execute_action = driver.actions[step["action"]]
+            action_result = execute_action(step, context.state)
+            step_record_id = evidence.save("step", {"step": step, "detail": action_result})
+            context.history.append({**step, "ref": step_record_id})
+
         driver.check_active()
-        observed = collect_observations(driver, ctx, plan["expect"])
-        verdict, assertions = VaCOracle.compare(plan["expect"], observed)
+        observations = collect_observations(driver, context, plan["expect"])
+        report_result, assertion_results = VaCOracle.compare(plan["expect"], observations)
         reason = ""
     except PreconditionNotMet as error:
-        verdict, assertions = VaCOracle.compare(plan["expect"], {})
+        # 前提不成立时保留已完成的步骤，不能把未采集的属性当作 False。
+        report_result, assertion_results = VaCOracle.compare(plan["expect"], {})
         reason = str(error)
     driver.check_active()
-    return evidence.finish(ctx.history, assertions, verdict, reason)
+    return evidence.finish(context.history, assertion_results, report_result, reason)

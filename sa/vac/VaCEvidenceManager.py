@@ -4,23 +4,39 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping
 from sqlite3 import Row
+from typing import NamedTuple
 from uuid import uuid4
 
-from .VaCIR import VaCIR
+from .VaCIR import (
+    AssertionResult,
+    CheckReport,
+    EvidenceRecord,
+    ExecutedStep,
+    ReportSummary,
+    VaCIR,
+    Verdict,
+)
 from .VaCOracle import VaCOracle
+
+
+class StoredEvidence(NamedTuple):
+    """按证据 ID 索引的记录类型和原始内容。"""
+
+    kind: str
+    data: dict
 
 
 class VaCEvidenceManager:
     """每次核验持有一个报告编号，原始依据随执行持久化。"""
 
-    def __init__(self, criterion_id: str, write: Callable[[str, dict, str | None], str]):
+    def __init__(self, criterion_id: str, write: Callable[[str, EvidenceRecord | CheckReport, str | None], str]):
         """绑定验收项和当前尝试的写入函数。
 
         Args:
             criterion_id: 当前已确认的验收项编号。
             write: 保存一条记录并返回存储编号，报告使用预分配的编号。
         """
-        self.criterion = criterion_id
+        self.criterion_id = criterion_id
         self.write = write
         self.report_id = str(uuid4())
         self.references: list[str] = []
@@ -33,7 +49,7 @@ class VaCEvidenceManager:
         """
         self.save("request", plan)
 
-    def save(self, kind: str, data: Mapping) -> str:
+    def save(self, kind: str, data: Mapping[str, object]) -> str:
         """立即保存一份原始依据。
 
         Args:
@@ -43,12 +59,22 @@ class VaCEvidenceManager:
         Returns:
             SA 分配的原始记录编号。
         """
-        document = dict(report_id=self.report_id, criterion_id=self.criterion, data=data)
-        key = self.write("vac_" + kind, document, None)
-        self.references.append(key)
-        return key
+        record: EvidenceRecord = {
+            "report_id": self.report_id,
+            "criterion_id": self.criterion_id,
+            "data": data,
+        }
+        evidence_id = self.write("vac_" + kind, record, None)
+        self.references.append(evidence_id)
+        return evidence_id
 
-    def finish(self, history: list[dict], assertions: list[dict], verdict: str, reason: str) -> dict:
+    def finish(
+        self,
+        history: list[ExecutedStep],
+        assertions: list[AssertionResult],
+        verdict: Verdict,
+        reason: str,
+    ) -> ReportSummary:
         """保存完整报告，将业务判定与工具调用状态分开。
 
         Args:
@@ -58,20 +84,30 @@ class VaCEvidenceManager:
             reason: 前提不成立的原因，正常采集时为空。
 
         Returns:
-            Tester 可直接引用的报告摘要。
+            供测试流程汇总的报告摘要，完整报告可按 report_id 读取。
         """
         summary = reason or "，".join(
-            f"{r['target']}.{r['property']} 预期 {json.dumps(r['expected'])}，实测 {json.dumps(r['observed'])}"
-            for r in assertions
+            f"{item['target']}.{item['property']} 预期 {json.dumps(item['expected'])}，实测 {json.dumps(item['observed'])}"
+            for item in assertions
         )
-        reply = dict(report_id=self.report_id, criterion_id=self.criterion, result=verdict, summary=summary)
-        document = dict(reply, steps=history, assertions=assertions, references=self.references)
-        self.write("vac_report", document, self.report_id)
-        return reply
+        report_summary: ReportSummary = {
+            "report_id": self.report_id,
+            "criterion_id": self.criterion_id,
+            "result": verdict,
+            "summary": summary,
+        }
+        report: CheckReport = {
+            **report_summary,
+            "steps": history,
+            "assertions": assertions,
+            "references": self.references,
+        }
+        self.write("vac_report", report, self.report_id)
+        return report_summary
 
 
-def _check_originals(report: dict, originals: dict) -> None:
-    """逐份核对报告的请求、步骤和最终采集，不重放设备操作。
+def _verify_report_evidence(report: CheckReport, originals: dict[str, StoredEvidence]) -> None:
+    """核对证据归属和步骤顺序，使用报告记录的实测值重新计算判定。
 
     Args:
         report: 当前尝试的判定报告。
@@ -80,24 +116,39 @@ def _check_originals(report: dict, originals: dict) -> None:
     Raises:
         ValueError: 引用缺失、错配或判定与固定请求不符。
     """
-    refs = report["references"]
-    if not refs or refs != list(originals) or originals[refs[0]][0] != "vac_request":
-        raise ValueError("VaC 原始依据缺失或归属不符")
-    plan = originals[refs[0]][1]
-    steps = report["steps"]
-    if len(steps) > len(plan["steps"]) or any(
-        originals.get(step["ref"], (None,))[0] != "vac_step"
-        or step != dict(expected, ref=step["ref"])
-        or originals[step["ref"]][1]["step"] != expected
-        for step, expected in zip(steps, plan["steps"])
+    evidence_ids = report["references"]
+    if (
+        not evidence_ids
+        or evidence_ids != list(originals)
+        or originals[evidence_ids[0]].kind != "vac_request"
     ):
+        raise ValueError("VaC 原始依据缺失或归属不符")
+
+    plan = originals[evidence_ids[0]].data
+    executed_steps = report["steps"]
+    planned_steps = plan["steps"]
+    if len(executed_steps) > len(planned_steps):
         raise ValueError("VaC 步骤引用与请求不符")
+
+    for executed, planned in zip(executed_steps, planned_steps):
+        step_record = originals.get(executed["ref"])
+        if (
+            step_record is None
+            or step_record.kind != "vac_step"
+            or executed != {**planned, "ref": executed["ref"]}
+            or step_record.data["step"] != planned
+        ):
+            raise ValueError("VaC 步骤引用与请求不符")
+
     if report["result"] != "inconclusive" and (
-        len(steps) != len(plan["steps"]) or originals[refs[-1]][0] != "vac_source"
+        len(executed_steps) != len(planned_steps) or originals[evidence_ids[-1]].kind != "vac_source"
     ):
         raise ValueError("VaC 缺少步骤或最终依据")
-    observed = {(r["target"], r["property"]): r["observed"] for r in report["assertions"]}
-    if VaCOracle.compare(plan["expect"], observed) != (report["result"], report["assertions"]):
+
+    observations = {
+        (item["target"], item["property"]): item["observed"] for item in report["assertions"]
+    }
+    if VaCOracle.compare(plan["expect"], observations) != (report["result"], report["assertions"]):
         raise ValueError("VaC 断言和判定不一致")
 
 
@@ -112,32 +163,38 @@ def review_reports(rows: Iterable[Row], output: dict, criteria: set[str]) -> Non
     Raises:
         ValueError: 记录不完整、验收项错配或节点结论与报告冲突。
     """
-    reports, groups = {}, {}
+    reports: dict[str, CheckReport] = {}
+    evidence_by_check: dict[tuple[str, str], dict[str, StoredEvidence]] = {}
     for row in rows:
         if hashlib.sha256(row["content"]).hexdigest() != row["digest"]:
             raise ValueError("VaC 记录摘要不匹配")
-        data = json.loads(row["content"])
-        key, criterion = data["report_id"], data["criterion_id"]
-        if criterion not in criteria:
+        record = json.loads(row["content"])
+        report_id = record["report_id"]
+        criterion_id = record["criterion_id"]
+        if criterion_id not in criteria:
             raise ValueError("VaC 验收项不属于本次清单")
         if row["kind"] == "vac_report":
-            if row["id"] != key:
+            if row["id"] != report_id:
                 raise ValueError("VaC 报告编号不符")
-            reports[key] = data
+            reports[report_id] = record
         else:
-            groups.setdefault((key, criterion), {})[row["id"]] = (row["kind"], data["data"])
-    for key, report in reports.items():
-        _check_originals(report, groups.pop((key, report["criterion_id"]), {}))
-    if groups:
+            originals = evidence_by_check.setdefault((report_id, criterion_id), {})
+            originals[row["id"]] = StoredEvidence(row["kind"], record["data"])
+
+    for report_id, report in reports.items():
+        originals = evidence_by_check.pop((report_id, report["criterion_id"]), {})
+        _verify_report_evidence(report, originals)
+    if evidence_by_check:
         raise ValueError("存在未完成的 VaC 核验")
+
     results = {report["result"] for report in reports.values()}
     if output["result"] == "pass" and results != {"pass"}:
         raise ValueError("真实测试通过需要本次全部 VaC 核验通过")
     if "fail" in results and output["result"] != "fail":
         raise ValueError("不能忽略本次失败的 VaC 核验")
     for entry in output["evidence"]:
-        matched = [reports[k] for k in entry["references"] if k in reports]
-        if any(r["criterion_id"] != entry["criterion_id"] for r in matched):
+        matched = [reports[ref] for ref in entry["references"] if ref in reports]
+        if any(report["criterion_id"] != entry["criterion_id"] for report in matched):
             raise ValueError("VaC 报告与举证验收项不符")
         if output["result"] == "pass" and not matched:
             raise ValueError("每个已测验收项都需要本次 VaC 判定报告")

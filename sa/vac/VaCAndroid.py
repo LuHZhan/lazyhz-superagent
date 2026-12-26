@@ -2,17 +2,28 @@
 
 import time
 from collections.abc import Callable
+from typing import NamedTuple, cast
 
-from .VaCBindings import GESTURES, LINKS
-from .VaCDriver import PreconditionNotMet
+from .VaCBindings import GESTURE_COORDINATE_COUNTS, REQUIRED_TARGET_LINKS
+from .VaCContext import DriverState
+from .VaCDriver import ActionHandler, PreconditionNotMet, PropertyReader
 from .VaCEvidenceManager import VaCEvidenceManager
-from .VaCPage import Page, bounds, center, contains
+from .VaCIR import ActionStep, ExpectedAssertion
+from .VaCPage import Bounds, Page, bounds, center, contains
 
 WAIT_SECONDS = 6
 POLL_SECONDS = 0.2
 
 
-def _position(page: Page, target: str) -> tuple:
+class ElementPosition(NamedTuple):
+    """记录控件的左上角坐标，以及判断两次采集能否比较所需的页面信息。"""
+
+    rotation: str | None
+    screen_bounds: Bounds
+    top_left: tuple[int, int]
+
+
+def _get_element_position(page: Page, target: str) -> ElementPosition:
     """读取同一布局内的控件位置，显式保存比较所需的参照信息。
 
     Args:
@@ -22,11 +33,12 @@ def _position(page: Page, target: str) -> tuple:
     Returns:
         屏幕方向、页面边界和控件左上角。
     """
-    screen = bounds(page.find(page.config["screen"]))
-    return page.root.get("rotation"), screen, bounds(page.find(target))[:2]
+    screen_bounds = bounds(page.find(page.config["screen"]))
+    left, top, _, _ = bounds(page.find(target))
+    return ElementPosition(page.root.get("rotation"), screen_bounds, (left, top))
 
 
-def _unchanged(page: Page, target: str, state: dict) -> bool | None:
+def _is_position_unchanged(page: Page, target: str, state: DriverState) -> bool | None:
     """只比较本次显式采集且可比的坐标。
 
     Args:
@@ -37,18 +49,26 @@ def _unchanged(page: Page, target: str, state: dict) -> bool | None:
     Returns:
         位置是否相同，目标丢失或布局变化时返回 None。
     """
-    before = state[target]
+    before: ElementPosition = state[target]
     try:
-        after = _position(page, target)
+        after = _get_element_position(page, target)
     except PreconditionNotMet:
         return None
-    return after[2] == before[2] if after[:2] == before[:2] else None
+    if after.rotation != before.rotation or after.screen_bounds != before.screen_bounds:
+        return None
+    return after.top_left == before.top_left
 
 
 class AndroidDriver:
-    """按当前尝试的设备、Skill 授权和终止条件访问界面。"""
+    """按当前尝试的设备、动作授权和终止条件访问界面。"""
 
-    def __init__(self, config: dict, call: Callable, check_active: Callable, evidence: VaCEvidenceManager):
+    def __init__(
+        self,
+        config: dict,
+        call: Callable[[str, dict], str | bool],
+        check_active: Callable[[], None],
+        evidence: VaCEvidenceManager,
+    ):
         """构建单次调用的能力表。
 
         Args:
@@ -59,12 +79,34 @@ class AndroidDriver:
         """
         self.config, self.call = config, call
         self.check_active, self.evidence = check_active, evidence
-        self.actions = {key: self._execute for key in config["actions"]}
-        self.readers = {"visible": lambda page, target, state: page.visible(target)}
+        self.actions: dict[str, ActionHandler] = {name: self._execute_step for name in config["actions"]}
+        self.seen_targets: set[str] = set()
+        self.readers: dict[str, PropertyReader[Page]] = {"visible": self._get_final_visibility}
         if "read_position" in self.actions:
-            self.readers["position_unchanged"] = _unchanged
+            self.readers["position_unchanged"] = _is_position_unchanged
 
-    def require_step(self, step: dict) -> None:
+    def _get_final_visibility(self, page: Page, target: str, state: DriverState) -> bool | None:
+        """区分目标确实不可见和动态标识从未得到确认两种情况。
+
+        Args:
+            page: 用于最终断言的稳定界面。
+            target: 待核验的控件名。
+            state: 驱动共享状态，可见性判断无需位置基准。
+
+        Returns:
+            控件是否可见，无法可靠判断时为 None。
+        """
+        visible = page.visible(target)
+        if (
+            visible is False
+            and self.config.get("dynamic")
+            and target not in self.seen_targets
+            and not self.config["targets"][target].get("container")
+        ):
+            return None
+        return visible
+
+    def require_step(self, step: ActionStep) -> None:
         """检查参数和项目绑定，不执行任何设备命令。
 
         Args:
@@ -73,24 +115,35 @@ class AndroidDriver:
         Raises:
             ValueError: 目标、参数、坐标或必要关联未获授权。
         """
-        name = step["action"]
-        if name == "back":
+        action = step["action"]
+        if action == "back":
             if set(step) != {"action"}:
                 raise ValueError("back 不接受其他参数")
-        elif name in GESTURES:
-            points = step.get("coordinates")
-            if (set(step) != {"action", "coordinates"} or not isinstance(points, list)
-                    or len(points) != GESTURES[name] or not all(type(p) is int for p in points)
-                    or not all(contains(self.config["region"], x, y) for x, y in zip(points[::2], points[1::2]))):
-                raise ValueError("手势坐标无效或超出授权区域")
-        else:
-            target = step.get("target")
-            if (set(step) != {"action", "target"} or not isinstance(target, str)
-                    or target not in self.config["targets"]
-                    or (name in LINKS and LINKS[name] not in self.config["targets"][target])):
-                raise ValueError("行为目标或关联控件未授权")
+            return
 
-    def require_rule(self, rule: dict, steps: list[dict]) -> None:
+        if action in GESTURE_COORDINATE_COUNTS:
+            coordinates = step.get("coordinates")
+            if (
+                set(step) != {"action", "coordinates"}
+                or not isinstance(coordinates, list)
+                or len(coordinates) != GESTURE_COORDINATE_COUNTS[action]
+                or not all(type(value) is int for value in coordinates)
+                or not all(contains(self.config["region"], x, y) for x, y in zip(coordinates[::2], coordinates[1::2]))
+            ):
+                raise ValueError("手势坐标无效或超出授权区域")
+            return
+
+        target = step.get("target")
+        required_link = REQUIRED_TARGET_LINKS.get(action)
+        if (
+            set(step) != {"action", "target"}
+            or not isinstance(target, str)
+            or target not in self.config["targets"]
+            or (required_link is not None and required_link not in self.config["targets"][target])
+        ):
+            raise ValueError("行为目标或关联控件未授权")
+
+    def require_rule(self, rule: ExpectedAssertion, steps: list[ActionStep]) -> None:
         """仅为请求中的属性校验类型与必要前序行为。
 
         Args:
@@ -113,16 +166,21 @@ class AndroidDriver:
             可用于定位的界面。
         """
         self.check_active()
-        xml = self.call("device_ui_tree", {})
+        xml = cast(str, self.call("device_ui_tree", {}))
         self.evidence.save("source", {"xml": xml})
-        return Page(xml, self.config)
+        page = Page(xml, self.config)
+        if self.config.get("dynamic"):
+            for name in self.config["targets"]:
+                if name not in self.seen_targets and page.visible(name) is True:
+                    self.seen_targets.add(name)
+        return page
 
-    def _wait(self, target: str | None = None, *, detail: bool = False) -> Page:
+    def _wait_for_page(self, target: str | None = None, *, allow_detail: bool = False) -> Page:
         """在局部等待窗口内验证可见前提或连续两次稳定的原页面。
 
         Args:
             target: 等待出现的目标，省略时等待最终界面稳定。
-            detail: 进入详情后允许暂时离开原列表。
+            allow_detail: 进入详情后允许暂时离开原列表。
 
         Returns:
             符合条件的页面。
@@ -130,19 +188,22 @@ class AndroidDriver:
         Raises:
             PreconditionNotMet: 观察窗口内无法确认页面或目标。
         """
-        end = time.monotonic() + WAIT_SECONDS
-        previous = None
+        deadline = time.monotonic() + WAIT_SECONDS
+        previous_xml = None
         while True:
             page = self._read_page()
             try:
-                if not detail:
+                if not allow_detail:
                     page.require_screen()
-                if (target and page.visible(target) is True) or (not target and previous == page.xml):
+                if target:
+                    if page.visible(target) is True:
+                        return page
+                elif previous_xml == page.xml:
                     return page
             except PreconditionNotMet:
                 pass
-            previous = page.xml
-            if time.monotonic() >= end:
+            previous_xml = page.xml
+            if time.monotonic() >= deadline:
                 raise PreconditionNotMet(f"未确认 {target} 可见" if target else "无法确认原页面已稳定")
             time.sleep(POLL_SECONDS)
 
@@ -152,9 +213,9 @@ class AndroidDriver:
         Returns:
             已稳定的受测页面。
         """
-        return self._wait()
+        return self._wait_for_page()
 
-    def _perform(self, action: str, points: list[int]) -> None:
+    def _perform_gesture(self, action: str, points: list[int]) -> None:
         """执行一次受控手势或返回键，回执只证明命令执行。
 
         Args:
@@ -162,32 +223,32 @@ class AndroidDriver:
             points: 点击点、滑动端点或空数组。
         """
         self.check_active()
-        args = dict(action=action, coordinates=points)
+        args = {"action": action, "coordinates": points}
         receipt = self.call("device_action", args)
-        self.evidence.save("receipt", dict(arguments=args, receipt=receipt))
+        self.evidence.save("receipt", {"arguments": args, "receipt": receipt})
 
     def _tap_element(self, page: Page, target: str) -> None:
         """确认唯一且可操作的目标后点击一次。
 
         Args:
             page: 操作前的页面。
-            target: 项目登记的控件。
+            target: 本次绑定的控件。
         """
         node = page.find(target)
         if node.get("clickable") != "true" or node.get("enabled") != "true":
             raise PreconditionNotMet(f"{target} 不可点击")
-        self._perform("tap", center(bounds(node)))
+        self._perform_gesture("tap", center(bounds(node)))
 
-    def _back(self) -> None:
+    def _press_back(self) -> None:
         """确认前台包与键盘状态后发送一次返回键。"""
         self.check_active()
         ready = self.call("vac_back_ready", {"package": self.config["package"]})
         self.evidence.save("focus", {"ready": ready})
         if not ready:
             raise PreconditionNotMet("前台窗口或软键盘状态不允许返回")
-        self._perform("back", [])
+        self._perform_gesture("back", [])
 
-    def _execute(self, step: dict, state: dict) -> dict:
+    def _execute_step(self, step: ActionStep, state: DriverState) -> dict:
         """组合基础读取与手势，所有分支共用相同驱动和原始证据通道。
 
         Args:
@@ -197,57 +258,59 @@ class AndroidDriver:
         Returns:
             本步采集的事实，纯操作返回空对象。
         """
-        name = step["action"]
-        target = step.get("target")
-        if name == "wait_until_visible":
-            self._wait(target)
+        action = step["action"]
+        if action == "wait_until_visible":
+            self._wait_for_page(step["target"])
             return {"visible": True}
         page = self._read_page()
         page.require_screen()
-        if name in GESTURES:
-            if name == "back":
-                self._back()
+        if action in GESTURE_COORDINATE_COUNTS:
+            if action == "back":
+                self._press_back()
             else:
-                self._perform(name, step["coordinates"])
+                self._perform_gesture(action, step["coordinates"])
             return {}
+        target = step["target"]
         spec = self.config["targets"][target]
-        if name == "find_element":
+        if action == "find_element":
             return {"bounds": bounds(page.find(target))}
-        if name == "read_position":
-            state[target] = _position(page, target)
-            return {"position": state[target][2]}
-        if name in ("read_visibility", "check_visibility"):
-            if name == "check_visibility":
+        if action == "read_position":
+            baseline = _get_element_position(page, target)
+            state[target] = baseline
+            return {"position": baseline.top_left}
+        if action in ("read_visibility", "check_visibility"):
+            if action == "check_visibility":
                 page.find(spec["container"])
             return {"visible": page.visible(target)}
-        if name == "tap_element":
+        if action == "tap_element":
             self._tap_element(page, target)
-        elif name == "tap_outside":
-            self._perform("tap", page.outside_point(target))
-        elif name == "press_back":
+        elif action == "tap_outside":
+            self._perform_gesture("tap", page.outside_point(target))
+        elif action == "press_back":
             page.find(target)
-            self._back()
-        elif name == "swipe_down":
+            self._press_back()
+        elif action == "swipe_down":
             panel, handle = page.find(target), page.find(spec["handle"])
             if handle not in panel.iter() or handle.get("scrollable") == "true":
                 raise PreconditionNotMet("无法确认弹层的拖动区域")
             x, y = center(bounds(handle))
-            end = bounds(panel)[3] - 1
-            if end <= y:
+            _, _, _, panel_bottom = bounds(panel)
+            end_y = panel_bottom - 1
+            if end_y <= y:
                 raise PreconditionNotMet("拖动距离不足")
-            self._perform("swipe", [x, y, x, end])
-        elif name == "open_dialog":
+            self._perform_gesture("swipe", [x, y, x, end_y])
+        elif action == "open_dialog":
             if page.visible(target) is not False:
                 raise PreconditionNotMet("无法确认弹层初始关闭")
             self._tap_element(page, spec["entry"])
-            self._wait(target)
-        elif name == "open_item_and_return":
+            self._wait_for_page(target)
+        elif action == "open_item_and_return":
             if page.visible(spec["detail"]) is not False:
                 raise PreconditionNotMet("无法确认详情初始关闭")
             self._tap_element(page, target)
-            self._wait(spec["detail"], detail=True)
-            self._back()
-            self._wait(target)
+            self._wait_for_page(spec["detail"], allow_detail=True)
+            self._press_back()
+            self._wait_for_page(target)
         else:
             raise ValueError("未登记的 Android 行为")
         return {}

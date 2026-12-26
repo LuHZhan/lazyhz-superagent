@@ -1,29 +1,41 @@
-"""VaCOracle 只依赖预期和实测，执行和报告复核共用同一判定逻辑。"""
+"""执行和报告复核共用同一套断言判定逻辑。"""
+
+from .VaCIR import AssertionResult, ExpectedAssertion, Observations, Verdict
 
 
 class VaCOracle:
     """只比较声明的期望与实测，不持有设备或执行权限。"""
 
     @staticmethod
-    def compare(rules: list[dict], observed: dict) -> tuple[str, list[dict]]:
-        """遇到明确不符优先判失败，缺证不能推导为不可见。
+    def compare(
+        rules: list[ExpectedAssertion], observed: Observations,
+    ) -> tuple[Verdict, list[AssertionResult]]:
+        """逐条比较预期和实测，明确不符优先于缺少证据。
 
         Args:
-            rules: 保留请求顺序的断言。
-            observed: 按目标和属性索引的实测值。
+            rules: 按请求顺序排列的预期断言。
+            observed: 按目标和属性名索引的实测值。
 
         Returns:
-            整体判定及逐条记录。
+            本次核验的综合判定及按原顺序保留的逐条断言结果。
         """
-        rows = []
-        for rule in rules:
-            actual = observed.get((rule["target"], rule["property"]))
-            if actual is None:
-                result = "inconclusive"
+        assertion_results: list[AssertionResult] = []
+        for assertion in rules:
+            target = assertion["target"]
+            property_name = assertion["property"]
+            observed_value = observed.get((target, property_name))
+            verdict: Verdict
+            if observed_value is None:
+                verdict = "inconclusive"
+            elif observed_value == assertion["expected"]:
+                verdict = "pass"
             else:
-                result = "pass" if actual == rule["expected"] else "fail"
-            rows.append(dict(rule, observed=actual, result=result))
-        results = {row["result"] for row in rows}
-        if "fail" in results:
-            return "fail", rows
-        return ("pass" if results == {"pass"} else "inconclusive"), rows
+                verdict = "fail"
+            assertion_results.append({**assertion, "observed": observed_value, "result": verdict})
+
+        verdicts = {assertion["result"] for assertion in assertion_results}
+        if "fail" in verdicts:
+            return "fail", assertion_results
+        if verdicts == {"pass"}:
+            return "pass", assertion_results
+        return "inconclusive", assertion_results
