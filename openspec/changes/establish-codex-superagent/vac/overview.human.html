@@ -519,7 +519,7 @@
       <div class="meta-tags">
         <a class="top-link" href="../task-verification/overview.human.html#architecture">← 测试环节</a>
         <span class="badge badge-warn">本地已接入 · 真机待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-21</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-24 · 能力索引</span>
       </div>
       <div class="actions">
         <a class="top-link" href="../overview.human.html">项目总览</a>
@@ -529,7 +529,7 @@
     </div>
     <header class="hero">
       <h1>VaC · 验证即代码</h1>
-      <p class="hero-desc">Verification as Code　Tester 描述要验证什么，SA 执行关键操作并根据真实结果作出判定。</p>
+      <p class="hero-desc">Verification as Code　AI 只编写规则，SA 执行关键操作并根据真实结果作出判定。</p>
       <div class="tab-bar" role="tablist" aria-label="文档层次切换">
         <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="product" id="btn-product" aria-controls="tab-product">
           <strong>1. 产品需求</strong>
@@ -550,7 +550,7 @@
       <h2 class="print-tab-title">1. 产品需求</h2>
       <section class="card" id="sec-product-example">
         <h2><span class="num">1</span>点击成功了，需求就满足了吗？</h2>
-        <p>普通设备工具暂时仅供观察。Tester 把需要的手势写进验证步骤，与最终预期一起交给 VaC。用户可以在同一份报告中查看受测版本、每一步的依据与各项判定。</p>
+        <p>在仓库方案中添加 VaC 测试，选好 Metro 和 MuMu，填写包名与 Scheme。默认不需要 Skill。AI 根据验收项和业务代码编写规则，随后退出。SA 在指定应用内执行并记录结果。</p>
         <div class="flow-strip">任务 #4729 · AC-2　点击空白处关闭弹层</div>
         <p>打开章节详情弹层，确认它已显示，再点击弹层外的空白处一次。界面稳定后，只核对该弹层是否已经关闭。</p>
         <div class="grid-2">
@@ -575,11 +575,12 @@
             <tr><td>失败</td><td>有明确证据的差异，例如点击后弹层仍然显示</td><td>保留依据，交给用户发起修复</td></tr>
             <tr><td>待定</td><td>未能确认弹层出现，或无法可靠读取最终状态</td><td>说明缺口与继续条件</td></tr>
             <tr><td>执行异常</td><td>设备断开、采集超时等错误和最后完成的操作</td><td>本轮验证失败，排障后从编码测试重新验证</td></tr>
-            <tr><td>执行异常（准备阶段）</td><td>MuMu 应用重启失败或加载版本不符。未启动 Tester，VaC 未调用，没有判定报告</td><td>本轮验证失败，排障后重新验证</td></tr>
+            <tr><td>执行异常（准备阶段）</td><td>MuMu 应用重启失败或加载版本不符。未启动 AI，VaC 未调用，没有判定报告</td><td>本轮验证失败，排障后重新验证</td></tr>
           </tbody>
         </table>
-        <p><strong>调用状态与业务结果分开看</strong>　通过必须有对应的 VaC 通过报告。失败可用本次截图、界面树或日志说明预期与实测差异。设备故障记执行异常。</p>
-        <div class="callout"><strong>适用范围</strong>　真实测试可在启动前移除。选用后必须在节点内核验，无需添加新节点。编码测试继续使用项目测试框架，人工验收仍由本人确认。</div>
+        <p><strong>调用状态与业务结果分开看</strong>　SA 根据本次 VaC 报告判定。实测不符时失败，缺少可靠依据时待定。设备故障记执行异常。</p>
+        <div class="callout"><strong>项目 Skill 可选</strong>　留空时，AI 从业务代码提取控件标识。指定预设后，只能使用预设中的控件和动作。定位有歧义时，SA 会说明缺少什么依据。</div>
+        <p><strong>能验证什么</strong>　起草验收清单时，AI 根据能力索引标出验证方式与缺口。VaC 能检查控件是否可见、位置是否变化。分割线粗细仍需按原标准对照设计稿。</p>
         <p>步骤越权或缺少必要依赖时，SA 在设备操作前拒绝请求并说明原因。首版面向 Android，程序只能核对已表达且可观察的条件，主观体验仍可交给人工验收。</p>
         <div class="source-bar">
           <span>AI 文档 · <a href="product.ai.md">product.ai.md</a></span>
@@ -591,21 +592,21 @@
     <div class="tab-panel" id="tab-architecture" role="tabpanel" aria-labelledby="btn-architecture">
       <h2 class="print-tab-title">2. 架构设计</h2>
       <section class="card" id="sec-arch-overview">
-        <h2><span class="num">1</span>VaC 如何把 Tester 的预期变成可复核的结果</h2>
-        <p><strong>有序行为列表 + 隐式上下文 + 独立断言。</strong> Tester 一次提交完整的 <code>steps</code> 和 <code>expect</code>。SA 在首个动作前校验整份请求。VaC 按序执行，采集请求声明的属性，最后逐条判定。</p>
+        <h2><span class="num">1</span>VaC 如何把 AI 的预期变成可复核的结果</h2>
+        <p><strong>有序行为列表 + 隐式上下文 + 独立断言。</strong> AI 一次提交完整的 <code>steps</code> 和 <code>expect</code>。SA 在首个动作前校验整份请求。VaC 按序执行，采集请求声明的属性，最后逐条判定。</p>
         <div class="diagram-wrap">
           <svg viewBox="0 0 880 528" role="img" aria-labelledby="vac-title vac-desc" font-family="Segoe UI, Microsoft YaHei, sans-serif" text-anchor="middle">
-            <title id="vac-title">VaC 的六项职责与真实测试节点的接入关系</title>
-            <desc id="vac-desc">Tester 一次提交有序步骤和独立断言。VaCCompiler 校验全序列和依赖。VaCIR 预留。VaCRuntime 在 VaCContext 中保留本次状态，通过 VaCDriver 顺序操作并统一测量。VaCOracle 比较各项预期与实测，VaCEvidenceManager 全程留证，SA 核对报告。</desc>
+            <title id="vac-title">VaC 的六项职责与 VaC 测试节点的接入关系</title>
+            <desc id="vac-desc">AI 一次提交有序步骤和独立断言。VaCCompiler 校验全序列和依赖。VaCIR 预留。VaCRuntime 在 VaCContext 中保留本次状态，通过 VaCDriver 顺序操作并统一测量。VaCOracle 比较各项预期与实测，VaCEvidenceManager 全程留证，SA 核对报告。</desc>
             <defs>
               <marker id="vac-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
                 <path d="M0 1 L10 5 L0 9 Z" fill="var(--accent)"/>
               </marker>
             </defs>
             <rect x="12" y="8" width="856" height="68" rx="11" fill="var(--surface-soft)" stroke="var(--border)"/>
-            <text x="151" y="48" class="svg-label" font-size="16" font-weight="700">Tester · 组合验证序列</text>
+            <text x="151" y="48" class="svg-label" font-size="16" font-weight="700">AI · 组合验证序列</text>
             <path d="M290 23 V61" stroke="var(--border)"/>
-            <text x="578" y="48" font-size="15" class="svg-label">一次调用 vac_device　｜　有序 steps + 独立 expect</text>
+            <text x="578" y="48" font-size="15" class="svg-label">一次提交 checks　｜　有序 steps + 独立 expect</text>
             <rect x="12" y="106" width="856" height="318" rx="13" fill="var(--accent-soft)" stroke="var(--accent-border)"/>
             <text x="848" y="134" text-anchor="end" font-size="15" font-weight="700" fill="var(--accent)">VaC · SA 固定请求，执行中无需模型决策</text>
             <g transform="translate(32 150)">
@@ -647,7 +648,7 @@
             <rect x="12" y="454" width="856" height="66" rx="11" fill="var(--surface-soft)" stroke="var(--border)"/>
             <text x="151" y="493" class="svg-label" font-size="16" font-weight="700">SA · 复核节点结果</text>
             <path d="M290 468 V506" stroke="var(--border)"/>
-            <text x="578" y="493" font-size="15" class="svg-label">向 Tester 返回判定与报告 ID，节点提交时核对本次报告和原始依据</text>
+            <text x="578" y="493" font-size="15" class="svg-label">SA 汇总报告与未覆盖项，复核本次原始依据</text>
             <g fill="none" stroke="var(--accent)" stroke-width="1.8">
               <path d="M729 253 V277 H151"/>
               <g marker-end="url(#vac-arrow)">
@@ -685,7 +686,7 @@
         <h2><span class="num">3</span>示例 · 点击成功，为什么 AC-2 仍可能失败？</h2>
         <div class="flow-strip">任务 #4729 · AC-2　点击空白处关闭弹层</div>
         <ol class="checklist">
-          <li><strong>Tester 提交请求</strong>　指定三个动作，只检查操作后章节详情弹层是否可见。</li>
+          <li><strong>AI 提交请求</strong>　指定三个动作，只检查操作后章节详情弹层是否可见。</li>
           <li><strong>01 VaCCompiler → 03 VaCRuntime</strong>　先检查整份方案，再执行。02 VaCIR 仅预留。</li>
           <li><strong>03 VaCRuntime 调用 04 VaCDriver</strong>　点击章节入口，确认弹层已经显示，再点击弹层外的空白处一次。等原页面稳定后读取弹层状态。</li>
         </ol>
@@ -707,11 +708,11 @@
         <div class="grid-2">
           <div class="box">
             <h3>测试环节负责环境和节点</h3>
-        <p>SA 独占 MuMu 后恢复本轮所需的连接，重启目标应用并核对受测版本。应用数据保留。准备失败时不启动 Tester，记录执行异常，不产生 VaC 判定。</p>
+        <p>SA 独占 MuMu 后恢复本轮所需的连接，重启目标应用并核对受测版本。应用数据保留。准备失败时不启动 AI，记录执行异常，不产生 VaC 判定。</p>
           </div>
           <div class="box">
             <h3>VaC 负责本次检查</h3>
-            <p>Tester 通过 <code>vac_device</code> 提交操作、目标和预期。<code>run_check</code> 调度执行，只有 VaC 驱动可以调用 <code>device_action</code>。执行中不能追加操作、改写预期或自填实测。</p>
+            <p>AI 可只读查阅代码、交接材料和本节点获准使用的能力说明。SA 根据本机方案绑定应用和设备，校验全部规则后再执行。内置模式仅支持按控件操作。AI 不能提交命令或测试结论。</p>
           </div>
         </div>
         <p class="muted" style="margin-top:12px;">SA 将判定与本次任务、运行、节点尝试、版本及验收项关联。关闭 Trace 不影响证据查询，也不影响 SA 判断节点能否通过。</p>
@@ -721,8 +722,8 @@
         <h2><span class="num">5</span>架构问答（Q&amp;A）</h2>
         <div class="qa-list">
           <details class="qa-item" open>
-            <summary><span class="qa-q">Q1</span><span>你会怎么设计 VaC，让执行和判定独立于 Tester？</span></summary>
-            <div class="qa-answer">Tester 将操作放进 steps，将最终要求放进 expect。SA 校验后一次执行整份序列，中间不向模型询问下一步。VaCOracle 按目标和属性逐条判定，SA 查回报告核对节点。</div>
+            <summary><span class="qa-q">Q1</span><span>你会怎么设计 VaC，让执行和判定独立于 AI？</span></summary>
+            <div class="qa-answer">AI 将操作放进 steps，将最终要求放进 expect。SA 校验后一次执行整份序列，中间不向模型询问下一步。VaCOracle 按目标和属性逐条判定，SA 查回报告核对节点。</div>
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">Q2</span><span>为什么不能只检查点击成功，或者只看一张截图？</span></summary>
@@ -730,10 +731,10 @@
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">Q3</span><span>换一个验收项，要改运行时吗？</span></summary>
-            <div class="qa-answer">已有能力足够时，Tester 只改请求中的步骤、目标和预期。运行时按授权分派，驱动采集所需属性，判定器比较实测和预期。缺少能力时，补充对应的行为或读取函数。</div>
+            <div class="qa-answer">已有能力足够时，AI 只改请求中的步骤、目标和预期。运行时按授权分派，驱动采集所需属性，判定器比较实测和预期。缺少能力时，补充对应的行为或读取函数。</div>
           </details>
           <details class="qa-item">
-            <summary><span class="qa-q">Q4</span><span>程序能保证 Tester 没有漏写要求吗？</span></summary>
+            <summary><span class="qa-q">Q4</span><span>程序能保证 AI 没有漏写要求吗？</span></summary>
             <div class="qa-answer">不能。SA 可以拒绝未知参数和缺少必填条件的请求，但仅靠格式检查无法证明规则覆盖了整段需求。仍须对照原始验收条件审查。</div>
           </details>
           <details class="qa-item">
@@ -756,7 +757,7 @@
       <h2 class="print-tab-title">3. 技术实现</h2>
       <section class="card" id="sec-impl-request">
         <h2><span class="num">1</span>本次要验证什么</h2>
-        <p>每次核验都从一条已确认的验收条件开始。Tester 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。</p>
+        <p>每次核验都从一条已确认的验收条件开始。AI 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。</p>
         <div class="callout" id="vac-test-goal">
           <div><strong>示例 · 任务 <code>task-4729</code> 的 AC-2「点击空白处关闭弹层」</strong></div>
           <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">前提</strong><span>打开章节详情弹层，确认它已显示。否则无法证明是这次点击关闭了它。</span></div>
@@ -764,20 +765,21 @@
           <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">通过条件</strong><span>在原页面确认这个弹层已关闭。只有一条断言，弹层的 <code>visible</code> 应为 <code>false</code>。</span></div>
         </div>
         <h3 style="font-size:15px;margin:16px 0 6px;">Test 与 VaC 如何交接</h3>
-        <p>在 SA 的测试环节（Test）中，<strong>Tester 设计验证方案，VaC 执行并判定，Test 复核报告。</strong></p>
+        <p>规则会话先通过 <code>vac_capability_read</code> 读取 <code>index</code>，再按能力 ID 查询前提、参数、边界和示例。索引按本次授权筛选。SA 仍会在执行前校验规则。</p>
+        <p>在 SA 的测试环节（Test）中，<strong>AI 设计验证方案，VaC 执行并判定，Test 复核报告。</strong></p>
         <ol class="checklist" aria-label="五步交接" style="list-style:none;padding:0;gap:11px;margin:16px 0;">
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">①</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
-              <strong style="flex:0 0 134px;">Test → Tester</strong>
-              <span style="flex:1 1 350px;">SA 在真实测试节点（<code>real_test</code>）中启动 Tester 会话，传入任务和验收清单。</span>
+              <strong style="flex:0 0 134px;">Test → AI</strong>
+              <span style="flex:1 1 350px;">SA 提供验收项、应用包名、只读代码和交接材料。</span>
             </div>
           </li>
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">②</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
-              <strong style="flex:0 0 134px;">Tester → VaC</strong>
-              <span style="flex:1 1 350px;">Tester 选定一项要求，调用一次 <code>vac_device</code>，提交有序步骤 <code>steps</code> 和独立断言 <code>expect</code>。</span>
+              <strong style="flex:0 0 134px;">AI → SA</strong>
+              <span style="flex:1 1 350px;">AI 一次交回 <code>checks</code>，包含每项的页面标记、目标控件、步骤和预期。会话结束。</span>
             </div>
           </li>
           <li style="display:flex;gap:12px;">
@@ -790,65 +792,59 @@
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">④</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
-              <strong style="flex:0 0 134px;">VaC → Tester</strong>
-              <span style="flex:1 1 350px;">同一次调用返回判定、实测摘要和报告 ID。</span>
+              <strong style="flex:0 0 134px;">VaC → SA</strong>
+              <span style="flex:1 1 350px;">每个检查返回判定、实测摘要和报告 ID。</span>
             </div>
           </li>
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">⑤</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
-              <strong style="flex:0 0 134px;">Tester → Test</strong>
-              <span style="flex:1 1 350px;">Tester 提交节点结果并引用报告。SA 查回原始报告复核，决定是否继续。</span>
+              <strong style="flex:0 0 134px;">SA → Test</strong>
+              <span style="flex:1 1 350px;">SA 汇总本次报告并复核原始依据，生成节点结论。</span>
             </div>
           </li>
         </ol>
-        <p class="muted" style="font-size:13px;">② 至 ④ 是同一次工具调用。SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独占设备。</p>
+        <p class="muted" style="font-size:13px;">SA 为节点独占设备，从第 ③ 步起独立执行和判定，无需模型参与。</p>
         <details class="box" id="vac-contracts">
           <summary style="cursor:pointer;font-size:15px;font-weight:700;">JSON 字段定义与示例　<span class="muted" style="font-size:13px;font-weight:400;">按上方 ① 至 ⑤ 查阅 · 附行为清单</span></summary>
           <div class="qa-answer">
-            <p style="margin:8px 0;">示例使用带中文注释的 JSONC，实际传输使用无注释的标准 JSON。Tester 调用 <code>vac_device(criterion_id, request)</code>。一次调用对应一个已确认的验收项。</p>
+              <p style="margin:8px 0;">AI 只返回第 ② 组 JSON。应用范围和动作权限由 SA 绑定。</p>
             <details id="vac-json-1" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">① Test → Tester · 节点输入节选</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">① Test → AI · 节点输入节选</summary>
               <div class="qa-answer">
               <pre><code data-lang="jsonc">{
   "task_id": "task-4729",          // SA 绑定的当前任务
-  "role": "real_test",             // 节点角色为真实测试，是否需要设备由 Skill 决定
+  "role": "real_test",             // 保留原节点标识
   "acceptance_criteria": [         // 固定清单，id 是编号，description 是用户确认的要求
     {"id": "AC-1", "description": "弹层内不显示操作按钮"},  // 前序节点已测
-    {"id": "AC-2", "description": "点击空白处关闭弹层"},  // 本次真实测试选择这一项
+    {"id": "AC-2", "description": "点击空白处关闭弹层"},  // 本次 VaC 测试选择这一项
     {"id": "AC-3", "description": "向下滑动关闭弹层"}  // 前序节点已测
   ]
 }</code></pre>
               </div>
             </details>
             <details id="vac-json-2" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">② Tester → VaC · 一次提交完整序列</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">② AI → SA · 一次提交完整序列</summary>
               <div class="qa-answer">
               <pre><code data-lang="jsonc">{
-  "criterion_id": "AC-2",              // 选择已确认的「点击空白处关闭弹层」
-  "request": {
-    "steps": [                         // 本例的操作顺序
-      {
-        "action": "tap_element",       // 点击章节入口，准备场景
-        "target": "chapter_entry"      // 项目绑定的可点击入口
-      },
-      {
-        "action": "wait_until_visible", // 先确认目标弹层已经出现
-        "target": "chapter_dialog"      // 章节详情弹层
-      },
-      {
-        "action": "tap_outside",       // 只点击一次弹层外的安全空白处
-        "target": "chapter_dialog"     // 由驱动确认边界并选择点击点
-      }
-    ],
-    "expect": [                        // 只有一条验收断言
-      {
-        "target": "chapter_dialog",    // 检查同一个弹层
-        "property": "visible",         // 操作结束后的可见性
-        "expected": false              // 应当关闭
-      }
-    ]
-  }
+  "checks": [{
+    "criterion_id": "AC-2",
+    "screen": "chapters",
+    "targets": {
+      "chapters": {"id": "chapters"},
+      "chapter_entry": {"id": "chapter_entry"},
+      "chapter_dialog": {"description": "章节详情", "outside": "mask"},
+      "mask": {"id": "backdrop"}
+    },
+    "request": {
+      "steps": [
+        {"action": "tap_element", "target": "chapter_entry"},
+        {"action": "wait_until_visible", "target": "chapter_dialog"},
+        {"action": "tap_outside", "target": "chapter_dialog"}
+      ],
+      "expect": [{"target": "chapter_dialog", "property": "visible", "expected": false}]
+    }
+  }]
 }</code></pre>
               <div id="vac-action-values">
                 <h3 style="margin-top:14px;">工具参数取值速查</h3>
@@ -900,18 +896,18 @@
               </div>
             </details>
             <details id="vac-json-4" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">④ VaC → Tester · 同一次调用的返回值</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">④ VaC → SA · 单项判定</summary>
               <div class="qa-answer">
               <pre><code data-lang="jsonc">{
   "criterion_id": "AC-2",          // 本次核验的验收项
   "result": "fail",                // 业务判定，工具正常返回也可能失败
   "report_id": "vac-report-02",    // 指向已保存的判定报告
-  "summary": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见"  // 供 Tester 说明实测结果
+  "summary": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见"  // 供 SA 汇总
 }</code></pre>
               </div>
             </details>
             <details id="vac-json-5" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">⑤ Tester → Test · 汇总节点输出</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">⑤ SA → Test · 汇总节点输出</summary>
               <div class="qa-answer">
               <p style="margin:8px 0;">同一节点可发起多次核验，引用多份报告。本例只有一次调用，节点输出引用第 ③ 组的报告 ID。</p>
               <pre><code data-lang="jsonc">{
@@ -930,13 +926,13 @@
   "uncovered": ["AC-1", "AC-3"],    // 本节点未测的项，即使前序节点测过也照列
   "uncertainty": null               // 仅待定时填写原因、引用和继续条件
 }</code></pre>
-              <p style="margin:8px 0;"><code>scope</code> 由 SA 绑定任务、运行、节点尝试、受测版本、设备和权限。Tester 只提供验收项编号、行为列表和预期。节点证据的 <code>expected</code>、<code>observed</code> 为文字，<code>references</code> 指向报告。报告的 <code>assertions</code> 保存逐条实测，报告的 <code>references</code> 指向原始记录。</p>
+              <p style="margin:8px 0;"><code>scope</code> 由 SA 绑定任务、运行、节点尝试、受测版本、设备和权限。AI 提供验收项编号、页面标记、控件、行为和预期。节点证据的 <code>expected</code>、<code>observed</code> 为文字，<code>references</code> 指向报告。报告的 <code>assertions</code> 保存逐条实测，报告的 <code>references</code> 指向原始记录。</p>
               </div>
             </details>
             <details id="vac-catalog" style="padding:10px 0;border-top:1px solid var(--border);">
               <summary style="cursor:pointer;font-size:14px;font-weight:700;">行为清单 · 6 个基础行为与 8 个高级行为（Android 首版，按授权开放）</summary>
               <div class="qa-answer">
-              <p style="margin:8px 0;">SA 通过 <code>vac_device</code> 的工具定义向 Tester 告知本次可用的行为、目标和参数。Tester 可以在同一份 <code>steps</code> 中混合排列两类行为，每项都用 <code>action</code> 选择函数。高级行为复用基础行为，不能借此扩大设备权限。具体开放的子集由项目和本次授权决定。</p>
+              <p style="margin:8px 0;">默认只允许按控件操作。已选 Skill 时省略 <code>screen</code> 和 <code>targets</code>，仅从预设中选择控件和动作。原始坐标动作仅供明示授权的预设使用。</p>
               <div id="vac-basics">
                 <h3 style="margin-top:14px;">基础行为 · 一次定位、读取或操作</h3>
               <div style="overflow-x:auto;">
@@ -972,7 +968,7 @@
               </div>
               </div>
               <p style="margin:8px 0;"><strong>行为与断言分开</strong>　行为清单列出可用能力，具体执行哪些由 <code>steps</code> 决定。<code>expect</code> 独立声明要核对的结果。仅当验收条件明确需要前后对比时，才在请求中安排相应采集步骤，并由已授权的读取函数使用本次记录。</p>
-              <p style="margin:8px 0;"><strong>为什么 Skill 里还有 device_action？</strong>　它授权 VaC 驱动执行点击、滑动和返回。SA 暂不向测试会话发布这个工具，直接调用也会被拒绝。Tester 仍可按授权读取设备状态、控件树、截图和日志。普通回执不能单独证明通过。</p>
+              <p style="margin:8px 0;"><strong>谁能控制设备？</strong>　只有 VaC 驱动可以发出手势。AI 生成规则时只能读取代码与交接材料。</p>
               </div>
             </details>
           </div>
@@ -980,10 +976,10 @@
       </section>
 
       <section class="card" id="sec-impl-handoff">
-        <h2><span class="num">2</span>Tester 和 SA 分别提供什么</h2>
+        <h2><span class="num">2</span>AI 和 SA 分别提供什么</h2>
         <div class="grid-2">
           <div class="box">
-            <h3>Tester 提交请求</h3>
+            <h3>AI 提交请求</h3>
             <p><strong>criterion_id</strong> 指明验收项。<strong>request</strong> 包含两部分。</p>
             <ul style="margin-top:5px;">
               <li><strong>steps</strong> 指定按什么顺序执行哪些动作。</li>
@@ -992,11 +988,11 @@
           </div>
           <div class="box">
             <h3>SA 绑定执行范围</h3>
-            <p>工具入口 <strong>invoke</strong> 核对编号，把受测版本、资源、权限以及本次可用的行为和读取函数绑定到 <strong>scope</strong>。</p>
-            <p style="margin-top:6px;">Tester 无权提供实测值或判定结果。</p>
+            <p>SA 从仓库方案绑定受测版本、应用与设备，逐项检查目标、动作与断言，全部有效后才执行首个动作。</p>
+            <p style="margin-top:6px;">AI 无权提供实测值或判定结果。</p>
           </div>
         </div>
-        <p style="margin-top:12px;">在设备测试中，Tester 调用 <code>vac_device(criterion_id, request)</code>。SA 绑定权限后，把请求交给通用入口 <code>run_check(request, scope)</code>，Tester 等待这次调用返回。</p>
+        <p style="margin-top:12px;">规则中使用资源 ID 或无障碍描述定位目标。没有可靠标识时，返回空列表及缺失原因。SA 记录待定，不生成通过报告。</p>
       </section>
 
       <section class="card" id="sec-impl-dispatch">
@@ -1039,7 +1035,7 @@
 
       <section class="card" id="sec-impl-order">
         <h2><span class="num">4</span>示例 · AC-2 如何得到判定</h2>
-        <p>下面模拟「点击已执行，弹层仍可见」。设备已停在章节列表，Tester 一次提交第 ② 组 JSON。<code>chapter_entry</code> 和 <code>chapter_dialog</code> 分别指项目中的章节入口和详情弹层。</p>
+        <p>下面模拟「点击已执行，弹层仍可见」。设备已停在章节列表，AI 一次提交第 ② 组 JSON。<code>chapter_entry</code> 和 <code>chapter_dialog</code> 分别指项目中的章节入口和详情弹层。</p>
         <p style="margin-bottom:4px;"><strong>执行三个动作</strong>　确认弹层出现是点击前提，最终只核对点击后弹层是否关闭。</p>
         <ol class="checklist" aria-label="AC-2 的三个动作" style="list-style:none;padding:0;gap:0;">
           <li style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;padding:9px 0;border-bottom:1px solid var(--border);">
@@ -1085,25 +1081,25 @@
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">④</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
-              <strong style="flex:0 0 134px;">Tester 收到判定</strong>
-              <span style="flex:1 1 350px;"><code>vac_device</code> 返回。<code>reply</code> 带回 AC-2、<code>fail</code>、实测摘要和报告 ID。</span>
+              <strong style="flex:0 0 134px;">SA 收到判定</strong>
+              <span style="flex:1 1 350px;">报告中有 AC-2、<code>fail</code>、实测摘要和报告 ID。</span>
             </div>
           </li>
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">⑤</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
               <strong style="flex:0 0 134px;">Test 复核结果</strong>
-              <span style="flex:1 1 350px;">Tester 在 <code>evidence[].references</code> 中引用 <code>vac-report-02</code>。SA 查回第 ③ 步的报告，无需再次操作设备。</span>
+              <span style="flex:1 1 350px;">SA 引用 <code>vac-report-02</code>，再从存储复核原始报告，无需重放操作。</span>
             </div>
           </li>
         </ol>
         <div class="grid-2">
           <div class="box">
-            <h3>如实提交 fail</h3>
+            <h3>实测不符</h3>
             <p>SA 确认报告属于本次 AC-2，保存失败，停止推进。</p>
           </div>
           <div class="box">
-            <h3>改报 pass</h3>
+            <h3>报告与结论冲突</h3>
             <p>SA 核对本次全部报告，发现 AC-2 的原始判定为 <strong>fail</strong>，拒绝这份节点输出。</p>
           </div>
         </div>
@@ -1112,55 +1108,24 @@
           <summary style="cursor:pointer;font-size:15px;font-weight:700;">模块伪代码附录　<span class="muted" style="font-size:13px;font-weight:400;">按职责展开 · 从会话启动到报告复核</span></summary>
           <div class="qa-answer">
             <details id="vac-code-1" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Test · 准备会话、授权工具和绑定设备</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Test · 一次生成规则</summary>
               <div class="qa-answer">
-              <p style="margin:8px 0;">这里提取 <code>run_pipeline</code> 和 <code>run_agent_step</code> 中需要设备的真实测试分支。Test 负责独占设备。MuMu 的应用重启与版本核对由 SA 执行，任一步失败都在 Tester 启动前停止。<code>preparation_tools</code> 只提供已授权的设备观察工具和其他非手势工具，<code>authorized_vac_tools</code> 追加获准的核验工具。VaC 复用本次独占的设备。</p>
-              <p style="margin:8px 0;">注册工具时保留节点信息。调用时，<code>current_attempt_context</code> 从 SA 查回本次任务和运行，只允许选择已确认清单内的验收项。</p>
-              <pre><code data-lang="python"># 仅展示 real_test 中 Skill 需要设备的分支，省略建会话和格式自纠
-def run_real_test(run, step, session):
-    step_input = build_two_layer_input(run, step)
-    with device_pool.acquire(step.device_id) as device:
-        prepare_mumu_session(device, step)
-        verify_loaded_commit(device, run.tested_commit)
-        tools = preparation_tools(step)
-        tools.extend(authorized_vac_tools(step))
-        raw = session.run(input=step_input, tools=tools)  # 此处发生工具调用
-        output = parse_step_output(raw)
-
-    verify_output(run, step, output)  # 读取已保存的依据，无需再次操作设备
-    return output                    # 交回串行执行器保存并决定下一步
-
-def authorized_vac_tools(step):
-    if step.role != "real_test" or not device_check_allowed(step):
-        return []
-
-    def invoke(criterion_id, request):
-        # SA 从本次尝试取得可信上下文，复用 Test 已独占的设备
-        scope = current_attempt_context(step, criterion_id)
-        return run_check(request, scope)
-
-    return [tool("vac_device", invoke)]</code></pre>
+              <p>SA 完成设备准备和版本核验后，将验收项交给 AI。生成规则的会话没有执行权限。</p>
+              <pre><code data-lang="python">with readonly_session(test_read, artifact_read, vac_capability_read) as ai:
+    payload = ai.generate(step_input)  # 一次返回整批 checks
+output = tools.run_rules(payload)     # 此时会话已关闭</code></pre>
               </div>
             </details>
             <details id="vac-code-2" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Tester · 选择验收项并引用报告</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">SA · 校验并执行整批规则</summary>
               <div class="qa-answer">
-              <p style="margin:8px 0;"><code>choose_criterion</code> 从固定清单选择一项，<code>observe_scene</code> 只读取初始状态。准备场景需要的手势也写入 <code>steps</code>。<code>design_check</code> 结合验收条件、开发交接与授权行为生成请求。<code>call_tool</code> 等待本次报告，返回后再构建节点输出。</p>
-              <pre><code data-lang="python"># 展开同一会话内对一个验收项的核验
-def tester_turn(step_input, call_tool):
-    ac = choose_criterion(step_input.acceptance_criteria)
-    observe_scene(step_input, ac, call_tool)  # 只观察，手势交给 VaC
-    request = design_check(ac, step_input.coding_handoff)
-    reply = call_tool("vac_device", criterion_id=ac.id, request=request)
-
-    evidence = {
-        "criterion_id": ac.id,
-        "expected": ac.description,
-        "observed": reply.summary,
-        "references": [reply.report_id]
-    }
-    return build_step_output(step_input, result=reply.result, evidence=[evidence])</code></pre>
-              <p style="margin:8px 0;"><code>build_step_output</code> 按节点协议补齐说明、摘要、产物、未覆盖项和待定说明。本节点未测的项列入 <code>uncovered</code>。多项核验分别保存报告，再汇总节点结果。</p>
+              <pre><code data-lang="python">rules = bind_rules(payload, step, criteria)
+if not rules:
+    return record_gap(payload["reason"])
+checks = [prepare_vac(run, *rule) for rule in rules]
+reports = [execute() for execute in checks]
+return build_result(reports, criteria)</code></pre>
+              <p>失败优先，缺证待定。未测项列入 <code>uncovered</code>。</p>
               </div>
             </details>
             <details id="vac-code-3" style="padding:10px 0;border-top:1px solid var(--border);">
@@ -1190,7 +1155,7 @@ def tester_turn(step_input, call_tool):
         scope.require_expected_type(prop, rule["expected"])
         scope.require_dependencies(rule, steps)  # 按属性声明检查所需前置步骤
     return freeze(request)  # 首版直接传递原有 steps 和 expect</code></pre>
-              <p style="margin:8px 0;"><code>require_authorized_step</code> 核对参数、目标和底层权限，拒绝未知字段。即使只有最后一步越权，前面的动作也不会执行。依赖检查仅针对本次声明的行为和断言。校验无法证明 Tester 已覆盖全部自然语言要求。</p>
+              <p style="margin:8px 0;"><code>require_authorized_step</code> 核对参数、目标和底层权限，拒绝未知字段。即使只有最后一步越权，前面的动作也不会执行。依赖检查仅针对本次声明的行为和断言。校验无法证明 AI 已覆盖全部自然语言要求。</p>
               <p style="margin:8px 0;"><code>freeze</code> 只固定原有请求。首版不生成独立指令，也不引入显式变量、循环或条件分支语法。</p>
               </div>
             </details>
@@ -1284,7 +1249,7 @@ class VaCOracle:
               <summary style="cursor:pointer;font-size:14px;font-weight:700;">06 VaCEvidenceManager 与 Test · 留证、回查和复核</summary>
               <div class="qa-answer">
               <p style="margin:8px 0;"><code>record</code> 关联 <code>scope</code> 和 <code>plan</code>。<code>save_receipt</code> 与 <code>save_source</code> 保存原始依据，<code>save_step</code> 返回每步的引用。<code>finish</code> 汇总 <code>ctx.history</code>、<code>assertions</code> 和 <code>verdict</code>，把报告与已有依据关联。中止或异常退出时保留已完成的步骤、最后一次操作和终止原因。报告保存失败时不能返回通过。</p>
-              <p style="margin:8px 0;"><code>parse_step_output</code> 把会话返回的节点输出解析成 <code>output</code>。所有结果先核对节点协议、验收项和引用归属。真实测试的每种结论都查回已有 VaC 记录。声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。</p>
+              <p style="margin:8px 0;"><code>parse_step_output</code> 把会话返回的节点输出解析成 <code>output</code>。所有结果先核对节点协议、验收项和引用归属。VaC 测试的每种结论都查回已有 VaC 记录。声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。</p>
               <pre><code data-lang="python">def verify_output(run, step, output):
     validate_node_contract_and_references(run, step, output)
     if step.role == "real_test":
@@ -1311,7 +1276,7 @@ def review_reports(records, output, criteria):
             </details>
           </div>
         </details>
-        <p class="muted" style="margin-top:12px;font-size:13px;">首版方案 A 允许引用本次失败报告或有效的现场记录。每个已判失败的验收项都要有同一尝试、同一受测版本的依据。只引用通过或待定报告不能报失败。</p>
+        <p class="muted" style="margin-top:12px;font-size:13px;">业务结论由 SA 根据本轮报告生成。历史记录仍可查看。设备故障单独记执行异常。</p>
         <div class="source-bar">
           <span>AI 文档 · <a href="implementation.ai.md">implementation.ai.md</a></span>
           <a href="../task-verification/overview.human.html#implementation">返回测试环节 · 技术实现 →</a>

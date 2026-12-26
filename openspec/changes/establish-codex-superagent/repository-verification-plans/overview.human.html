@@ -521,7 +521,7 @@
         <span class="badge badge-accent">LazyHz SuperAgent</span>
         <span class="badge badge-ok">首版设计已确认</span>
         <span class="badge badge-warn">仓库方案与 Skill 可在工作台配置 · 实机待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-23</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-24 · VaC 测试</span>
       </div>
       <div class="actions">
         <a class="top-link" href="../overview.human.html">项目总览</a>
@@ -555,7 +555,7 @@
             <h3>测试资源</h3>
             <p>在「全部」中搜索资源 ID、类型或端口。点「查看配置」核对详情。配置已锁定的设备仍可能空闲，实际占用数量可在页头查看。</p>
             <p>MuMu 从本机安装中选择，填写实例编号和 ADB 服务端口。Metro 选择 Docker 环境并填写端口。编辑前可查看引用。</p>
-            <p>从「测试资源 → Skill」或节点里点「新建 Skill」。选真实测试，填写测试说明和包名，按 Android 界面树登记控件和页面标记。勾选动作，预览授权后保存。在节点里新建并启用后，会直接选中它。</p>
+            <p>VaC 测试默认无需 Skill。需要限定控件与动作时，可从「测试资源 → Skill」新建预设，在节点中选用。</p>
           </div>
           <div class="box">
             <h3>仓库配置</h3>
@@ -563,19 +563,19 @@
           </div>
         </div>
         <p><strong>测试要换 Node 版本时</strong>，在「测试资源 → Docker 环境」选择开发环境，点「复制为测试环境」。给副本取新 ID、填写本机镜像和配额，再到测试节点或 Metro 服务中选用。原有方案不会自动切换。</p>
-        <p class="callout">以 <strong>castloop-app</strong> 为例。三套方案都从编码测试开始，用到模拟器时再加上真实测试。</p>
+        <p class="callout">以 <strong>castloop-app</strong> 为例。三套方案都从编码测试开始，用到模拟器时再加上 VaC 测试。</p>
         <table>
           <thead><tr><th>方案</th><th>执行顺序</th><th>适用场景</th></tr></thead>
           <tbody>
             <tr><td>基础测试</td><td>编码测试</td><td>快速回归</td></tr>
-            <tr><td>App 完整测试 <span class="badge badge-accent">示例默认</span></td><td>编码测试 → 真实测试</td><td>在 MuMu 上核对实际操作效果</td></tr>
-            <tr><td>发布前验收</td><td>编码测试 → 真实测试 → 人工验收</td><td>需要本人再核对一次</td></tr>
+            <tr><td>App 完整测试 <span class="badge badge-accent">示例默认</span></td><td>编码测试 → VaC 测试</td><td>在 MuMu 上核对实际操作效果</td></tr>
+            <tr><td>发布前验收</td><td>编码测试 → VaC 测试 → 人工验收</td><td>需要本人再核对一次</td></tr>
           </tbody>
         </table>
         <p>可新建、复制、改名、停用或删除方案。点击「设为默认」不会改变已有任务的选择。首个编码测试固定，后续还可加入自定义 Agent。</p>
-        <p>单击节点查看固定角色指令、Skill 正文、补充 Prompt 和执行权限。人工节点显示验收说明。双击节点可编辑配置。</p>
-        <p>要让「视觉比对」截取真实测试结束时的页面，在自定义 Skill 中勾选「截图」，把节点紧接在真实测试之后，选择「沿用上一节点的设备配置」。也可单独选择设备和服务。</p>
-        <p class="muted">如果两个方案共用「真实测试」，编辑时默认只修改当前方案。勾选同步后，才一起更新列出的其他方案。</p>
+        <p>为 VaC 测试选择 Metro 和 MuMu，填写包名与 Scheme。单击节点查看固定角色指令、Skill 正文、补充 Prompt 和执行权限。人工节点显示验收说明。双击节点可编辑配置。</p>
+        <p>要让「视觉比对」截取 VaC 测试结束时的页面，在自定义 Skill 中勾选「截图」，把节点紧接在 VaC 测试之后，选择「沿用上一节点的设备配置」。也可单独选择设备和服务。</p>
+        <p class="muted">如果两个方案共用「VaC 测试」，编辑时默认只修改当前方案。勾选同步后，才一起更新列出的其他方案。</p>
         <p>点击「预览 TOML」可切换查看测试方案和仓库配置。资源页也能预览环境、服务和设备，安装路径已隐藏。预览窗口只读，修改方案请使用表单。</p>
       </section>
 
@@ -585,7 +585,7 @@
         <p>只列出当前任务涉及的仓库。<strong>可以选多个仓库，每个仓库最多选一套方案。</strong>勾选仓库时带入默认方案，也可以切换。默认方案不会自动启动。</p>
         <p>没有可用方案时，Test 显示「暂无测试方案」。点「前往仓库配置」创建方案，再点「应用到任务」回到 Test。选择方案后仍需确认才能开始测试。</p>
         <p>已有方案时，点「管理方案」可直接查看选中的方案。离开前如果还有未保存的修改，可以取消跳转，继续填写。</p>
-        <p>旧版独立计划仍能执行编码测试。需要真实测试时，选择包含真实测试的仓库方案，SA 会核对 MuMu 加载的代码版本。旧计划无法用设备序列号直接启动真实测试。</p>
+        <p>旧版独立计划仍能执行编码测试。需要 VaC 测试时，选择包含 VaC 测试的仓库方案，SA 会核对 MuMu 加载的代码版本。旧计划无法用设备序列号直接启动 VaC 测试。</p>
         <p>App 和 Web 共用一份任务清单。请在描述里写清适用范围，无需给验收项分配仓库。只选 App 时，Web 显示为未测试，清单仍保留所有条目。<a href="../从mock合并的决策.html#task-criteria">查看例子</a></p>
         <p>也可以从方案点「用于任务」，只替换对应仓库的选择。开发交接前可以先准备草稿。通过「本次调整」补充的测试重点只用于当前任务。</p>
         <div class="callout">只做排查时可以选择「本次不测试」。确认后显示<strong>未测试</strong>，不创建验证运行，之后仍可补选。</div>
@@ -596,13 +596,13 @@
         <table>
           <thead><tr><th>情况</th><th>下一步</th></tr></thead>
           <tbody>
-            <tr><td>缺少 Skill 或资源已停用</td><td>方案和相关节点显示「待配置」。在 Test 查看缺项，点「管理方案」回到仓库修正。草稿可保留，其他有效方案仍可使用。运行期间不能修改本轮引用的环境、设备、服务和 Skill。</td></tr>
+            <tr><td>已选 Skill 缺失 或资源已停用</td><td>方案和相关节点显示「待配置」。在 Test 查看缺项，点「管理方案」回到仓库修正。草稿可保留，其他有效方案仍可使用。运行期间不能修改本轮引用的环境、设备、服务和 Skill。</td></tr>
             <tr><td>设备已被占用</td><td>选方案和确认启动时会提示排队。编码测试照常执行，轮到需要设备的节点时才等待。</td></tr>
             <tr><td>测试配置已锁定</td><td>在「测试资源」点「刷新状态」查看哪些任务在用这份配置。锁定期间不能编辑，设备仍可供其他任务排队使用。</td></tr>
-            <tr><td>MuMu 正被其他任务使用</td><td>资源页显示「占用中」。任务运行到真实测试时显示「等待设备」，设备释放后自动继续。</td></tr>
+            <tr><td>MuMu 正被其他任务使用</td><td>资源页显示「占用中」。任务运行到 VaC 测试时显示「等待设备」，设备释放后自动继续。</td></tr>
           <tr><td>开始新的设备会话</td><td>SA 重启目标应用，保留登录和本地数据。相邻节点使用同一仓库、版本、应用、服务和设备时沿用当前页面。会话结束后，未保存的页面状态可能丢失。</td></tr>
             <tr><td>原生依赖已变化</td><td>手工安装兼容的 Dev Client，更新设备登记后再开始。SA 不会自动装包。</td></tr>
-            <tr><td>无法确认应用加载的版本</td><td>暂停真实测试，显示缺少的版本信息。旧画面不能用作这次测试的依据。</td></tr>
+            <tr><td>无法确认应用加载的版本</td><td>暂停 VaC 测试，显示缺少的版本信息。旧画面不能用作这次测试的依据。</td></tr>
           </tbody>
         </table>
         <div class="link-row">
@@ -621,7 +621,7 @@
         <p>仓库决定哪些目录允许补充测试。编码测试只能在这个范围内写入，仓库未指定目录时只能读取。节点可单独选用测试环境，仓库默认环境保持原样。</p>
         <p>开发默认环境在测试资源页只读。SA 会核对所有仓库的引用，防止测试调整影响开发 Worker。测试副本只复制配置，不复制镜像或容器，保留原环境的运行限制。</p>
         <p>安装目录由 SA 核对。工作台只能选择系统已发现或本机已登记的安装。找不到时，先在本机登记设备并刷新。</p>
-        <p>整轮验证期间保护配置，只有真实测试期间占用模拟器。比如进入人工验收后，其他任务可以使用同一台 MuMu。</p>
+        <p>整轮验证期间保护配置，只有 VaC 测试期间占用模拟器。比如进入人工验收后，其他任务可以使用同一台 MuMu。</p>
         <p>Task 提供需求、验收清单和已交接的代码版本。SA 按仓库解析配置并核对权限，确认后保存这次实际使用的内容。只有运行到需要设备的节点，SA 才申请设备。</p>
         <p>仓库提供方案，任务保存选择。新任务不会自动生成测试节点。旧任务的独立计划会保留到你确认替换为止。替换后仍能查看历史结果。</p>
         <div class="callout">本模块负责选择方案、准备和释放资源。节点如何执行、证据怎么核验、何时算完成，沿用<a href="../task-verification/overview.human.html#architecture">测试环节的架构设计</a>。</div>
@@ -632,11 +632,11 @@
         <div class="grid-2">
           <div class="box">
             <h3>应用从哪里加载代码</h3>
-            <p>每个 Task 用独立的离线容器运行 Metro。SA 仅在本机转发，确认前台应用执行了本轮入口代码后才交给 Tester。</p>
+            <p>每个 Task 用独立的离线容器运行 Metro。SA 仅在本机转发，确认前台应用执行了本轮入口代码后才开始生成规则。</p>
           </div>
           <div class="box">
             <h3>Agent 如何操作应用</h3>
-            <p>用户在 Skill 里指定能操作哪些控件。例如，允许「点击弹层外部」时，要选出弹层和对应的遮罩。只有 VaC 能执行获准的手势。界面树用于核验，截图和日志由用户单独授权。</p>
+            <p>AI 根据业务代码和验收项指定控件，SA 只在指定应用内执行规则并判定结果。使用预设时，只能引用预设中的控件和动作。</p>
           </div>
         </div>
         <p class="callout">设备操作和服务网络分开控制。即使 Agent 没有执行命令的权限，仍可使用获准的设备工具。普通测试容器保持离线。</p>
@@ -657,7 +657,7 @@
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">Q3</span><span>只有一台 MuMu，所有测试都得排队吗？</span></summary>
-            <div class="qa-answer">不同 Task 可以同时跑编码测试。只有需要同一台 MuMu 的真实测试才会排队，防止一个任务的点击或截图混入另一个任务。</div>
+            <div class="qa-answer">不同 Task 可以同时跑编码测试。只有需要同一台 MuMu 的 VaC 测试才会排队，防止一个任务的点击或截图混入另一个任务。</div>
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">Q4</span><span>为什么要保留每个仓库的节点分组？</span></summary>
@@ -672,7 +672,7 @@
       <h2 class="print-tab-title">第三部分 · 技术实现</h2>
       <section class="card" id="sec-impl-references">
         <h2><span class="num">1</span>从 App 完整测试找到对应资源</h2>
-        <p>仓库方案的 <code>default_plan = "app"</code> 指向 <code>plans.app</code>。其中的 <code>steps = ["code", "android"]</code> 决定先执行编码测试，再进行 Android 真实测试。</p>
+        <p>仓库方案的 <code>default_plan = "app"</code> 指向 <code>plans.app</code>。其中的 <code>steps = ["code", "android"]</code> 决定先执行编码测试，再进行 Android VaC 测试。</p>
         <table>
           <thead><tr><th>节点字段</th><th>SA 按 ID 查到的配置</th></tr></thead>
           <tbody>
@@ -698,7 +698,7 @@ test_paths = ["__tests__/**", "tests/**"]</code></pre>
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">2</span><span>方案和节点 · .sa/verification-plans/castloop-app.toml</span></summary>
-            <p>节点预览和执行器共用角色模板。草稿保留失效的 Skill ID，启动前 SA 再核对 Skill 是否可用。</p>
+            <p>节点预览和执行器共用角色模板。草稿保留失效的 Skill ID，启动前 SA 再核对已选 Skill 是否可用。空选时直接使用内置能力。</p>
             <p>工作台提交结构化配置和版本号，由 SA 生成文件。接口拒绝直接提交 TOML 原文。修改共用节点还需提交用户确认同步的节点 ID。</p>
             <pre><code data-lang="toml">project = "xnarrator-online"
 repository = "castloop-app"
@@ -725,15 +725,15 @@ write = true
 prompt = "使用 Jest 运行相关回归测试，必要时补充测试用例。"
 
 [steps.android]
-name = "真实测试"
+name = "VaC 测试"
 role = "real_test"
 service = "castloop-metro"
 device = "mumu-0"
-skill = "mumu-app"
+skill = ""  # 默认使用内置能力
 package = "com.xverse.castloop"
 scheme = "exp+castloopapp"
 execute = false
-prompt = "重点检查 Android 上的界面与手势，保留关键步骤截图。"
+prompt = "重点检查弹层的点击和滑动关闭行为。"
 
 [steps.review]
 name = "人工验收"
@@ -782,7 +782,7 @@ vac:
     chapter_dialog: {description: "章节详情", outside: backdrop}
     backdrop: {description: "弹层外空白区"}
 ---
-用 vac_device 核对验收项，引用本次报告。安装前请替换示例控件标识。</code></pre>
+编写规则时使用预设控件。安装前请替换示例控件标识。</code></pre>
           </details>
         </div>
       </section>
@@ -815,7 +815,7 @@ vac:
         <p>每个节点都有自己的 <code>device_session</code> 回执。复用时 <code>session_id</code> 相同，后续回执标明 <code>reused=true</code>、<code>app_restarted=false</code>。同一事务中保存结果并领取下一步，其他任务无法插入。</p>
         <p>节点设置 <code>execute = false</code> 会关闭 Agent 的 <code>test_exec</code>。SA 仍可管理连接，Agent 可按授权读取设备信息，并通过 VaC 提交操作。</p>
         <p>每个节点都有仓库、方案和节点 ID。两个仓库可以使用相同的节点名称和 ID。补交测试只更新所属仓库的受测 commit。</p>
-        <div class="callout callout-warn"><strong>首版采用预装的 Android Dev Client</strong>。SA 检查包名、应用版本和本轮运行标记，回执可在测试产物中查看。原生依赖变化后，由用户安装兼容 APK，并登记 <code>native_commit</code> 和 <code>apk_sha256</code>。未核对成功时不启动 Tester。</div>
+        <div class="callout callout-warn"><strong>首版采用预装的 Android Dev Client</strong>。SA 检查包名、应用版本和本轮运行标记，回执可在测试产物中查看。原生依赖变化后，由用户安装兼容 APK，并登记 <code>native_commit</code> 和 <code>apk_sha256</code>。未核对成功时不启动 AI。</div>
         <div class="source-bar"><span>配置、交接和设备连接示例</span><a href="implementation.ai.md">implementation.ai.md</a></div>
       </section>
     </div>

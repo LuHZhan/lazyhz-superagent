@@ -45,7 +45,7 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <header><div class="mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" stroke-linejoin="round"><path d="M12 2 22 7v10l-10 5-10-5V7zM2 7l10 5 10-5M12 12v10M7 4.5l10 5v5"/></svg></div><b>LazyHz SuperAgent</b><span> /　工作台</span><a href="../../../public/mock/verification-workbench.html">打开原型 ↗</a></header>
 <main>
 <aside><p>决策记录 · 首版</p><nav aria-label="本文目录">
-<a href="#summary" class="on">二十五项决策</a><a href="#workbench">工作台与任务</a><a href="#test">测试与完成判定</a><a href="#device">Docker 与 MuMu</a><a href="#motion">旋转与加载</a><a href="#checks">验证记录</a><a href="#decision">失败举证</a><a href="#preparation">MuMu 前置清理</a><a href="#installation">MuMu 安装目录</a><a href="#environment">Docker 环境权限</a><a href="#skill">Skill 授权</a><a href="#repo-settings">仓库设置只读</a><a href="#no-plan">新任务先选方案</a><a href="#legacy-device">旧计划与真实测试</a><a href="#custom-device">跨节点设备会话</a><a href="#failed-run">执行异常与重新验证</a><a href="#chat-reply">Chat 回复操作</a><a href="#chat-images">Chat 图片上传</a><a href="#task-project">创建任务与仓库职责</a>
+<a href="#summary" class="on">二十七项决策</a><a href="#workbench">工作台与任务</a><a href="#test">测试与完成判定</a><a href="#device">Docker 与 MuMu</a><a href="#motion">旋转与加载</a><a href="#checks">验证记录</a><a href="#decision">失败举证</a><a href="#preparation">MuMu 前置清理</a><a href="#installation">MuMu 安装目录</a><a href="#environment">Docker 环境权限</a><a href="#skill">Skill 授权</a><a href="#repo-settings">仓库设置只读</a><a href="#no-plan">新任务先选方案</a><a href="#legacy-device">旧计划与真实测试</a><a href="#custom-device">跨节点设备会话</a><a href="#failed-run">执行异常与重新验证</a><a href="#chat-reply">Chat 回复操作</a><a href="#chat-images">Chat 图片上传</a><a href="#task-project">创建任务与仓库职责</a>
 <a href="#task-number">任务自动编号</a>
 <a href="#issue-status">缺陷关闭状态</a>
 <a href="#current-task">返回当前任务</a>
@@ -56,6 +56,8 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <a href="#human-review">人工验收范围</a>
 <a href="#task-criteria">任务级验收清单</a>
 <a href="#custom-evidence">自定义 Agent 独立举证</a>
+<a href="#vac-rules">VaC 测试与控件定位</a>
+<a href="#criteria-guidance">验收建议与能力缺口</a>
 </nav></aside>
 <div>
 <section id="summary">
@@ -65,11 +67,11 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <div class="pair">
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 按仓库分组串行</h3><p>先跑完一个仓库的全部节点，再进入下一个仓库。不同仓库的提交和证据分开保存，最后按同一份验收清单汇总。</p></article>
 <article><span class="tag warn">已确认 · 待实机联调</span><h3>方案 A · 复用预装客户端</h3><p>用户准备 Android Dev Client。SA 为当前任务启动独立 Metro，确认 MuMu 加载本轮代码后才开放操作。原生依赖变化时由用户换包。</p></article>
-<article><span class="tag">已确认 · 首版</span><h3>方案 A · 失败可用现场证据</h3><p>通过必须引用 VaC 通过报告。发现可见缺陷时，可用本次截图、界面树或日志说明失败。<a href="#decision">查看判定规则</a></p></article>
+<article><span class="tag">历史规则 · 见决策 26</span><h3>方案 A · 失败可用现场证据</h3><p>通过必须引用 VaC 通过报告。发现可见缺陷时，可用本次截图、界面树或日志说明失败。<a href="#decision">查看判定规则</a></p></article>
 <article><span class="tag">已确认 · 替身测试通过</span><h3>方案 A · 只重启目标应用</h3><p>每轮回收 SA 残留连接，保留登录、缓存和本地数据库。准备失败会终止本轮。<a href="#preparation">查看清理范围</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 选择本机 MuMu 安装</h3><p>SA 查找 Windows 已安装和本机已登记的 MuMu。工作台只提交选项 ID，不接受手填程序路径。<a href="#installation">查看登记方式</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 开发环境只读，测试可复制配置</h3><p>测试可以沿用开发环境。要换镜像或调整配额，先复制为测试专用环境，再由节点或 Metro 选用。<a href="#environment">查看示例</a></p></article>
-<article><span class="tag">已确认 · 已实现</span><h3>方案 B · 从工作台创建真实测试 Skill</h3><p>在页面填写应用、控件、动作和测试说明，预览授权后再保存。不需要事先准备本机模板。<a href="#skill">查看授权方式</a></p></article>
+<article><span class="tag">已确认 · 已实现</span><h3>方案 B · 从工作台创建可选的 VaC 预设</h3><p>在页面填写应用、控件、动作和测试说明，预览授权后再保存。不需要事先准备本机模板。<a href="#skill">查看授权方式</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>仓库设置全部只读</h3><p>测试直接沿用仓库设置的基线分支、默认 Docker 环境和测试写入范围。页面可查看生效值，不能改写仓库配置。<a href="#repo-settings">查看写入范围</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 新任务先选仓库方案</h3><p>仓库还没有可用方案时，Test 显示「暂无测试方案」，可前往仓库创建。以后同一仓库的任务都可以复用。<a href="#no-plan">查看规则</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 真实测试须用仓库方案</h3><p>旧版独立计划可以继续跑编码测试。真实测试须由 SA 核对设备加载的代码版本，不能再直连旧设备。<a href="#legacy-device">查看旧计划如何切换</a></p></article>
@@ -88,6 +90,8 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 人工验收要选实测项</h3><p>至少勾选一项并写明依据，才能提交通过或未通过。<a href="#human-review">查看例子</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>方案 A · 一个任务共用一份验收清单</h3><p>验收项不绑定仓库。各组分别举证，SA 按验收项编号汇总。<a href="#task-criteria">查看多仓库示例</a></p></article>
 <article><span class="tag">已确认 · 已实现</span><h3>方案 B · 自定义 Agent 可独立举证</h3><p>专项检查可单独判定，不增加验收项覆盖数。<a href="#custom-evidence">查看视觉比对示例</a></p></article>
+<article><span class="tag">已确认 · 方案 A</span><h3>VaC 测试默认无需 Skill</h3><p>AI 根据代码指定控件并编写规则。SA 校验后独立执行、取证和判定。<a href="#vac-rules">查看决策 26</a></p></article>
+<article><span class="tag">已确认 · 方案 B</span><h3>保留验收标准，标注验证方式与能力缺口</h3><p>先写清需求，再查 VaC 能力。无法自动验证的部分保留原要求。<a href="#criteria-guidance">查看决策 27</a></p></article>
 </div>
 </section>
 <section id="workbench"><h2>工作台与任务</h2><div class="sheet">
@@ -152,6 +156,7 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <p><a href="../../../tests/test_metro.py">设备与转发测试</a> · <a href="../../../tests/test_repository_plans.py">仓库方案测试</a> · <a href="../../../tests/test_verification_evidence.py">失败举证测试</a> · <a href="../../../tests/workbench_frontend.test.mjs">前端回归</a></p></details>
 </div></section>
 <section id="decision"><h2>真实测试如何举证</h2>
+<p class="note">以下保留原决定。当前 VaC 测试采用<a href="#vac-rules">决策 26</a>，Skill 为可选预设，判定由 SA 完成。</p>
 <article><span class="tag">已确认 · 方案 A</span>
 <h3>通过要有 VaC 报告，失败也可用现场证据</h3>
 <p><strong>通过</strong>　已测的每个验收项都要引用对应的 VaC 通过报告。本次尝试只要出现失败或待定报告，节点就不能通过。</p>
@@ -182,6 +187,7 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <p><strong>复制范围</strong>　只复制配置，不复制镜像或容器，不自动切换任何已有引用。测试专用环境可以编辑和停用。验证运行期间，直接使用或经 Metro 使用的环境都不能更改。</p>
 <p class="note"><a href="../../../sa/tasks/workspace_tools.py">开发工作区</a> · <a href="../../../sa/verification/tools.py">测试命令</a></p></article></section>
 <section id="skill"><h2>工作台可以修改真实测试 Skill 的哪些内容</h2>
+<p class="note">以下保留原决定。当前 VaC 测试采用<a href="#vac-rules">决策 26</a>，Skill 为可选预设，判定由 SA 完成。</p>
 <article><span class="tag">已确认 · 方案 B</span>
 <h3>用户在工作台维护测试步骤和设备授权</h3>
 <p>在「测试资源 → Skill」或节点编辑器中点「新建 Skill」，选择「真实测试」，填写测试说明和应用包名，登记页面标记、控件及允许的动作。提交前查看授权和生成的 SKILL.md。SA 将配置保存在本机，无需改动业务仓库。</p>
@@ -299,6 +305,21 @@ button[aria-pressed=true]{background:#405bed;color:#fff;border-color:transparent
 <p>独立证据用 <code>criterion_id: null</code> 标记。SA 校验回执归属和受测版本，保留原件。它不能证明点击或下滑能关闭弹层，这两项仍需按编号举证。</p>
 <p>同一节点可以同时提交两类证据。全链只统计通过节点实际验证的验收项，重复编号只算一次。编码测试、真实测试和人工验收继续按验收项举证。</p>
 <p class="note"><a href="../../../public/mock/verification-workbench.html#task/4729">视觉比对示例</a> · <a href="task-verification/implementation.ai.md">输出契约</a> · <a href="../../../sa/verification/protocol.py">校验规则</a> · <a href="../../../tests/test_verification_evidence.py">协议测试</a> · <a href="../../../tests/test_metro.py">设备交接回归</a></p></article></section>
+<section id="vac-rules"><h2>VaC 测试需要提前登记控件吗？</h2>
+<article><span class="tag">决策 26 · 方案 A · 已实现</span>
+<p>原「真实测试」统一称为「VaC 测试」。配置 Metro、MuMu、应用包名和 Scheme 即可。项目 Skill 留空时使用 SA 内置能力，无需提前维护控件清单。</p>
+<div class="flow"><span>确认验收项</span><i>→</i><span>AI 编写规则</span><i>→</i><span>SA 校验及执行</span><i>→</i><span>核对实测并留证</span></div>
+<p><strong>以关闭弹层为例</strong>　AI 只读业务代码，指定页面、入口、弹层和遮罩，写明打开、确认可见、点击遮罩及最终不可见的要求。生成会话到此结束。SA 先校验整批规则，随后在指定应用内逐步定位，执行并核对结果。</p>
+<p><strong>权限与结果</strong>　内置模式不接受模型指定包名、坐标、命令或结论。目标无法唯一定位时保留待定原因，执行异常使本轮失败。SA 根据报告生成节点结论，不再让 Agent 用截图代替程序判定。</p>
+<p><strong>与原方案的关系</strong>　保留已选 Skill 的控件和动作限制。预设失效须修正或明确清空。自定义 Agent 仍按自己的 Skill 获取工具，连续设备会话规则保持不变。</p>
+<p class="note"><a href="vac/overview.human.html">VaC 说明</a> · <a href="../../../sa/verification/vac_rules.py">规则校验与汇总</a> · <a href="../../../tests/test_verification.py">执行链回归</a></p></article></section>
+<section id="criteria-guidance"><h2>VaC 暂时做不到，验收条件要改变吗？</h2>
+<article><span class="tag">决策 27 · 方案 B · 已实现</span>
+<p>保留验收原文。草稿生成时，AI 先根据需求与用户补充提交条件，再查阅 SA 提供的能力索引。每条建议都要标注验证方式，VaC 不能完整核验时还要写明缺口。</p>
+<div class="flow"><span>提炼原文</span><i>→</i><span>查阅能力索引</span><i>→</i><span>逐条标注</span><i>→</i><span>用户确认</span></div>
+<p><strong>示例</strong>　分割线要与 Figma 设计稿等粗。VaC 只能判定可见性和位置变化，建议由人工对照线宽。仅证明分割线可见不能满足原要求。</p>
+<p><strong>执行边界</strong>　标注不计入覆盖，不会自动添加测试节点。规则会话按需读取获准能力的单项说明，最终仍以实际核验结果为准。</p>
+<p class="note"><a href="task-verification/overview.human.html">验收清单</a> · <a href="../../../sa/vac/capabilities.md">内置能力索引</a></p></article></section>
 <footer><a href="#summary">回到顶部 ↑</a><span>LazyHz SuperAgent　·　首版合并记录　·　可离线阅读</span></footer>
 </div></main>
 <script>

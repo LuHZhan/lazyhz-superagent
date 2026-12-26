@@ -60,15 +60,15 @@ write = true
 prompt = "使用 Jest 运行相关回归测试，必要时补充测试用例。"
 
 [steps.android]
-name = "真实测试"
+name = "VaC 测试"
 role = "real_test"
 service = "castloop-metro"
 device = "mumu-0"
-skill = "mumu-app"
+skill = ""  # 省略或留空使用内置能力，选填 mumu-app 可限定控件和动作
 package = "com.xverse.castloop"
 scheme = "exp+castloopapp"
 execute = false
-prompt = "重点检查 Android 上的界面与手势，保留关键步骤截图。"
+prompt = "重点检查弹层的点击和滑动关闭行为。"
 
 [steps.review]
 name = "人工验收"
@@ -137,17 +137,17 @@ adb_server_port = 5038
 | `steps.code.write` | 仅在已有读取权限、未被明确禁写、且开启测试写入时使用该仓库的 `test_paths`。不得扩展到业务代码 |
 | `steps.android.service` | 查 `services.castloop-metro`，再由其 `environment` 找到同一环境。独立启动服务容器，单独限制网络 |
 | `steps.android.device` | 查 `devices.mumu-0`，由 Windows 上的 SA 按实例查询实际设备序列号 |
-| `steps.android.skill` | 查 `.sa/verification-skills/mumu-app/SKILL.md`。核对角色、设备类型及工具范围 |
+| `steps.android.skill` | 可省略或留空，启动时使用 SA 内置能力。指定 ID 时按 `.sa/verification-skills/<id>/SKILL.md` 校验角色、启用状态、包名、控件及动作。失效时不自动切换。 |
 
 ### 4. Skill 描述测试方法和工具
 
-沿用现有 Skill 文件格式，目录名与 `id` 一致。设备工具由 SA 按白名单提供。`execute = false` 关闭 Agent 的 `test_exec`，不阻止 SA 准备环境或提供已获准的设备工具。
+VaC 测试的规则生成会话只开放 `test_read` 与 `artifact_read`。AI 在一次输出中指定目标、操作与预期。SA 从仓库方案绑定应用和设备，独立执行。下方 Skill 是可选预设，选择后由它限定目标和动作。
 
 工作台的 `public/skill-editor.js` 提交结构化字段，`sa/verification/skill_files.py` 生成文件。两次请求使用同一份数据。
 
 - `POST /api/verification/skills/preview` 返回 `skill` 和 `markdown`，只预览，不写入。
 - `POST /api/verification/resources` 再次校验，确认没有活动运行占用后，原子替换 `.sa/verification-skills/<id>/SKILL.md`。请求含 `kind="skills"`、`id`、`create`、`revision` 和 `fields`。新建时版本为空字符串，编辑时用该文件原始内容的 SHA-256，冲突时要求刷新。保存会重新生成 YAML 文件头。
-- `fields` 含 `name`、`roles`、`enabled` 和 `body`。真实测试另传 `observations` 和 `vac`。SA 根据所选观察权限与动作生成 `tools`，拒绝客户端直接指定工具。
+- `fields` 含 `name`、`roles`、`enabled` 和 `body`。VaC 测试另传 `observations` 和 `vac`。SA 根据所选观察权限与动作生成 `tools`，拒绝客户端直接指定工具。
 - `vac.screen` 引用页面标记控件。每个控件用 `id` 或 `description` 定位。需要关联的动作必须绑定两个不同的控件，例如 `tap_outside` 通过弹层的 `outside` 找到遮罩。`tap` 和 `swipe` 必须提供 `region`，依次为左、上、右、下的像素坐标。
 
 ```markdown
@@ -168,7 +168,7 @@ vac:
     chapter_dialog: {description: "章节详情", outside: backdrop}
     backdrop: {description: "弹层外空白区"}
 ---
-核对已确认的验收项。通过 vac_device 提交行为与最终断言，引用本次报告。
+核对已确认的验收项。规则只引用本预设的目标，核验由 SA 完成。
 ```
 
 目标的 description 只作示例，安装前须换成设备上可唯一定位的真实标识。完整示例见 [Android 弹层 Skill](../../../../examples/verification-skills/android-dialog/SKILL.md)。
@@ -207,7 +207,7 @@ vac:
 
 1. 轮到需要设备的节点时，按设备实例排队，取得使用权后启动或复用本地 MuMu。用本次实际受测 commit 启动独立 Metro。镜像需预备兼容的 Linux 依赖，不能沿用其他 Task 正在运行的 Metro。
 2. SA 只在回环地址发布动态端口，并单独限制服务容器出站。普通命令容器保留 `network = "none"`。假设本次分配 `18081`，SA 执行的转发示意为 `adb -P 5038 -s <serial> reverse tcp:8081 tcp:18081`。`5038` 是 ADB 服务端口，设备序列号按实例获取。
-3. 设备连接后按 ADB 服务端口和序列号查找残留会话。只移除两端端口都与记录匹配的旧转发。外部连接占用目标端口时停止。用 [Android Activity Manager](https://developer.android.com/tools/adb) 的 `am start -S -W --user current` 限定包名和 Scheme，先停止再打开目标 Dev Client。核对本轮 Bundle 标记后才启动 Tester。`device_session` 保存 `app_restarted`、`recovered_sessions` 及 `commit_id`，不清除应用数据。
+3. 设备连接后按 ADB 服务端口和序列号查找残留会话。只移除两端端口都与记录匹配的旧转发。外部连接占用目标端口时停止。用 [Android Activity Manager](https://developer.android.com/tools/adb) 的 `am start -S -W --user current` 限定包名和 Scheme，先停止再打开目标 Dev Client。核对本轮 Bundle 标记后才开始生成规则。`device_session` 保存 `app_restarted`、`recovered_sessions` 及 `commit_id`，不清除应用数据。
 4. 若当前节点通过且下一个节点能共用同一会话，在一个 SQLite 事务内保存结果并领取本次运行的下一步。由同一调度线程继续，新建隔离的 Worker 和工具集。每步单独核对授权、进程和版本，记录各自的 `device_session` 回执。复用时 `reused=true`，`app_restarted=false`，`session_id` 指向首个尝试。
 5. 会话结束、中止、异常退出或重启恢复时，依据执行记录核对资源归属，移除本次转发、停止本次服务并释放设备。不得全局清理 ADB 连接。
 

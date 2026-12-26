@@ -500,6 +500,9 @@ pre {background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;padding:
 .stepper svg {width:13px;height:13px}
 .start-bar {margin-top:18px;padding:15px 21px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
 .draft-row {display:flex;align-items:center;gap:8px;background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:6px 8px 6px 10px;margin-bottom:8px}
+.draft-advice {display:grid;gap:2px;margin:-2px 0 12px 12px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.draft-advice span {color:var(--amber)}
+.check .draft-advice {margin:4px 0 0 24px}
 .draft-row input {flex:1;min-width:0;font-size:12.5px;padding:4px 2px;outline:0}
 .form-col {display:flex;flex-direction:column;gap:15px}
 .form-col label.field {display:block;font-weight:600;font-size:12.5px}
@@ -922,14 +925,14 @@ const ICONS={
 const ico=(name,cls='')=>`<svg class="${cls}" aria-hidden="true" viewBox="0 0 24 24">${ICONS[name]||ICONS.info}</svg>`;
 const stLabels={idle:'待执行',run:'执行中',pass:'已通过',fail:'未通过',wait:'待验收',inconclusive:'待定',error:'执行异常',pause:'已暂停',cancel:'已中止',blocked:'验证未完成',skipped:'未测试',draft:'待配置测试'};
 const project='castloop-mobile', app='castloop-app', web='react-web';
-const roles={coding_test:'编码测试',real_test:'真实测试',custom:'自定义 Agent',human:'人工验收'};
+const roles={coding_test:'编码测试',real_test:'VaC 测试',custom:'自定义 Agent',human:'人工验收'};
 const roleIcon={coding_test:'code',real_test:'phone',custom:'layers',human:'user'};
 const kind={environment:'Docker 环境',service:'Metro 服务',device:'MuMu 设备',skill:'项目 Skill'};
 const typeIcon={environment:'server',service:'flow',device:'phone',skill:'spark'};
 const readOnlyTools=['device_status','device_screenshot','device_ui_tree','device_logs'];
 const baseText={
   coding_test:'【平台固定 Prompt】在离线 Docker 容器内只读源码，可在授权 test_paths 内补充或运行自动化测试，按统一契约回报证据与未覆盖项。',
-  real_test:'【平台固定 Prompt】通过 SA 受控只读设备工具观察现场，所有点击、滑动与状态断言须提交给 VaC（vac_device）独立执行与判定。',
+  real_test:'【平台固定 Prompt】按已确认的验收项和业务代码编写规则，指定控件、步骤和最终断言。SA 独立执行、取证并判定。',
   custom:'【平台固定 Prompt】只读受测仓库，按项目 Skill 检查。清单外的专项检查可独立举证，填写 criterion_id: null，仍需提交预期、实测和本步回执。独立证据不计入覆盖数。',
   human:'【人工验收】查看前置实测证据、VaC 判定报告与产物后，填写真实观察依据并提交通过或未通过。'
 };
@@ -957,13 +960,28 @@ const demoCodeChecks={
   [app]:['other','swipe','appCard','page','retry'],
   [web]:['webCard']
 };
+// 验证方式用于展示，不参与模拟执行或统计。
+const sampleGuidance={
+  other:['编码测试、人工验收','仅检查控件是否可见无法证明所有入口的交互不变。'],
+  outside:['VaC 测试',''],
+  swipe:['人工验收','可验证弹层收起，无法判断动画是否流畅。'],
+  webCard:['编码测试','无法核对 Web 接口返回的字段。'],
+  appCard:['VaC 测试',''],
+  page:['编码测试','无法统计分页请求次数。'],
+  retry:['编码测试','无法判断底层请求是否恢复。']
+};
+function draftAdvice(item){
+  if(!item?.advice)return '';
+  const [methods,gap]=item.advice;
+  return `<div class="draft-advice">建议验证方式　${esc(methods)}${gap?`<span>VaC 缺口　${esc(gap)}</span>`:''}</div>`;
+}
 function addCriterion(t,text=''){
   t.ac.push({id:'AC-'+(++t.lastAc),text});
 }
 function lockCriteria(t){
   return t.ac.filter(c=>c.text.trim()).map(c=>{
     const text=c.text.trim(), example=t.examples.find(k=>examples[k].text===text);
-    return {id:c.id,text,example};
+    return {id:c.id,text,example,advice:c.advice};
   });
 }
 function taskCriteria(run){
@@ -990,7 +1008,7 @@ function createInitialState(){
       steps:{
         code:{name:'编码测试',role:'coding_test',execute:true,write:true,environment:'',prompt:'优先补全弹层遮罩与点击外部回调的单元测试。',duration:5},
         comp:{name:'组件回归',role:'custom',execute:true,skill:'component-regression',prompt:'确认章节列表与非目标入口无回归。',duration:4},
-        mumu:{name:'真机测试',role:'real_test',execute:true,device:'mumu-0',service:'castloop-metro',skill:'android-dialog',package:'com.xverse.castloop',scheme:'exp+castloopapp',prompt:'按本仓库的验收条件提交 VaC 请求，逐项核对操作前后的界面状态。',duration:9},
+        mumu:{name:'VaC 测试',role:'real_test',execute:false,device:'mumu-0',service:'castloop-metro',skill:'',package:'com.xverse.castloop',scheme:'exp+castloopapp',prompt:'按本仓库的验收条件提交 VaC 请求，逐项核对操作前后的界面状态。',duration:9},
         visual:{name:'视觉比对',role:'custom',execute:false,skill:'visual-diff',prompt:'核对弹层关闭前后的视觉布局与深浅色一致性。',duration:4},
         human:{name:'人工验收',role:'human',prompt:'核对 VaC 判定报告与前后界面依据，确认体验符合预期。',duration:0}
       },
@@ -1075,11 +1093,12 @@ function resourceError(id,type){
   }
   return '';
 }
-function stepProblem(r,s){
+function stepProblem(r,s,{draft=false}={}){
   if(s.role==='coding_test')return resourceError(getEnv(r,s),'environment');
   if(s.role==='real_test'){
     const err=resourceError(s.device,'device')||resourceError(s.service,'service');
     if(err)return err;
+    if(!s.skill)return '';
   }
   if(s.role==='real_test'||s.role==='custom'){
     const err=resourceError(s.skill,'skill');
@@ -1236,7 +1255,7 @@ function itemChecks(tId,run,item){
     }
     const supported=role==='coding_test'?demoCodeChecks[item.k]?.includes(ac.example):
       item.step.skill==='component-regression'&&ac.example==='other';
-    if(!supported)return {...row,desc:ac.example==='outside'?'本节点未覆盖，需真实测试核验':'本节点无对应的演示依据，未覆盖'};
+    if(!supported)return {...row,desc:ac.example==='outside'?'本节点未覆盖，需VaC 测试核验':'本节点无对应的演示依据，未覆盖'};
     if(item.state==='pass')return {...row,s:'pass',desc:'模拟回归通过，已记录执行依据',reportId:item.uid+'-exec'};
     return {...row,s:item.state,desc:item.state==='run'?'正在核验…':'尚无验证结果'};
   });
@@ -1962,7 +1981,7 @@ function repoNodeDetails(){
           <button type="button" class="btn primary push" style="height:31px;padding:0 12px" data-act="edit-step">${ico('pen')}编辑节点配置</button>
         </div>
         ${err&&!p.off?`<div class="repo-note amber">${esc(err)}。请检查节点配置或<button type="button" class="btn-link" data-act="nav:resources">查看测试资源</button></div>`:''}
-        ${s.role==='real_test'?`<div id="vacPolicy"><strong>${ico('shield')}VaC 独立核验<span class="readonly push">${ico('lock')}自动启用</span></strong><p>SA 先清理上轮状态并核对实装版本。Tester 只读设备信息，点击、滑动、返回与最终断言均通过 VaC 执行。</p></div>`:''}
+        ${s.role==='real_test'?`<div id="vacPolicy"><strong>${ico('shield')}VaC 独立核验<span class="readonly push">${ico('lock')}自动启用</span></strong><p>SA 先清理上轮状态并核对实装版本。AI 只编写规则。SA 在指定应用内执行并判定。</p></div>`:''}
         <div class="cfg-detail-grid">
           <div class="cfg-detail-card">
             <h3>${ico('server')}执行资源与权限明细</h3>
@@ -1978,8 +1997,7 @@ function repoNodeDetails(){
                 <span>MuMu 设备</span><b>${s.device?`${resourceLink(s.device)}（实例 ${devObj?.index??0} · ADB ${devObj?.adb||5038} · 独占排队）`:'<span class="wait">待配置</span>'}</b>
                 <span>Metro 服务</span><b>${s.service?`${resourceLink(s.service)}（容器端口 ${svcObj?.port||8081}）`:'<span class="wait">待配置</span>'}</b>
                 <span>应用包名</span><b><code>${esc(s.package||'—')}</code></b>
-                <span>项目 Skill</span><b>${s.skill?`${resourceLink(s.skill)} · ${esc(skillObj?.name||'')}`:'<span class="wait">待配置</span>'}</b>
-                <span>只读工具</span><b>${skillObj?.tools?.length?skillObj.tools.map(t=>`<code>${t}</code>`).join(' '):'未勾选'}</b>
+                <span>项目 Skill</span><b>${s.skill?`${resourceLink(s.skill)} · ${esc(skillObj?.name||'')}`:'使用 SA 内置能力'}</b>
                 <span>写入与手势</span><b>仓库只读 · 手势仅 VaC 驱动执行</b>`:
               s.role==='custom'?`
                 <span>项目 Skill</span><b>${s.skill?`${resourceLink(s.skill)} · ${esc(skillObj?.name||'')}`:'<span class="wait">待配置</span>'}</b>
@@ -2073,7 +2091,7 @@ function buildNodeLogs(tId,run,item){
   if(isVacItem(item)){
     const prep=computePrep(item);
     rows.push([0.8,prep.clean==='error'?'error':'pass',prep.clean==='error'?'清理失败，停止设备准备':'已清理上轮测试会话与临时状态']);
-    if(prep.version!=='idle')rows.push([1.6,prep.version==='error'?'error':'pass',`实装 ${prep.installed} / 目标 ${item.commit}${prep.version==='error'?' · 版本不符，未启动 Tester':' · 构建记录匹配'}`]);
+    if(prep.version!=='idle')rows.push([1.6,prep.version==='error'?'error':'pass',`实装 ${prep.installed} / 目标 ${item.commit}${prep.version==='error'?' · 版本不符，未生成测试规则':' · 构建记录匹配'}`]);
     if(item.state==='error')return rows;
     if(item.address&&item.elapsed>=2)rows.push([2,'pass',`已绑定受控设备链路：${item.address}`]);
     for(const c of computeVacChecks(tId,run,item)){
@@ -2912,16 +2930,16 @@ function setupTaskView(t){
           </div>
           <div class="plan-radios">${entries(r.plans).filter(([id,v])=>id===sel||!v.off).map(([id,v])=>`<label class="plan-radio"><input type="radio" name="plan-${k}" data-repo="${k}" value="${id}" ${id===sel?'checked':''}>${esc(v.name)}${r.default===id?' (默认)':''}</label>`).join('')}</div>
           ${!on?'<div class="repo-note amber">本次未测试此仓库</div>':err?`<div class="repo-note amber">${esc(err)}</div>`:''}
-          ${on&&p?`<div class="stepper">${p.steps.map(id=>r.steps[id]).map(x=>`<span>${esc(x.name)}${x.role==='real_test'?' (VaC)':''}</span>`).join(ico('arrow'))}<button type="button" class="btn-link push" data-act="task-note:${k}">${ico('pen')}本次补充</button></div>`:''}
+          ${on&&p?`<div class="stepper">${p.steps.map(id=>r.steps[id]).map(x=>`<span>${esc(x.name)}${x.role==='real_test' && !x.name.includes('VaC')?' (VaC)':''}</span>`).join(ico('arrow'))}<button type="button" class="btn-link push" data-act="task-note:${k}">${ico('pen')}本次补充</button></div>`:''}
           ${on&&t.notes[k]?`<div class="repo-note">本次补充：${esc(t.notes[k])}</div>`:''}
-          ${busyDev?`<div class="repo-note amber">设备 <code>${busyDev}</code> 当前占用中，运行到真实测试时将自动排队。</div>`:''}
+          ${busyDev?`<div class="repo-note amber">设备 <code>${busyDev}</code> 当前占用中，运行到VaC 测试时将自动排队。</div>`:''}
         </div>`;
       }).join('')}
     </section>
     <section class="panel">
       <div class="head"><h2>${ico('list')}固定验收条件</h2><button type="button" class="btn-link push" data-act="ai-draft">${ico('spark')}AI 生成草稿</button></div>
       <div style="padding:14px 21px 18px">
-        ${t.ac.map((v,i)=>`<div class="draft-row"><span class="ac-id pending">${v.id}</span><input type="text" data-ac="${i}" value="${esc(v.text)}" placeholder="输入验收要求…"><button type="button" class="icon" style="width:26px;height:26px" data-act="del-ac:${i}" title="删除">${ico('close')}</button></div>`).join('')||'<div class="empty">点击上方 AI 生成草稿或手动添加</div>'}
+        ${t.ac.map((v,i)=>`<div class="draft-row"><span class="ac-id pending">${v.id}</span><input type="text" data-ac="${i}" value="${esc(v.text)}" placeholder="输入验收要求…"><button type="button" class="icon" style="width:26px;height:26px" data-act="del-ac:${i}" title="删除">${ico('close')}</button></div>${draftAdvice(v)}`).join('')||'<div class="empty">点击上方 AI 生成草稿或手动添加</div>'}
         <button type="button" class="btn-link" data-act="add-ac">${ico('plus')}添加验收条件</button>
         <p class="sub" style="margin-top:10px">各仓库共用这份清单。请在条件中写清适用范围。启动后清单与方案锁定。</p>
       </div>
@@ -3056,7 +3074,7 @@ function runTaskView(t,run){
     const prepErr=prep.clean==='error'||prep.version==='error';
     if(prepErr){
       leftBody=`<section class="interrupted"><strong>${ico('inconclusive')}${prep.clean==='error'?'未能清理上轮测试状态':'设备上的安装包与受测版本不符'}</strong>
-        <p>设备准备失败，本轮已结束。未启动 Tester，未生成 VaC 报告。排障后请从编码测试重新验证。</p></section>`;
+        <p>设备准备失败，本轮已结束。未生成测试规则，未生成 VaC 报告。排障后请从编码测试重新验证。</p></section>`;
     } else if(focusAc&&!focusAc.plan){
       leftBody=`<section class="interrupted"><strong>${focusAc.id} · ${esc(focusAc.name)}</strong>
         <p>${esc(focusAc.desc)}。此项没有核验请求或报告。</p></section>`;
@@ -3123,8 +3141,9 @@ function runTaskView(t,run){
       <span class="checkTitle">${ico(c.s,c.s==='run'?'spin':'')}<span class="ac-id">${c.id}</span>${esc(c.name)}</span>
       <span class="check-desc">${esc(c.desc)}${c.reportId?' · '+c.reportId:''}</span>
       ${ico('arrow')}
-    </button></div>`:
+    </button>${draftAdvice(run.criteria.find(ac=>ac.id===c.id))}</div>`:
     `<div class="check ${c.s}"><div class="checkTitle">${ico(c.s,c.s==='run'?'spin':'')}<span class="ac-id">${c.id}</span>${esc(c.name)}</div>
+      ${draftAdvice(run.criteria.find(ac=>ac.id===c.id))}
       ${item.step.role==='human'&&item.state==='wait'?
         `<label class="chk-line"><input type="checkbox" data-manual="${c.id}" ${item.manualIds.includes(c.id)?'checked':''}>本次人工结论适用于此项</label>`:
         `<p>${esc(c.desc)}${c.reportId?' · '+c.reportId:''}</p>`}</div>`
@@ -3247,7 +3266,7 @@ function openVacViewer(acId,view='report'){
   const tabs=$('#vacViewer').querySelectorAll('[data-vac-view]');
   const show=sec=>{
     tabs.forEach(b=>{b.disabled=b.dataset.vacView!=='request'&&!ready; b.setAttribute('aria-pressed',b.dataset.vacView===sec);});
-    if(sec==='request')$('#vacBody').innerHTML=`<p>Tester 通过 <code>vac_device</code> 提交步骤和预期，VaC 采集实测值。</p><pre>${esc(JSON.stringify(res.request,null,2))}</pre>`;
+    if(sec==='request')$('#vacBody').innerHTML=`<p>AI 提交步骤和预期，SA 核对规则后执行并判定。</p><pre>${esc(JSON.stringify(res.request,null,2))}</pre>`;
     else if(sec==='report')$('#vacBody').innerHTML=`<p class="${c.s}">${ico(c.s)}VaC 调用已完成 · 验收${stLabels[c.s]} · ${esc(c.desc)}</p><pre>${esc(JSON.stringify(res.report,null,2))}</pre>`;
     else $('#vacBody').innerHTML=`<p>按执行顺序展示模拟依据。控件树仅列出与本次核验有关的字段。</p>`+res.records.map((rec,i)=>`<details ${i===0?'open':''}><summary><span>${pad(i+1)}</span>${esc(rec.title)}<code>${rec.kind}</code></summary><pre>${esc(JSON.stringify(rec,null,2))}</pre></details>`).join('');
   };
@@ -3402,7 +3421,7 @@ function openResourceDrawer(id=''){
       <div class="form-grid"><label class="field">实例编号<input type="number" name="index" value="${x.index??0}" min="0"></label><label class="field">ADB 端口<input type="number" name="adb" value="${x.adb||5038}"></label></div>
       <label class="chk-line"><input type="checkbox" name="busy" ${x.busy?'checked':''}>模拟设备被其他任务占用（演示排队）</label>`;
     return `<label class="field">Skill 名称<input type="text" name="name" value="${esc(x.name||'')}" required></label>
-      <label class="field">适用角色<select name="role"><option value="real_test" ${x.role!=='custom'?'selected':''}>真实测试（VaC）</option><option value="custom" ${x.role==='custom'?'selected':''}>自定义 Agent</option></select></label>
+      <label class="field">适用角色<select name="role"><option value="real_test" ${x.role!=='custom'?'selected':''}>VaC 测试</option><option value="custom" ${x.role==='custom'?'selected':''}>自定义 Agent</option></select></label>
       <label class="field">SKILL.md 正文<textarea name="body">${esc(x.body||'')}</textarea></label>`;
   };
   openDrawer(id?`配置测试资源 · ${id}`:'登记测试资源',`${ex?'<div class="repo-note">此资源全局共享，修改会影响所有引用它的仓库。</div>':`<label class="field">资源类型<select name="type">${entries(kind).map(([k,l])=>`<option value="${k}" ${k===initType?'selected':''}>${l}</option>`).join('')}</select></label>`}
@@ -3432,12 +3451,13 @@ function openStepDrawer(add=false){
     return `<label class="field">节点名称<input type="text" name="name" value="${esc(s.name)}" required></label>
       ${role==='coding_test'?`<label class="field">Docker 环境<select name="environment"><option value="">继承仓库默认 (${esc(r.environment)})</option>${optsOf('environment',s.environment)}</select></label>
         <label class="chk-line"><input type="checkbox" name="write" ${s.write?'checked':''}>允许在授权目录补充测试文件</label>`:''}
-      ${role==='real_test'?`<div id="vacPolicy"><strong>${ico('shield')}VaC 独立核验<span class="readonly push">${ico('lock')}自动启用</span></strong><p>手势与最终断言统一由 VaC 驱动执行。</p></div>
-        <div class="form-grid"><label class="field">Metro 服务<select name="service">${optsOf('service',s.service)}</select></label><label class="field">MuMu 设备<select name="device">${optsOf('device',s.device)}</select></label></div>`:''}
-      ${role==='real_test'||role==='custom'?`<label class="field">项目 Skill<select name="skill">${s.skill&&resources[s.skill]?.role!==role?'<option value="">原 Skill 不适用，请重新选择</option>':''}${optsOf('skill',s.skill,role)}</select></label>`:''}
+      ${role==='real_test'?`<div id="vacPolicy"><strong>${ico('shield')}VaC 独立核验<span class="readonly push">${ico('lock')}自动启用</span></strong><p>默认使用 SA 内置能力。AI 指定控件并编写规则，SA 执行并判定。</p></div>
+        <div class="form-grid"><label class="field">Metro 服务<select name="service">${optsOf('service',s.service)}</select></label><label class="field">MuMu 设备<select name="device">${optsOf('device',s.device)}</select></label>
+        <label class="field">应用包名<input name="package" required value="${esc(s.package||'com.xverse.castloop')}"></label><label class="field">Scheme<input name="scheme" required value="${esc(s.scheme||'exp+castloopapp')}"></label></div>`:''}
+      ${role==='real_test'||role==='custom'?`<label class="field">项目 Skill${role==='real_test'?'（可选）':''}<select name="skill">${role==='real_test'?'<option value="">使用 SA 内置能力</option>':s.skill&&resources[s.skill]?.role!==role?'<option value="">原 Skill 不适用，请重新选择</option>':''}${optsOf('skill',s.skill,role)}</select></label>`:''}
       <label class="field">${role==='human'?'验收说明':'补充 Prompt'}<textarea name="prompt">${esc(s.prompt||'')}</textarea></label>`;
   };
-  openDrawer(add?'添加节点':'编辑节点配置',`${fixed?'<div class="repo-note">编码测试固定在首位且命令必选，不可删除。</div>':`<label class="field">节点类型<select name="role"><option value="real_test" ${init==='real_test'?'selected':''}>真实测试（VaC）</option><option value="custom" ${init==='custom'?'selected':''}>自定义 Agent</option><option value="human" ${init==='human'?'selected':''}>人工验收</option></select></label>`}<div id="stepFields" class="form-col">${body(init)}</div>${syncOption}<div id="stepError" role="alert" class="fail"></div>`,{
+  openDrawer(add?'添加节点':'编辑节点配置',`${fixed?'<div class="repo-note">编码测试固定在首位且命令必选，不可删除。</div>':`<label class="field">节点类型<select name="role"><option value="real_test" ${init==='real_test'?'selected':''}>VaC 测试</option><option value="custom" ${init==='custom'?'selected':''}>自定义 Agent</option><option value="human" ${init==='human'?'selected':''}>人工验收</option></select></label>`}<div id="stepFields" class="form-col">${body(init)}</div>${syncOption}<div id="stepError" role="alert" class="fail"></div>`,{
     label:add?'添加节点':'保存配置',
     left:!fixed&&!add?`<button type="button" class="btn danger" data-act="delete-step">${ico('trash')}移除节点</button>`:'',
     onSubmit:v=>{
@@ -3446,9 +3466,9 @@ function openStepDrawer(add=false){
       const next=same?{...orig}:{role,duration:role==='human'?0:role==='real_test'?9:4};
       Object.assign(next,{name:v.name.trim(),prompt:v.prompt});
       if(role==='coding_test')Object.assign(next,{execute:true,write:!!v.write,environment:v.environment});
-      if(role==='real_test')Object.assign(next,{execute:true,device:v.device,service:v.service,skill:v.skill,package:next.package||'com.xverse.castloop'});
+      if(role==='real_test')Object.assign(next,{execute:false,device:v.device,service:v.service,skill:v.skill,package:v.package,scheme:v.scheme});
       if(role==='custom')Object.assign(next,{execute:next.execute??false,skill:v.skill});
-      const problem=stepProblem(r,next);
+      const problem=stepProblem(r,next,{draft:true});
       if(problem){$('#stepError').textContent=problem;return;}
       const detach=shared.length&&!v.sync;
       const id=add||detach?`step-${Date.now().toString(36)}`:sid;
@@ -3527,7 +3547,7 @@ function replayVac(scene){
 document.addEventListener('input',e=>{
   if(e.target.id==='queryTask'){queryTask=e.target.value;renderTaskList();return;}
   if(e.target.id==='queryRes'){if(resourceTarget){resourceTarget='';setHash('#resources',true);}queryRes=e.target.value;render();$('#queryRes')?.focus();return;}
-  if(e.target.dataset.ac!==undefined){task().ac[+e.target.dataset.ac].text=e.target.value;const s=scope(task());if($('#startHint'))$('#startHint').textContent=s.msg||'确认后锁定方案、受测 commit 与验收清单。';const b=$('[data-act="start-run"]');if(b)b.disabled=!!s.msg;return;}
+  if(e.target.dataset.ac!==undefined){const row=task().ac[+e.target.dataset.ac];row.text=e.target.value;delete row.advice;e.target.closest('.draft-row').nextElementSibling?.closest('.draft-advice')?.remove();const s=scope(task());if($('#startHint'))$('#startHint').textContent=s.msg||'确认后锁定方案、受测 commit 与验收清单。';const b=$('[data-act="start-run"]');if(b)b.disabled=!!s.msg;return;}
   if(e.target.id==='manualReason'){const r=task().run;if(r)r.items[selectedStep].manualNote=e.target.value;}
 });
 document.addEventListener('change',e=>{
@@ -3668,7 +3688,11 @@ document.addEventListener('click',e=>{
     case 'task-note':return openDrawer(`本次补充说明 · ${arg}`,`<label class="field">补充要求<textarea name="note">${esc(t.notes[arg]||'')}</textarea></label>`,{label:'应用',onSubmit:v=>{t.notes[arg]=v.note.trim();closeDrawers();render();toast('已更新本次补充说明');}});
     case 'ai-draft':
       t.ac=t.ac.filter(c=>c.text.trim());
-      for(const text of t.seed)if(!t.ac.some(c=>c.text.trim()===text))addCriterion(t,text);
+      for(const text of t.seed){
+        if(!t.ac.some(c=>c.text.trim()===text))addCriterion(t,text);
+        const example=t.examples.find(k=>examples[k].text===text);
+        t.ac.find(c=>c.text.trim()===text).advice=sampleGuidance[example]||['人工验收','演示数据未提供对应的 VaC 规则。'];
+      }
       toast('已补充 AI 验收草稿，请核对后确认');break;
     case 'add-ac':addCriterion(t);break;
     case 'del-ac':t.ac.splice(+arg,1);break;
@@ -3688,7 +3712,7 @@ document.addEventListener('click',e=>{
 $('#scrim').onclick=()=>{document.body.classList.remove('show');$('#scrim').hidden=true;};
 
 function initDefaultShowcase(){
-  // 默认打开 #4729 且直接停在「真机测试 · VaC」已完成、视觉比对/人工验收就绪态，首屏即聚焦 VaC 核验原版面板
+  // 默认打开 #4729 且直接停在「VaC 测试 · VaC」已完成、视觉比对/人工验收就绪态，首屏即聚焦 VaC 核验原版面板
   createRun('4729',cases['4729'],false,{advanceToStep:2,completeCurrent:true,focusStep:2,scene:'closed'});
   vacFocus='AC-2';
 }

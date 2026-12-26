@@ -1,10 +1,10 @@
 # VaC · 技术实现 · AI
 
-2026-12-21 · 本地已接入，真机待联调。下文的伪代码说明职责，函数签名以源码为准。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
+2026-12-24 · 本地已接入，真机待联调。下文的伪代码说明职责，函数签名以源码为准。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
 
 ## 本次要验证什么
 
-每次核验都从一条已确认的验收条件开始。Tester 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。
+每次核验都从一条已确认的验收条件开始。AI 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。
 
 **示例 · 任务 `task-4729` 的 AC-2「点击空白处关闭弹层」**
 
@@ -16,71 +16,65 @@
 
 ## Test 与 VaC 如何交接
 
-在 SA 的[测试环节](../task-verification/implementation.ai.md#vac)（Test）中，**Tester 设计验证方案，VaC 执行并判定，Test 复核报告。**
+**AI 只生成规则。SA 在生成会话结束后完成校验、执行、判定及报告复核。**
 
 | JSON | 交接方向 | 交接内容 |
 | --- | --- | --- |
-| ① | Test → Tester | SA 在真实测试节点（`real_test`）中启动 Tester 会话，传入任务和验收清单。 |
-| ② | Tester → VaC | Tester 选定一项要求，调用一次 `vac_device`，提交有序步骤 `steps` 和独立断言 `expect`。 |
+| ① | Test → AI | SA 提供只读代码、交接材料、应用包名和固定验收项。 |
+| ② | AI → SA | 返回 `checks`，每项含验收项 ID、页面、目标、操作与断言。会话结束。 |
 | ③ | VaC → SA 存储 | VaC 校验整份请求，按序执行，采集所需属性，逐项判定并保存报告。 |
-| ④ | VaC → Tester | 同一次调用返回判定、实测摘要和报告 ID。 |
-| ⑤ | Tester → Test | Tester 提交节点结果并引用报告。SA 查回原始报告复核，决定是否继续。 |
+| ④ | VaC → SA | 返回报告编号、程序判定与实测摘要。 |
+| ⑤ | SA → Test | 汇总本次全部报告及未覆盖项，复核证据并推进。 |
 
-SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独占设备。下方五组 JSON 对应 ① 至 ⑤。② 到 ④ 属于同一次工具调用。
+设备占用由仓库方案决定。整批规则预检通过后才能执行首个动作。
 
 <details>
 <summary>JSON 字段定义与示例 · 五组交接数据与行为清单</summary>
 
 **JSON 字段定义与示例**
 
-示例使用带中文注释的 JSONC，实际传输使用无注释的标准 JSON。Tester 调用 `vac_device(criterion_id, request)`。一次调用对应一个已确认的验收项。
+示例为 JSONC。AI 只返回第 ② 组 JSON，禁止附带结果或权限。
 
-**① Test → Tester · 节点输入节选**
+**① Test → AI · 节点输入节选**
 
 ```jsonc
 {
   "task_id": "task-4729",          // SA 绑定的当前任务
-  "role": "real_test",             // 节点角色为真实测试，是否需要设备由 Skill 决定
+  "role": "real_test",             // 保留原节点标识
   "acceptance_criteria": [         // 固定清单，id 是编号，description 是用户确认的要求
     {"id": "AC-1", "description": "弹层内不显示操作按钮"},  // 前序节点已测
-    {"id": "AC-2", "description": "点击空白处关闭弹层"},  // 本次真实测试选择这一项
+    {"id": "AC-2", "description": "点击空白处关闭弹层"},  // 本次 VaC 测试选择这一项
     {"id": "AC-3", "description": "向下滑动关闭弹层"}  // 前序节点已测
   ]
 }
 ```
 
-**② Tester → VaC · 一次提交完整序列**
+**② AI → SA · 一次提交完整规则**
 
 ```jsonc
 {
-  "criterion_id": "AC-2",              // 选择已确认的「点击空白处关闭弹层」
-  "request": {
-    "steps": [                         // 本例的操作顺序
-      {
-        "action": "tap_element",       // 点击章节入口，准备场景
-        "target": "chapter_entry"      // 项目绑定的可点击入口
-      },
-      {
-        "action": "wait_until_visible", // 先确认目标弹层已经出现
-        "target": "chapter_dialog"      // 章节详情弹层
-      },
-      {
-        "action": "tap_outside",       // 只点击一次弹层外的安全空白处
-        "target": "chapter_dialog"     // 由驱动确认边界并选择点击点
-      }
-    ],
-    "expect": [                        // 只有一条验收断言
-      {
-        "target": "chapter_dialog",    // 检查同一个弹层
-        "property": "visible",         // 操作结束后的可见性
-        "expected": false              // 应当关闭
-      }
-    ]
-  }
+  "checks": [{
+    "criterion_id": "AC-2",
+    "screen": "chapters",
+    "targets": {
+      "chapters": {"id": "chapters"},
+      "chapter_entry": {"id": "chapter_entry"},
+      "chapter_dialog": {"description": "章节详情", "outside": "mask"},
+      "mask": {"id": "backdrop"}
+    },
+    "request": {
+      "steps": [
+        {"action": "tap_element", "target": "chapter_entry"},
+        {"action": "wait_until_visible", "target": "chapter_dialog"},
+        {"action": "tap_outside", "target": "chapter_dialog"}
+      ],
+      "expect": [{"target": "chapter_dialog", "property": "visible", "expected": false}]
+    }
+  }]
 }
 ```
 
-**工具参数取值速查**
+**规则参数取值速查**
 
 | 字段 | 示例 | 含义 |
 | --- | --- | --- |
@@ -124,18 +118,18 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
 }
 ```
 
-**④ VaC → Tester · 同一次调用的返回值**
+**④ VaC → SA · 每个检查的判定**
 
 ```jsonc
 {
   "criterion_id": "AC-2",          // 本次核验的验收项
   "result": "fail",                // 业务判定，工具正常返回也可能失败
   "report_id": "vac-report-02",    // 指向已保存的判定报告
-  "summary": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见"  // 供 Tester 说明实测结果
+  "summary": "已点击弹层外的空白处，界面稳定后章节详情弹层仍可见"  // 供 SA 汇总
 }
 ```
 
-**⑤ Tester → Test · 汇总节点输出**
+**⑤ SA → Test · 汇总节点输出**
 
 同一节点可发起多次核验，引用多份报告。本例只有一次调用，节点输出引用第 ③ 组的报告 ID。
 
@@ -158,11 +152,11 @@ SA 负责运行 VaC。只有所选 Skill 需要设备时，当前节点才会独
 }
 ```
 
-`scope` 由 SA 绑定任务、运行、节点尝试、受测版本、设备和权限。Tester 只提供验收项编号、行为列表和预期。节点证据的 `expected`、`observed` 为文字，`references` 指向报告。报告的 `assertions` 保存逐条实测，报告的 `references` 指向原始记录。
+`scope` 由 SA 绑定任务、运行、节点尝试、受测版本、设备和权限。内置模式下 AI 提供验收项编号、页面、目标、行为和预期。节点证据的 `expected`、`observed` 为文字，`references` 指向报告。报告的 `assertions` 保存逐条实测，报告的 `references` 指向原始记录。
 
-**行为清单 · Android 首版，按 Skill 授权开放**
+**行为清单 · Android 首版**
 
-SA 通过 `vac_device` 的工具定义向 Tester 告知本次可用的行为、目标和参数。Tester 可以在同一份 `steps` 中混合排列两类行为，每项都用 `action` 选择函数。高级行为复用基础行为，不能借此扩大设备权限。具体开放的子集由项目和本次授权决定。
+内置模式支持按目标定位的动作。原始 `tap`、`swipe` 和无目标 `back` 不在内置授权中。显式选用 Skill 时，AI 省略 `screen` 和 `targets`，只引用已登记的目标与动作。
 
 **基础行为 · 一次定位、读取或操作**
 
@@ -190,16 +184,16 @@ SA 通过 `vac_device` 的工具定义向 Tester 告知本次可用的行为、�
 
 **行为与断言分开**　行为清单列出可用能力，具体执行哪些由 `steps` 决定。`expect` 独立声明要核对的结果。仅当验收条件明确需要前后对比时，才在请求中安排相应采集步骤，并由已授权的读取函数使用本次记录。
 
-**设备手势暂限 VaC 内部使用**。`TestTools.definitions` 不发布 `device_action`，`TestTools.call` 按相同清单拒绝直调。Skill 的 `tools` 保留底层手势授权，`AndroidDriver` 才能在执行已授权步骤时调用它。Tester 可按授权读取状态、界面树、截图和日志，普通回执不能单独证明通过。
+**权限**。模型只能调用 `test_read`、`artifact_read` 和 `vac_capability_read`。后者以 `id="index"` 获取当前可用能力，再按标识读取 `sa/vac/actions/` 或 `sa/vac/assertions/` 中的单项说明。只接受允许列表中的标识。草稿阶段的 `prepare_criteria` 返回同一份 `sa/vac/capabilities.md` 的平台索引。设备指令由驱动执行。`vac_device` 仅作为历史兼容的证据来源标记。
 
 </details>
 
-## Tester 和 SA 分别提供什么
+## AI 和 SA 分别提供什么
 
-- **Tester 提交请求**。`criterion_id` 选择一条固定验收项。`request.steps` 指定行为和参数，`request.expect` 指定要检查的目标、属性和预期值。
-- **SA 绑定执行范围**。工具入口 `invoke` 核对编号，从当前节点尝试取得受测版本、资源、权限以及可用的行为和属性读取函数，组成 `scope`。Tester 无权填入实测值或判定。
+- **AI 提交请求**。`criterion_id` 选择一条固定验收项。`request.steps` 指定行为和参数，`request.expect` 指定要检查的目标、属性和预期值。
+- **SA 绑定执行范围**。`bind_rules` 从仓库节点取得应用及授权，拒绝模型传入包名、权限、任意命令、实测或结论。每项检查最多 32 个步骤。
 
-`vac_device(criterion_id, request)` 是面向 Tester 的设备工具。SA 将本次授权绑定到 `scope`，调用内部通用函数 `run_check(request, scope)`。工具名只出现在接入层，通用流程无需知道具体设备、动作或业务对象。
+内置模式每项允许 1–64 个控件，必须按 `id` 或 `description` 定位。`screen` 引用页面标记。整批最多 32 项。缺少可靠标识时可返回 `{"checks":[],"reason":"缺少页面标记"}`，记录待定，未测项进入 `uncovered`。
 
 ## 一次调用怎样串起 VaC 各模块
 
@@ -233,7 +227,7 @@ def run_check(request, scope):
 
 ## 示例 · AC-2 如何得到判定
 
-以下为模拟失败分支。设备已停在章节列表，Tester 一次提交第 ② 组请求。`chapter_entry` 和 `chapter_dialog` 都是项目绑定的示例标识，驱动须在当前设备上确认目标。
+以下为模拟失败分支。设备已停在章节列表，AI 一次提交第 ② 组请求。`chapter_entry` 和 `chapter_dialog` 都是项目绑定的示例标识，驱动须在当前设备上确认目标。
 
 | 行为 | 设备上的操作 | 本次记录 | 证据 ID |
 | --- | --- | --- | --- |
@@ -252,11 +246,10 @@ def run_check(request, scope):
 ## 同一份报告如何回到 Test
 
 1. **③ 保存报告。** `finish` 把三个动作的记录、最终界面和一条断言关联到 `vac-report-02`。报告的 `references` 指向原始记录。
-2. **④ 返回给 Tester。** `call_tool` 返回 `reply`，其中包含 AC-2、`fail`、实测摘要和 `report_id`。Tester 从原调用处继续，无需再次启动会话。
-3. **⑤ 提交节点结果。** Tester 用 `evidence[].references` 引用 `vac-report-02`。`session.run` 返回后，Test 解析节点输出，查回报告复核，无需再次操作设备。
+2. **④ 返回给 SA。** 驱动返回 AC-2、`fail`、实测摘要与报告 ID。
+3. **⑤ 汇总节点结果。** SA 关联报告与验收项，失败优先，缺证待定，未测项列入 `uncovered`。
 
-- **如实提交 `fail`**。SA 确认报告属于本次 AC-2，保存失败并停止推进。
-- **改报 `pass`**。SA 核对本次全部核验报告，查到 AC-2 原始判定为 `fail`，拒绝这份节点输出。
+SA 从存储复核本次全部报告，AC-2 失败时停止推进。未接受任何模型判定。
 
 通过单个节点后，测试执行器仍须在链尾核对全部固定验收项。VaC 不决定全链是否完成。
 
@@ -265,64 +258,21 @@ def run_check(request, scope):
 以下伪代码说明设计，省略通用校验、部分行为函数和系统异常处理。真实工具入口见 [TestTools](../../../../sa/verification/tools.py)。
 
 <details>
-<summary>Test · 准备会话、授权工具和绑定设备</summary>
-
-这里提取 `run_pipeline` 和 `run_agent_step` 中需要设备的真实测试分支。Test 负责独占设备，MuMu 节点重启应用并核对实际加载的版本。任一步失败都应在 Tester 启动前停止。`preparation_tools` 只提供已授权的设备观察工具和其他非手势工具，`authorized_vac_tools` 追加获准的核验工具。VaC 复用本次独占的设备。
-
-注册工具时保留节点信息。调用时，`current_attempt_context` 从 SA 查回本次任务和运行，只允许选择已确认清单内的验收项。
+<summary>Test · 规则生成与独立执行</summary>
 
 ```python
-# 仅展示 real_test 中 Skill 需要设备的分支，省略建会话和格式自纠
-def run_real_test(run, step, session):
-    step_input = build_two_layer_input(run, step)
-    with device_pool.acquire(step.device_id) as device:
-        prepare_mumu_session(device, step)
-        verify_loaded_commit(device, run.tested_commit)
-        tools = preparation_tools(step)
-        tools.extend(authorized_vac_tools(step))
-        raw = session.run(input=step_input, tools=tools)  # 此处发生工具调用
-        output = parse_step_output(raw)
+with readonly_session(test_read, artifact_read, vac_capability_read) as ai:
+    payload = ai.generate(step_input)  # 一次返回整批 checks
+output = tools.run_rules(payload)     # 此时会话已关闭
 
-    verify_output(run, step, output)  # 读取已保存的依据，无需再次操作设备
-    return output                    # 交回串行执行器保存并决定下一步
-
-def authorized_vac_tools(step):
-    if step.role != "real_test" or not device_check_allowed(step):
-        return []
-
-    def invoke(criterion_id, request):
-        # SA 从本次尝试取得可信上下文，复用 Test 已独占的设备
-        scope = current_attempt_context(step, criterion_id)
-        return run_check(request, scope)
-
-    return [tool("vac_device", invoke)]
+# run_rules 内部
+rules = bind_rules(payload, step, criteria)
+if not rules:
+    return record_gap(payload["reason"])
+checks = [prepare_vac(run, *rule) for rule in rules]
+reports = [execute() for execute in checks]
+return build_result(reports, criteria)
 ```
-
-</details>
-
-<details>
-<summary>Tester · 选择验收项并引用报告</summary>
-
-`choose_criterion` 从固定清单选择一项，`observe_scene` 只读取初始状态。准备场景需要的手势也写入 `steps`。`design_check` 结合验收条件、开发交接与授权行为生成请求。`call_tool` 等待本次报告，返回后再构建节点输出。
-
-```python
-# 展开同一会话内对一个验收项的核验
-def tester_turn(step_input, call_tool):
-    ac = choose_criterion(step_input.acceptance_criteria)
-    observe_scene(step_input, ac, call_tool)  # 只观察，手势交给 VaC
-    request = design_check(ac, step_input.coding_handoff)
-    reply = call_tool("vac_device", criterion_id=ac.id, request=request)
-
-    evidence = {
-        "criterion_id": ac.id,
-        "expected": ac.description,
-        "observed": reply.summary,
-        "references": [reply.report_id]
-    }
-    return build_step_output(step_input, result=reply.result, evidence=[evidence])
-```
-
-`build_step_output` 按节点协议补齐说明、摘要、产物、未覆盖项和待定说明。本节点未测的项列入 `uncovered`。多项核验分别保存报告，再汇总节点结果。
 
 </details>
 
@@ -357,7 +307,7 @@ def validate_and_bind(request, scope):
     return freeze(request)  # 首版直接传递原有 steps 和 expect
 ```
 
-`require_authorized_step` 核对参数、目标和底层权限，拒绝未知字段。即使只有最后一步越权，前面的动作也不会执行。依赖检查仅针对本次声明的行为和断言。校验无法证明 Tester 已覆盖全部自然语言要求。
+`require_authorized_step` 核对参数、目标和底层权限，拒绝未知字段。即使只有最后一步越权，前面的动作也不会执行。依赖检查仅针对本次声明的行为和断言。校验无法证明 AI 已覆盖全部自然语言要求。
 
 `freeze` 只固定原有请求。首版不生成独立指令，也不引入显式变量、循环或条件分支语法。
 
@@ -469,7 +419,7 @@ class VaCOracle:
 
 `record` 关联 `scope` 和 `plan`。`save_receipt` 与 `save_source` 保存原始依据，`save_step` 返回每步的引用。`finish` 汇总 `ctx.history`、`assertions` 和 `verdict`，把报告与已有依据关联。中止或异常退出时保留已完成的步骤、最后一次操作和终止原因。报告保存失败时不能返回通过。
 
-`parse_step_output` 把会话返回的节点输出解析成 `output`。所有结果先核对节点协议、验收项和引用归属。SA 对真实测试的每种结论都查回已有 VaC 记录。声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。
+`parse_step_output` 把会话返回的节点输出解析成 `output`。所有结果先核对节点协议、验收项和引用归属。SA 对 VaC 测试的每种结论都查回已有 VaC 记录。声明通过时，额外检查本次全部核验是否通过，且每个已测验收项都有对应报告。
 
 ```python
 def verify_output(run, step, output):
@@ -497,7 +447,7 @@ def review_reports(records, output, criteria):
 
 `check_originals_and_collect_reports` 逐项核对原始记录是否齐全、可读并属于同一任务、运行、节点尝试、受测版本及验收项。待定时等待澄清，执行异常结束本轮。重新验证从编码测试开始，VaC 在新一轮重新操作并取证。
 
-首版采用方案 A。通过必须引用对应报告。失败须有同一尝试和版本的 VaC 失败报告或有效现场记录（截图、界面树、日志）。每个已判失败的验收项都必须有上述依据。仅有通过或待定报告不能判失败。工具故障单独记执行异常。
+SA 统一生成结论并关联本次报告，不能只选择成功记录。历史节点保留原有现场依据。设备异常结束本轮。
 
 </details>
 
@@ -505,9 +455,9 @@ def review_reports(records, output, criteria):
 
 | 现有接入位置 | 接入职责 |
 | --- | --- |
-| [设备工具](../../../../sa/verification/tools.py) | 按授权发布 `vac_device`，`device_action` 仅供 VaC 内部使用 |
-| [角色与结果协议](../../../../sa/verification/protocol.py) | `validate` 校验举证类型，真实测试通过须引用本次 VaC 报告 |
-| [节点执行](../../../../sa/verification/engine.py) | `execute` 持有设备锁，`_run_agent` 运行会话并提交输出。沿用隔离、中止和超时控制 |
+| [规则入口](../../../../sa/verification/vac_rules.py) | 绑定平台能力与控件，汇总判定 |
+| [角色与结果协议](../../../../sa/verification/protocol.py) | `validate` 校验举证类型，VaC 测试通过须引用本次 VaC 报告 |
+| [节点执行](../../../../sa/verification/engine.py) | `_run_agent` 只生成规则，关闭后由 `TestTools.run_rules` 独立执行 |
 | [证据存储](../../../../sa/db/verification_dao.py) | 复用 `artifact` 留存依据，`accept` 在保存节点结果和推进前完成核对，区分工具调用成功与业务断言通过 |
 
 ## 实施后应验证
