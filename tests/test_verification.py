@@ -213,7 +213,7 @@ class VerificationTests(unittest.TestCase):
                           granted_access,granted_decision,workspace_kind,base_sha)
                           VALUES('task','app','ready',?,'修改',?,?,'write','approve','clone',?)""",
                        (_config_identity(self.repo), BRANCH, str(self.path), self.base))
-        self.engine.save_criteria("task", ITEMS, True)
+        self.engine.confirm_criteria("task", ITEMS)
 
     def open(self):
         self.store = Store(self.root / "db")
@@ -242,6 +242,17 @@ class VerificationTests(unittest.TestCase):
                 return WorkerOutput("result", "保留末尾失败信息" if "END-OF-REPORT" in text else "")
             if session:
                 return WorkerOutput("result", "bad")
+            if "prepare_criteria" in task["verificationPrompt"]:
+                self.assertEqual([t["name"] for t in tools.definitions(task)], ["prepare_criteria"])
+                self.assertNotIn("vac_index", json.loads(text))
+                rows = ["所有页面分割线与 Figma 等粗", "点击空白处关闭弹层"]
+                reply = tools.call(task, "prepare_criteria", {"criteria": rows}, "prepare")
+                self.assertIn("position_unchanged", reply["vac_index"])
+                self.assertIn("线宽", reply["vac_index"])
+                return WorkerOutput("result", encode([
+                    {"index": 2, "methods": ["vac"], "gap": ""},
+                    {"index": 1, "methods": ["human"], "gap": "无法测量线宽或比对设计稿"},
+                ]))
             context = json.loads(text)
             self.inputs.append(context)
             if self.responses:
@@ -295,6 +306,24 @@ class VerificationTests(unittest.TestCase):
         self.assertIsNone(self.engine.claim())
         self.engine.execute(job)
         return self.engine.view("task")["run"]
+
+    def test_draft_guidance(self) -> None:
+        """标注只供用户查看，确认后保留在历史中，执行器仍只收到验收原文。"""
+        before = self.engine.view("task")
+        draft = self.engine.draft("task")
+        self.assertEqual(draft[0]["description"], "所有页面分割线与 Figma 等粗")
+        self.assertEqual(draft[0]["guidance"]["methods"], ["human"])
+        self.assertEqual(draft[1]["guidance"], {"methods": ["vac"], "gap": ""})
+        self.assertEqual(before["criteria"], self.engine.view("task")["criteria"])
+        self.engine.save_criteria_draft("task", draft, revision=before["revision"])
+        saved = self.engine.view("task")
+        self.engine.confirm_criteria("task", saved["criteria"], revision=saved["revision"])
+        self.engine.save_plan("task", [CODE, HUMAN])
+        self.engine.start("task")
+        run = self.engine.view("task")["run"]
+        self.assertEqual(run["criteria"][0]["guidance"], draft[0]["guidance"])
+        self.assertEqual(run["attempts"][0]["input"]["acceptance_criteria"][0],
+                         {"id": saved["criteria"][0]["id"], "description": draft[0]["description"]})
 
     def test_commit_error_ends_run(self):
         """测试文件提交失败时，撤销本次写入并停止验证。"""
@@ -391,7 +420,7 @@ class VerificationTests(unittest.TestCase):
         """升级前排队的旧节点不能直连设备，失败后只能从头验证。"""
         self._start_device()
         with self.store.transaction() as db:
-            run = records.latest(db, "task")
+            run = records.get_latest_run(db, "task")
             frozen = json.loads(run["plan_snapshot_json"])
             frozen[1].pop("runtime")
             for node in frozen:
@@ -457,14 +486,14 @@ class VerificationTests(unittest.TestCase):
                          ["__tests__/ui/test.py", "tests/test.py"])
         self.assertEqual(run["attempts"][-1]["input"]["repositories"][0]["permissions"]["write_paths"], [])
         with self.store.transaction() as db:
-            task = records.task_row(db, "task")
+            task = records.get_task_row(db, "task")
             self.assertEqual(self.tools._mounts(db, task, "default")[0].access, "read")
             self.assertEqual(self.service.workspaces.permissions.effects(db, task, app)["write"], "ask")
 
     def test_write_denial(self):
         """用户禁写优先于节点开关，撤回读取授权后禁止再次启动。"""
         with self.store.transaction() as db:
-            self.service.workspaces.permissions.decide(db, records.task_row(db, "task"), self.repo, "write", False)
+            self.service.workspaces.permissions.decide(db, records.get_task_row(db, "task"), self.repo, "write", False)
         self.engine.save_plan("task", [CODE | {"write": True}])
         entry = self.engine.view("task")["testPaths"][0]
         self.assertTrue(entry["writeDenied"])
@@ -475,7 +504,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(self.inputs[0]["repositories"][0]["permissions"]["write_paths"], [])
         self.assertEqual(_git(self.path, "rev-parse", "HEAD"), self.head)
         with self.store.transaction() as db:
-            self.service.workspaces.permissions.decide(db, records.task_row(db, "task"), self.repo, "read", False)
+            self.service.workspaces.permissions.decide(db, records.get_task_row(db, "task"), self.repo, "read", False)
         with self.assertRaisesRegex(ValueError, "读取权限"):
             self.engine.start("task")
 
@@ -643,17 +672,17 @@ class VerificationTests(unittest.TestCase):
             other_version = dict(run, repo_commits_json=encode({"app": self.base}))
             for changed_run, changed_step in [(other_version, step), (run, dict(step, id="old"))]:
                 with self.assertRaisesRegex(ValueError, "引用不存在"):
-                    records.accept(db, changed_run, changed_step, output)
+                    records.accept_step_result(db, changed_run, changed_step, output)
         self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED]
         failed = tools.run_rules({"checks": [CHECK]})
         self.assertEqual(failed["result"], "fail")
         with self.store.transaction() as db:
             with self.assertRaisesRegex(ValueError, "全部"):
-                records.accept(db, run, step, output)
+                records.accept_step_result(db, run, step, output)
             output["result"] = "fail"
             output["evidence"][0].update(observed=failed["summary"], references=[failed["artifacts"][0]])
-            records.accept(db, run, step, output)
-            self.assertEqual(records.latest(db, "task")["status"], "failed")
+            records.accept_step_result(db, run, step, output)
+            self.assertEqual(records.get_latest_run(db, "task")["status"], "failed")
 
     def test_human_and_restart(self):
         trace = self.service.trace = Mock()
@@ -662,7 +691,9 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.save_plan("task", [CODE])
         with self.assertRaises(ValueError):
-            self.engine.save_criteria("task", ITEMS)
+            self.engine.save_criteria_draft("task", ITEMS)
+        with self.assertRaises(ValueError):
+            self.engine.confirm_criteria("task", ITEMS)
         run = self.run_step()
         self.assertEqual(run["attempts"][-1]["status"], "waiting_human", run["error"])
         self.assertNotEqual(run["commits"]["app"], self.head)
@@ -674,8 +705,12 @@ class VerificationTests(unittest.TestCase):
         self.service.trace = trace
         self.assertIsNone(self.engine.claim())
         data = dict(attemptId=run["attempts"][-1]["id"], result="pass", evidence="已实测界面", covered=["AC-2"])
+        with self.store.transaction() as db:
+            self.assertIs(records.is_human_step_submitted(db, "task", data["attemptId"], "review"), False)
         for _ in range(2):
             self.engine.step_action("task", "review", "human-submit", data)
+        with self.store.transaction() as db:
+            self.assertIs(records.is_human_step_submitted(db, "task", data["attemptId"], "review"), True)
         events = [c for c in trace.emit.call_args_list if c.kwargs["data"].get("role") == "human"]
         self.assertEqual([(c.args[0], c.kwargs["data"]["attemptId"]) for c in events], [
             ("verification.step.waiting", data["attemptId"]), ("verification.step.finished", data["attemptId"]),
@@ -683,7 +718,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(self.engine.view("task")["run"]["status"], "verified")
         self.assertEqual(self.engine.verified_candidate("task")["repositories"], run["commits"])
         self.assertEqual(self.store.tasks()[0]["status"], "completed")
-        self.engine.save_criteria("task", ITEMS)
+        self.engine.save_criteria_draft("task", ITEMS)
         new = self.engine.view("task")
         self.assertEqual(new["criteria"][0]["id"], "AC-3")
         self.assertTrue(new["run"]["stale"])
@@ -701,15 +736,15 @@ class VerificationTests(unittest.TestCase):
         self.assertIsNone(self.engine.read_artifact("other", report["id"]))
 
     def test_reject_old_version(self):
-        self.engine.save_criteria("task", [ITEMS[0]], True)
+        self.engine.confirm_criteria("task", [ITEMS[0]])
         self.engine.save_plan("task", [CODE, HUMAN])
         self.engine.start("task")
         job = self.engine.claim()
         with self.store.transaction() as db:
-            run = records.latest(db, "task")
-            step = records.current(db, run["id"])
-            ref = records.artifact(db, run, job["id"], "report", "ok", tool="test_exec")
-            records.accept(db, run, step, report(ref) | {"uncovered": [], "evidence": [
+            run = records.get_latest_run(db, "task")
+            step = records.get_latest_attempt(db, run["id"])
+            ref = records.save_artifact(db, run, job["id"], "report", "ok", tool="test_exec")
+            records.accept_step_result(db, run, step, report(ref) | {"uncovered": [], "evidence": [
                 dict(criterion_id="AC-3", expected="ok", observed="ok", references=[ref])]})
         attempt = self.engine.view("task")["run"]["attempts"][-1]["id"]
         _git(self.path, "commit", "--allow-empty", "-m", "new version")

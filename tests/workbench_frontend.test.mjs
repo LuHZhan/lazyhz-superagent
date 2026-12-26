@@ -15,6 +15,16 @@ test('AI 补充验收草稿保留编号和手写顺序，只追加未重复的�
   assert.deepEqual(appendSuggestions(merged, merged), merged);
 });
 
+test('相同条件可补充标注，保留手写原文及编号，验证建议不计入覆盖', () => {
+  const manual={id:'AC-8',description:' 分割线与设计稿等粗 '};
+  const guidance={methods:['human'],gap:'不能测量线宽'};
+  const extra={description:'弹层关闭',guidance:{methods:['vac'],gap:''}};
+  const items=appendSuggestions([manual],[{description:manual.description.trim(),guidance}, extra]);
+  assert.deepEqual(items,[{...manual,guidance},extra]);
+  assert.equal(manual.guidance,undefined);
+  assert.equal(coverageSummary([items[0]],[],null).count,0);
+});
+
 test('只汇总已通过节点的验收项并去重，单节点与全链覆盖分开计算', () => {
   const items=['AC-1','AC-2','AC-3'].map(id=>({id}));
   const attempts=[

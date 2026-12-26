@@ -68,13 +68,13 @@ class VerificationEvidenceTests(unittest.TestCase):
             包含本次业务判定和材料索引的运行。
         """
         with self.store.transaction() as db:
-            dbs.accept(db, self.run, self.stage, output)
+            dbs.accept_step_result(db, self.run, self.stage, output)
         return self.engine.view("task")["run"]
 
     def _saved_observation(self):
         """构造历史记录，当前规则生成会话不再接受设备工具调用。"""
         with self.store.transaction() as db:
-            return dbs.artifact(db, self.run, self.stage["id"], "tool_call", "现场记录", tool="device_ui_tree")
+            return dbs.save_artifact(db, self.run, self.stage["id"], "tool_call", "现场记录", tool="device_ui_tree")
 
     def test_observation_failure(self):
         """本版本现场记录可以证明失败，但不能证明通过，也不能跨尝试复用。"""
@@ -88,7 +88,7 @@ class VerificationEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "引用不存在"):
                 dbs.check_output(db, self.run, {**self.stage, "id": "other"}, output)
             for tool in ("device_screenshot", "device_logs"):
-                key = dbs.artifact(db, self.run, self.stage["id"], "tool_call", "现场记录", tool=tool)
+                key = dbs.save_artifact(db, self.run, self.stage["id"], "tool_call", "现场记录", tool=tool)
                 self.assertEqual(dbs.check_output(db, self.run, self.stage, harness.report(key, "fail")), ["AC-1"])
         view = self._check(output)
         self.assertEqual(view["status"], "failed")

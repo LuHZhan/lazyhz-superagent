@@ -122,7 +122,13 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             if data.get("generate"):
                 self._json(200, {"criteria": engine.draft(task_id)})
                 return
-            engine.save_criteria(task_id, data["criteria"], data.get("confirm", False), data.get("revision"))
+            confirm = data.get("confirm", False)
+            if not isinstance(confirm, bool):
+                raise InvalidRequestBody("confirm 需要布尔值")
+            if confirm:
+                engine.confirm_criteria(task_id, data["criteria"], revision=data.get("revision"))
+            else:
+                engine.save_criteria_draft(task_id, data["criteria"], revision=data.get("revision"))
         elif action == "verification/plan":
             if "selections" in data:
                 engine.select_plans(task_id, data["selections"], data["revision"])

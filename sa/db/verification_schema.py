@@ -5,7 +5,7 @@ from sqlite3 import Connection
 CRITERIA_SCHEMA = """
 CREATE TABLE IF NOT EXISTS task_acceptance_criteria (
     task_id TEXT NOT NULL REFERENCES task_acceptance_sets(task_id) ON DELETE CASCADE,
-    id TEXT NOT NULL, description TEXT NOT NULL, "index" INTEGER NOT NULL,
+    id TEXT NOT NULL, description TEXT NOT NULL, "index" INTEGER NOT NULL, guidance_json TEXT,
     deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
     PRIMARY KEY(task_id,id)
 );

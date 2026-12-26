@@ -481,7 +481,7 @@ class PermissionWorkflow(unittest.TestCase):
         for _ in range(2):
             self.reopen()
             with self.store.transaction() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
                 self.assertEqual(db.execute("SELECT count(*) FROM verification_runs").fetchone()[0], 0)
                 actual = [dict(row) for row in db.execute("SELECT * FROM repository_permissions ORDER BY repo_id")]
                 expected = [row | {"read_revision": row["revision"], "write_revision": row["revision"]}

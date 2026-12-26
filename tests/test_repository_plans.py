@@ -202,7 +202,7 @@ class RepositoryPlanTests(unittest.TestCase):
         self.engine.select_plans("task", [app], 1)
         criteria = [{"id": "AC-1", "description": "API 返回最新字段"},
                     {"id": "AC-2", "description": "API 更新后，App 能显示最新状态"}]
-        self.engine.save_criteria("task", criteria, True)
+        self.engine.confirm_criteria("task", criteria)
         self.engine.start("task", expected_commits={"app": self.head})
         run = self.run_step()
         self.assertEqual(self.inputs[0]["acceptance_criteria"], criteria)

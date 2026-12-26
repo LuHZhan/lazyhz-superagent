@@ -393,10 +393,21 @@ button.property:hover {background:var(--soft);border-radius:5px}
 .draft-empty {background:var(--soft);border:1px dashed var(--dots);border-radius:10px;padding:18px 16px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:12px}
 .draft-empty p {font-size:12.5px;color:var(--muted);max-width:340px}
 .draft-empty .toolbar {justify-content:center;flex-wrap:wrap}
+/* 保留原按钮的宽度，生成时不挤动旁边的手动添加。 */
+.draft-action {display:inline-grid;place-items:center}
+.draft-action > span {grid-area:1/1;display:inline-flex;align-items:center;gap:inherit}
+.draft-action:not([aria-busy=true]) .draft-progress {display:none}
+.draft-action[aria-busy=true] > span:first-child {visibility:hidden}
+.draft-action[aria-busy=true] {opacity:1;cursor:progress}
 #draftList {display:flex;flex-direction:column;gap:8px}
-.draft-row {display:flex;align-items:center;gap:8px;background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:6px 8px 6px 10px}
+.draft-row {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:4px 8px;background:var(--soft);border:1px solid var(--line);border-radius:9px;padding:6px 8px 6px 10px}
+.draft-row code {line-height:28px}
 .draft-row:focus-within {border-color:var(--blue);background:var(--paper)}
-.draft-row input {flex:1;min-width:0;font-size:12.5px;padding:4px 2px;outline:0}
+.draft-row textarea {field-sizing:content;min-width:0;min-height:28px;max-height:13em;margin:0;border:0;font-size:12.5px;padding:4px 2px;outline:0}
+.criterion-guidance {display:grid;gap:3px;font-size:12px;line-height:1.55;color:var(--muted);overflow-wrap:anywhere}
+.draft-row .criterion-guidance {grid-column:2/-1;padding:0 2px 4px}
+.check .criterion-guidance {margin:5px 0 0 25px}
+.criterion-gap {color:var(--amber)}
 .draft-row .del {width:28px;height:28px;border-radius:6px;color:var(--muted);display:inline-grid;place-items:center;flex:none}
 .draft-row .del:hover {background:color-mix(in srgb,var(--red) 12%,transparent);color:var(--red)}
 .draft-row .del svg {width:14px;height:14px}

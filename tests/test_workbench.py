@@ -86,7 +86,19 @@ class WorkbenchTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(data["confirmed"])
             self.assertEqual(data["criteria"], [{"id": "AC-2", "description": "按钮可点击"}])
+            self.assertIsNone(data["run"])
             self.assertEqual(request(server, base + "/verification/start", {})[0], 400)
+            path = base + "/acceptance-criteria"
+            body = {"criteria": data["criteria"], "revision": data["revision"]}
+            self.assertEqual(request(server, path, {**body, "confirm": "false"})[0], 400)
+            status, saved = request(server, path, body)
+            self.assertEqual(status, 200)
+            self.assertFalse(saved["confirmed"])
+            self.assertEqual(saved["revision"], data["revision"] + 1)
+            status, cleared = request(server, path, {"criteria": [], "confirm": False, "revision": saved["revision"]})
+            self.assertEqual(status, 200)
+            self.assertFalse(cleared["confirmed"])
+            self.assertEqual(cleared["criteria"], [])
             self.assertEqual(request(server, base + "/verification/artifacts/unknown")[0], 404)
 
     def test_image_reply_validates_and_stores_material_with_the_original_question(self):

@@ -24,13 +24,18 @@ export function planScope(choices, selected) {
 }
 
 export function appendSuggestions(draft, suggestions) {
-  const seen = new Set(draft.map(item=>item.description.trim()));
+  const seen = new Map(draft.map((item,i)=>[item.description.trim(),i]));
   const merged = [...draft];
   for (const item of suggestions) {
     const description = item.description.trim();
-    if (!description || seen.has(description)) continue;
-    merged.push({description});
-    seen.add(description);
+    if (!description) continue;
+    if (seen.has(description)) {
+      const i = seen.get(description);
+      if (!merged[i].guidance && item.guidance) merged[i] = {...merged[i],guidance:item.guidance};
+      continue;
+    }
+    seen.set(description,merged.length);
+    merged.push(item.guidance?{description,guidance:item.guidance}:{description});
   }
   return merged;
 }
@@ -815,6 +820,13 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     content.innerHTML=lastMarkup;
     if(expanded) content.querySelector('.node-prompt').open=true;
   }
+  function guidanceView(item){
+    if(!item.guidance) return '';
+    const names={coding_test:'编码测试',vac:'VaC 测试',custom:'自定义 Agent 辅助举证',human:'人工验收'};
+    const {methods,gap}=item.guidance;
+    return `<div class="criterion-guidance"><span>建议验证方式　${methods.map(m=>names[m]).join('、')}</span>
+      ${gap?`<span class="criterion-gap">VaC 缺口　${escapeText(gap)}</span>`:''}</div>`;
+  }
   function renderCriteria(){
     const editing=!!draft && !historyId && !data.locked;
     const current=attempt(selected);
@@ -833,10 +845,11 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       $('criteriaEmpty').hidden=!!draft.length;
       $('draftAddForm').hidden=!draft.length;
       $('cancelCriteria').hidden=!data.confirmed;
-      $('confirmCriteria').disabled=!stages.length || !draft.length || stages.some(needsRepo) || pendingPlans().blocked;
+      $('confirmCriteria').disabled=busy || !stages.length || !draft.length || stages.some(needsRepo) || pendingPlans().blocked;
       $('draftList').innerHTML=draft.map((c,i)=>`<div class="draft-row"><code>${c.id||'+'}</code>
-        <input aria-label="验收条件 ${i+1}" maxlength="2000" value="${escapeText(c.description)}">
-        <button class="del" data-remove="${i}" aria-label="删除验收项">${icon('trash')}</button></div>`).join('');
+        <textarea aria-label="验收条件 ${i+1}" rows="2" maxlength="2000">${escapeText(c.description)}</textarea>
+        <button class="del" data-remove="${i}" aria-label="删除验收项">${icon('trash')}</button>
+        ${guidanceView(c)}</div>`).join('');
       return;
     }
     if(manual && manualAttempt!==current.id){
@@ -859,11 +872,11 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       const s=item?.tone || (current?.covered_ac.includes(c.id)?shade(current.result):'idle');
       const title=`<span class="${s}">${icon(s)}</span><code>${escapeText(c.id)}</code> ${escapeText(c.description)}`;
       if(real) return `<div class="check"><button type="button" class="ac-focus" data-criterion="${escapeText(c.id)}"
-        aria-pressed="${focusedCheck?.id===c.id}">${title}</button>${item?.body||'<p>暂无核验记录</p>'}</div>`;
+        aria-pressed="${focusedCheck?.id===c.id}">${title}</button>${guidanceView(c)}${item?.body||'<p>暂无核验记录</p>'}</div>`;
       const observed=current?.output?.evidence.find(e=>e.criterion_id===c.id)?.observed;
       const note=observed || (current?.output?.uncovered.includes(c.id)?'本节点未覆盖':'');
       return `<div class="check"><label>${manual?`<input type="checkbox" value="${escapeText(c.id)}" ${manualIds.has(c.id)?'checked':''}>`:''}
-        ${title}</label>${note?`<p>${escapeText(note)}</p>`:''}</div>`;
+        ${title}</label>${guidanceView(c)}${note?`<p>${escapeText(note)}</p>`:''}</div>`;
     }).join('');
   }
 
@@ -999,10 +1012,16 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
   root.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
   $('editCriteria').onclick=()=>{draft=structuredClone(data.criteria);render();};
   $('cancelCriteria').onclick=()=>{draft=null;$('draftNewInput').value='';render();};
-  $('manualDraftAdd').onclick=()=>{draft.push({description:''});renderCriteria();$('draftList').querySelector('input').focus();};
+  $('manualDraftAdd').onclick=()=>{draft.push({description:''});renderCriteria();$('draftList').querySelector('textarea').focus();};
   $('draftList').oninput=e=>{
-    const index=[...$('draftList').querySelectorAll('input')].indexOf(e.target);
-    if(index>=0) draft[index].description=e.target.value;
+    const index=[...$('draftList').querySelectorAll('textarea')].indexOf(e.target);
+    if(index<0) return;
+    const item=draft[index];
+    if(item.guidance && item.description.trim()!==e.target.value.trim()){
+      delete item.guidance;
+      e.target.closest('.draft-row').querySelector('.criterion-guidance')?.remove();
+    }
+    item.description=e.target.value;
   };
   $('draftList').onclick=e=>{
     const button=e.target.closest('[data-remove]');
@@ -1016,8 +1035,12 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
   $('aiDraft').onclick=$('supplementDraft').onclick=async()=>{
     if(busy) return;
     const editing=draft;
-    const controls=['aiDraft','supplementDraft','saveDraft'].map($);
-    for(const button of controls) button.disabled=true;
+    const actions=[$('aiDraft'),$('supplementDraft')];
+    for(const button of actions){
+      button.disabled=true;
+      button.setAttribute('aria-busy','true');
+    }
+    $('saveDraft').disabled=true;
     $('confirmCriteria').disabled=true;
     try{
       await act('acceptance-criteria',{generate:true},r=>{
@@ -1028,24 +1051,35 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
         if(merged.length>100) return notify('补充后会超过 100 条，请精简清单后重试。');
         const added=merged.length-existing.length;
         draft=merged;
-        notify(added?'已补充 '+added+' 条验收建议，请核对后确认。':'没有新的验收建议。');
+        const annotated=existing.filter((item,i)=>!item.guidance && merged[i].guidance).length;
+        notify(added?'已补充 '+added+' 条验收建议，请核对后确认。':
+          annotated?'已为 '+annotated+' 条原有条件补充验证建议。':'没有新的验收建议。');
       });
     }finally{
-      for(const button of controls) button.disabled=false;
+      for(const button of actions){
+        button.disabled=false;
+        button.removeAttribute('aria-busy');
+      }
+      $('saveDraft').disabled=false;
     }
   };
-  function saveCriteria(confirm){
+  function saveCriteriaDraft(){
     appendItem();
-    return act('acceptance-criteria',{criteria:draft,confirm,revision:data.revision},async()=>{
-      if(confirm){
-        draft=null; follow=true;
-        if(data.selections.length) await startRun();
-        else data=await api(path()+'verification/start',{revision:data.revision,planRevision:data.planRevision});
-      }else{draft=structuredClone(data.criteria);notify('草稿已保存');}
+    return act('acceptance-criteria',{criteria:draft,confirm:false,revision:data.revision},()=>{
+      draft=structuredClone(data.criteria);
+      notify('草稿已保存');
     });
   }
-  $('saveDraft').onclick=()=>saveCriteria(false);
-  $('confirmCriteria').onclick=()=>saveCriteria(true);
+  function confirmCriteria(){
+    appendItem();
+    return act('acceptance-criteria',{criteria:draft,confirm:true,revision:data.revision},async()=>{
+      draft=null; follow=true;
+      if(data.selections.length) await startRun();
+      else data=await api(path()+'verification/start',{revision:data.revision,planRevision:data.planRevision});
+    });
+  }
+  $('saveDraft').onclick=saveCriteriaDraft;
+  $('confirmCriteria').onclick=confirmCriteria;
   $('toggle').onclick=()=>{
     if(draft) return $('criteriaPanel').scrollIntoView({block:'nearest'});
     follow=true;

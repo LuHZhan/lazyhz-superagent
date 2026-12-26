@@ -57,6 +57,25 @@ class AcceptanceTests(unittest.TestCase):
             """, (b"original", FIRST))
             db.execute("PRAGMA user_version=6")
 
+    def test_guidance_migration(self) -> None:
+        """v7 旧清单原样升级，新标注可保存、重启和转移，修改描述则失效。"""
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            records.confirm_criteria(db, "task", [{"description": "原文"}])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("ALTER TABLE task_acceptance_criteria DROP COLUMN guidance_json")
+            db.execute("PRAGMA user_version=7")
+        hint = {"methods": ["human"], "gap": "不支持线宽测量"}
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            self.assertEqual(records.get_criteria(db, "task"), ([{"id": "AC-1", "description": "原文"}], 1, True))
+            records.save_criteria_draft(db, "draft", [{"description": "线宽一致", "guidance": hint}])
+            records.transfer_draft(db, "draft", "empty")
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            items, revision, _ = records.get_criteria(db, "empty")
+            self.assertEqual(items[0]["guidance"], hint)
+            items[0]["description"] = "改后"
+            records.confirm_criteria(db, "empty", items, revision=revision)
+            self.assertNotIn("guidance", records.get_criteria(db, "empty")[0][0])
+
     def test_migrate_history(self):
         """确认时间只看有效项，版本包含删除项，重启不修改历史快照。"""
         self._create_legacy([
@@ -69,9 +88,9 @@ class AcceptanceTests(unittest.TestCase):
         ])
         for _ in range(2):
             with closing(Store(self.root)) as store, store.transaction() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
-                items, revision, confirmed = records.criteria(db, "task")
+                items, revision, confirmed = records.get_criteria(db, "task")
                 self.assertEqual([item["id"] for item in items], ["AC-2", "AC-1"])
                 self.assertEqual((revision, confirmed), (5, True))
                 details = db.execute("""
@@ -80,16 +99,16 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertEqual([tuple(row) for row in details], [("AC-1", 1, 0), ("AC-2", 0, 0), ("AC-7", 9, 1)])
                 stamp = db.execute("SELECT confirmed_at FROM task_acceptance_sets WHERE task_id='task'").fetchone()
                 self.assertEqual(stamp[0], LAST)
-                self.assertEqual(records.criteria(db, "draft")[1:], (2, False))
-                self.assertEqual(records.criteria(db, "empty"), ([], 3, False))
+                self.assertEqual(records.get_criteria(db, "draft")[1:], (2, False))
+                self.assertEqual(records.get_criteria(db, "empty"), ([], 3, False))
                 self.assertEqual(_verification_progress(db, "task")["status"], "verified")
-                self.assertFalse(records.snapshot(db, "task")["run"]["stale"])
+                self.assertFalse(records.build_verification_snapshot(db, "task")["run"]["stale"])
 
         with closing(Store(self.root)) as store, store.transaction() as db:
-            records.save_criteria(db, "task", [{"description": "新增"}], revision=5)
-            self.assertEqual(records.criteria(db, "task"), ([{"id": "AC-8", "description": "新增"}], 6, False))
+            records.save_criteria_draft(db, "task", [{"description": "新增"}], revision=5)
+            self.assertEqual(records.get_criteria(db, "task"), ([{"id": "AC-8", "description": "新增"}], 6, False))
             self.assertIsNone(_verification_progress(db, "task"))
-            run = records.snapshot(db, "task", "run")["run"]
+            run = records.build_verification_snapshot(db, "task", "run")["run"]
             self.assertTrue(run["stale"])
             self.assertEqual(run["criteria"], [{"id": "AC-1", "description": "原文"}])
             self.assertEqual(records.read_artifact(db, "task", "proof")["content"], b"original")
@@ -106,7 +125,7 @@ class AcceptanceTests(unittest.TestCase):
             self.assertFalse(db.execute("PRAGMA table_info(task_acceptance_sets)").fetchall())
             db.execute("UPDATE task_acceptance_criteria SET id='AC-1'")
         with closing(Store(self.root)) as store, store.transaction() as db:
-            self.assertEqual(records.criteria(db, "task")[1:], (2, False))
+            self.assertEqual(records.get_criteria(db, "task")[1:], (2, False))
 
     def test_missing_confirmation(self):
         """确认时间缺失时停止升级，不能凭空补上当前时间。"""
@@ -114,26 +133,39 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "确认时间异常"):
             Store(self.root)
 
+    def test_transfer_draft(self) -> None:
+        """草稿只复制到从未保存的目标清单，用户主动清空后不得重新填入。"""
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            records.confirm_criteria(db, "draft", [{"description": "原文"}])
+            records.transfer_draft(db, "draft", "task")
+            self.assertEqual(records.get_criteria(db, "task"), ([{"id": "AC-1", "description": "原文"}], 1, False))
+
+            records.save_criteria_draft(db, "task", [], revision=1)
+            records.transfer_draft(db, "draft", "task")
+            self.assertEqual(records.get_criteria(db, "task"), ([], 2, False))
+
     def test_save_checklist(self):
         """覆盖重排、冲突、清空、重新添加和删除任务时的级联清理。"""
         with closing(Store(self.root)) as store, store.transaction() as db:
-            self.assertEqual(records.criteria(db, "task"), ([], 0, False))
-            records.save_criteria(db, "task", [{"description": "甲"}, {"description": "乙"}], revision=0)
-            items, revision, confirmed = records.criteria(db, "task")
+            self.assertEqual(records.get_criteria(db, "task"), ([], 0, False))
+            records.save_criteria_draft(db, "task", [{"description": "甲"}, {"description": "乙"}], revision=0)
+            items, revision, confirmed = records.get_criteria(db, "task")
             self.assertEqual((revision, confirmed), (1, False))
             items.reverse()
-            records.save_criteria(db, "task", items, confirm=True, revision=1)
+            with self.assertRaisesRegex(ValueError, "1–100 条验收条件"):
+                records.confirm_criteria(db, "task", [], revision=1)
+            records.confirm_criteria(db, "task", items, revision=1)
             indices = db.execute('SELECT "index" FROM task_acceptance_criteria WHERE task_id=? ORDER BY id', ("task",))
             self.assertEqual([row[0] for row in indices], [1, 0])
             with self.assertRaisesRegex(ValueError, "清单已有更新"):
-                records.save_criteria(db, "task", [], revision=1)
-            self.assertEqual(records.criteria(db, "task"), (items, 2, True))
-            records.save_criteria(db, "task", [], revision=2)
-            self.assertEqual(records.criteria(db, "task"), ([], 3, False))
+                records.save_criteria_draft(db, "task", [], revision=1)
+            self.assertEqual(records.get_criteria(db, "task"), (items, 2, True))
+            records.save_criteria_draft(db, "task", [], revision=2)
+            self.assertEqual(records.get_criteria(db, "task"), ([], 3, False))
             with self.assertRaisesRegex(ValueError, "ID 不存在"):
-                records.save_criteria(db, "task", items, revision=3)
-            records.save_criteria(db, "task", [{"description": "丙"}], revision=3)
-            self.assertEqual(records.criteria(db, "task"), ([{"id": "AC-3", "description": "丙"}], 4, False))
+                records.save_criteria_draft(db, "task", items, revision=3)
+            records.save_criteria_draft(db, "task", [{"description": "丙"}], revision=3)
+            self.assertEqual(records.get_criteria(db, "task"), ([{"id": "AC-3", "description": "丙"}], 4, False))
             db.execute("DELETE FROM tasks WHERE id='task'")
-            self.assertEqual(records.criteria(db, "task"), ([], 0, False))
+            self.assertEqual(records.get_criteria(db, "task"), ([], 0, False))
             self.assertFalse(db.execute("SELECT 1 FROM task_acceptance_criteria").fetchall())

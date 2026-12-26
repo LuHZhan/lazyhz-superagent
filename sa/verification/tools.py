@@ -245,7 +245,7 @@ class TestTools:
             run, _ = self._active(db)
             if not rules:
                 reason = payload["reason"]
-                ref = dbs.artifact(db, run, self.attempt, "rule_gap", reason, tool="rule_generation")
+                ref = dbs.save_artifact(db, run, self.attempt, "rule_gap", reason, tool="rule_generation")
                 return {"result": "inconclusive", "description": "未生成可执行的 VaC 规则", "summary": reason,
                         "evidence": [], "artifacts": [ref], "uncovered": list(self.criteria),
                         "uncertainty": {"reason": reason, "references": [ref],
@@ -307,7 +307,7 @@ class TestTools:
                     self._active(db)
                 if kind == "vac_request":
                     data["data"]["bindings"] = config
-                return dbs.artifact(db, run, self.attempt, kind, encode(data), key=key,
+                return dbs.save_artifact(db, run, self.attempt, kind, encode(data), key=key,
                                          tool="vac_device" if kind == "vac_report" else "vac_evidence",
                                          mime="application/json")
 
@@ -393,7 +393,7 @@ class TestTools:
                 if self.config["role"] == "custom":
                     with self.engine.store.transaction() as db:
                         active, _ = self._active(db)
-                        ref = dbs.artifact(db, active, self.attempt, "tool_call",
+                        ref = dbs.save_artifact(db, active, self.attempt, "tool_call",
                                            encode({"arguments": arguments, "result": result}), tool=name)
                     return result | {"id": ref}
                 return result
@@ -408,7 +408,7 @@ class TestTools:
         with self.engine.store.transaction() as db:
             active, _ = self._active(db)
             check(run["repo_commits_json"] == active["repo_commits_json"], "版本已变化，回执无效")
-            key = dbs.artifact(db, run, self.attempt, kind, content, tool=name, success=success, mime=mime)
+            key = dbs.save_artifact(db, run, self.attempt, kind, content, tool=name, success=success, mime=mime)
         if kind == "screenshot":
             return {"id": key, "image": content}
         if len(content) > 12000:

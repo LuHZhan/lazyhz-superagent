@@ -92,15 +92,21 @@
           <h2><i data-icon="list"></i>验收条件</h2>
           <span id="criteriaLock" class="readonly" title="由任务提供，节点不能修改"><i data-icon="lock"></i>已锁定</span>
           <button id="editCriteria" class="btn-link" hidden><i data-icon="pen"></i>修改清单</button>
-          <button type="button" id="supplementDraft" class="btn-link push" hidden><i data-icon="spark"></i>AI 补充草稿</button>
+          <button type="button" id="supplementDraft" class="btn-link push draft-action" hidden>
+            <span><i data-icon="spark"></i>AI 补充草稿</span>
+            <span class="draft-progress"><i data-icon="run"></i>正在补充…</span>
+          </button>
           <span id="coverage" class="push sub"></span>
         </div>
         <div id="criteriaDraft" hidden>
           <div class="draft-context" id="draftContext" hidden>各仓库共用一份验收清单。请在条件中写清适用范围，例如「Web 端刷新后显示最新状态」。</div>
           <div class="draft-empty" id="criteriaEmpty" hidden>
-            <p>当前尚未设置固定验收清单。可一键由 AI 从任务需求与对话中提炼草稿，再由你增删改确认。</p>
+            <p>AI 会根据需求与对话生成验收草稿，逐项建议验证方式，并说明 VaC 无法核验的部分。</p>
             <div class="toolbar">
-              <button type="button" id="aiDraft" class="btn primary"><i data-icon="spark"></i>从需求与对话生成清单草稿</button>
+              <button type="button" id="aiDraft" class="btn primary draft-action">
+                <span><i data-icon="spark"></i>从需求与对话生成清单草稿</span>
+                <span class="draft-progress"><i data-icon="run"></i>正在生成清单草稿…</span>
+              </button>
               <button type="button" id="manualDraftAdd" class="btn"><i data-icon="plus"></i>手动添加</button>
             </div>
           </div>

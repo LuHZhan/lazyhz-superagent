@@ -172,7 +172,7 @@ class TaskService:
                     if not isinstance(trigger.criteria_draft, str):
                         raise ValueError("验收条件应为每行一条的文本")
                     items = [{"description": line.strip()} for line in trigger.criteria_draft.splitlines() if line.strip()]
-                    verification_records.save_criteria(db, task_id, items)
+                    verification_records.save_criteria_draft(db, task_id, items)
                 priority = 0
             if not old:
                 if uploads:

@@ -47,6 +47,28 @@ def nonempty(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def validate_guidance(value: dict) -> dict:
+    """验证草稿标注，只保留受支持的方式和能力缺口。
+
+    Args:
+        value: 一条验收条件的验证建议。
+
+    Returns:
+        清理后的建议，仅供工作台展示。
+
+    Raises:
+        ValueError: 建议缺项、含未知方法或与缺口冲突。
+    """
+    check(isinstance(value, dict) and set(value) == {"methods", "gap"}, "验收建议需要验证方式与 VaC 能力缺口")
+    methods, gap = value["methods"], value["gap"]
+    check(isinstance(methods, list) and methods
+          and all(m in ("coding_test", "vac", "custom", "human") for m in methods)
+          and len(methods) == len(set(methods)), "验收建议的验证方式无效或重复")
+    check(isinstance(gap, str) and len(gap) <= 500 and (bool(gap.strip()) == ("vac" not in methods)),
+          "VaC 无法完整核验时须注明能力缺口，不能同时标为可完整核验")
+    return {"methods": methods, "gap": gap.strip()}
+
+
 def parse_skill(key: str, raw: bytes) -> dict:
     """从同一份文件内容校验角色、工具、VaC 授权并取得编辑版本。
 

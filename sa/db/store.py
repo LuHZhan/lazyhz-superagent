@@ -147,13 +147,17 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
                 raise ValueError("无法识别此 SA 数据库版本")
             with self.transaction() as db:
                 # 在脚本内显式开启事务，让建表、迁移和版本号更新一起提交或回滚。
                 db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
                 if version < 7:
                     migrate_acceptance_sets(db)
+                if version < 8:
+                    columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
+                    if "guidance_json" not in columns:
+                        db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN guidance_json TEXT")
                 task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
                 if "workspace_kind" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
@@ -174,7 +178,7 @@ class Store:
                     if name not in permission_columns:
                         db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
                         db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("PRAGMA user_version=7")
+                db.execute("PRAGMA user_version=8")
                 recover_steps(db, now())
                 recover_claims(db)
         except BaseException:

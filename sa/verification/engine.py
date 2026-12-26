@@ -15,8 +15,9 @@ from ..observability import safe_emit
 from ..tasks.permissions import config_identity
 from ..workers.worker import Workers
 from . import mumu
+from .criteria import CriteriaDraft
 from .plans import DEVICE_FIELDS, RepositoryPlans, selections
-from .protocol import build_prompt, check, encode, nonempty, plan, skills
+from .protocol import build_prompt, check, encode, nonempty, plan, role_prompt, skills
 from .tools import TestTools
 from .workspace import candidates, describe_paths
 
@@ -64,7 +65,7 @@ class Verification:
         Returns:
             项目 ID 和可选的仓库配置。
         """
-        task = dbs.task_row(db, task_id)
+        task = dbs.get_task_row(db, task_id)
         workspaces = self.service.workspaces
         project = workspaces.source_projects.get(task["source_instance"])
         catalog = workspaces._repositories(task)
@@ -130,8 +131,8 @@ class Verification:
             工作台需要的计划、运行和证据信息。
         """
         with self.store.transaction() as db:
-            data = dbs.snapshot(db, task_id, run_id)
-            row = dbs.latest(db, task_id)
+            data = dbs.build_verification_snapshot(db, task_id, run_id)
+            row = dbs.get_latest_run(db, task_id)
             scope = self._scope(db, task_id) if not run_id and not data["locked"] else None
         data["project"] = scope[0] if scope else None
         data["choices"] = self.plans.choices(*scope) if scope else []
@@ -153,7 +154,7 @@ class Verification:
             catalog = skills(self.root) if any(s.get("skill") for s in steps) else {}
             data["prompts"] = {s["id"]: build_prompt(s, catalog) for s in steps if s["role"] != "human"}
             with self.store.transaction() as db:
-                task = dbs.task_row(db, task_id)
+                task = dbs.get_task_row(db, task_id)
                 try:
                     selected = [g["repository_id"] for g in data["selections"]]
                     repos = candidates(self.workspace, db, task, selected or None)
@@ -205,9 +206,33 @@ class Verification:
             check(saved and not selections(saved), "请通过仓库方案调整本次选择")
             dbs.save_plan(db, task_id, clean, revision)
 
-    def save_criteria(self, task_id, items, confirm=False, revision=None):
+    def save_criteria_draft(self, task_id: str, items: list[dict], *, revision: int | None = None) -> None:
+        """保存验收草稿，已确认的清单将回到草稿状态。
+
+        Args:
+            task_id: 所属任务 ID。
+            items: 全部验收项，允许为空。
+            revision: 读取时的清单版本，省略时使用当前版本。
+
+        Raises:
+            ValueError: 清单不可编辑、版本过期或验收项无效。
+        """
         with self.store.transaction() as db:
-            dbs.save_criteria(db, task_id, items, confirm, revision)
+            dbs.save_criteria_draft(db, task_id, items, revision=revision)
+
+    def confirm_criteria(self, task_id: str, items: list[dict], *, revision: int | None = None) -> None:
+        """确认当前清单，测试由调用方另行启动。
+
+        Args:
+            task_id: 所属任务 ID。
+            items: 本次待确认的全部验收项，至少一条。
+            revision: 读取时的清单版本，省略时使用当前版本。
+
+        Raises:
+            ValueError: 清单不可编辑、版本过期、清单为空或验收项无效。
+        """
+        with self.store.transaction() as db:
+            dbs.confirm_criteria(db, task_id, items, revision=revision)
 
     @contextmanager
     def worker(self, task_id, attempt, prompt, tools=None):
@@ -227,17 +252,16 @@ class Verification:
                 self.active.pop(attempt, None)
             registry.close()
 
-    def draft(self, task_id):
+    def draft(self, task_id: str) -> list[dict]:
+        """先固定验收建议，再按 VaC 索引标注，生成本身不写入任务。"""
         with self.store.transaction() as db:
             dbs.ensure_editable(db, task_id)
-            source = dbs.requirement(db, dbs.task_row(db, task_id))
-        prompt = "只根据需求及用户补充提炼 2–5 个可观察的验收条件，不执行任务。返回 kind=result，text 为 JSON 字符串数组的序列化文本。"
-        with self.worker(task_id, identifier(), prompt) as (worker, task):
+            source = dbs.build_requirement(db, dbs.get_task_row(db, task_id))
+        draft = CriteriaDraft()
+        with self.worker(task_id, identifier(), role_prompt("criteria"), draft) as (worker, task):
             output = worker.execute(task, encode(source), lambda *_: None)
-            items = json.loads(output.text)
-            check(isinstance(items, list) and 2 <= len(items) <= 5 and all(nonempty(i) for i in items),
-                  "未生成有效的验收清单")
-            return [{"description": item} for item in items]
+            check(output.kind == "result" and nonempty(output.text), "未生成有效的验收清单")
+            return draft.annotated_items(output.text)
 
     def summarize(self, task_id, attempt, ref, content):
         """长报告先落库，再分段交给无工具的独立会话，保留原文与失败标记。"""
@@ -273,7 +297,7 @@ class Verification:
             ValueError: 计划为空、未交接或工作区状态无效。
         """
         with self.store.transaction() as db:
-            last = dbs.latest(db, task_id)
+            last = dbs.get_latest_run(db, task_id)
             if not last or last["status"] != "inconclusive":
                 dbs.ensure_editable(db, task_id)
             steps, revision = dbs.get_plan(db, task_id)
@@ -281,7 +305,7 @@ class Verification:
             check(groups, "请先选择仓库方案")
             scope = self._scope(db, task_id)
             keys = [group["repository_id"] for group in groups]
-            repos = candidates(self.workspace, db, dbs.task_row(db, task_id), keys)
+            repos = candidates(self.workspace, db, dbs.get_task_row(db, task_id), keys)
         frozen = self.plans.confirmed_steps(*scope, steps)
         busy = self.plans.preview_resources(frozen)
         return {"commits": {key: repos[key].head() for key in keys}, "planRevision": revision,
@@ -306,59 +330,68 @@ class Verification:
             ValueError: 计划、授权、版本或交接条件不再满足。
         """
         def capture(db):
-            previous = dbs.latest(db, task_id)
+            previous = dbs.get_latest_run(db, task_id)
             if previous and previous["status"] == "inconclusive":
                 check(previous["id"] == clarify_run_id and nonempty(clarification) and len(clarification) <= 12000,
                       "请为当前待定验证补充说明，限 12000 字")
             else:
                 check(clarify_run_id is None and not clarification, "待定验证已变化，请刷新")
                 dbs.ensure_editable(db, task_id)
-            task = dbs.task_row(db, task_id)
-            items, revision, confirmed = dbs.criteria(db, task_id)
+            task = dbs.get_task_row(db, task_id)
+            items, criteria_revision, confirmed = dbs.get_criteria(db, task_id)
             check(confirmed, "请先确认验收清单")
             handoff = dbs.development_message(db, task_id)
-            steps, version = dbs.get_plan(db, task_id)
+            steps, plan_revision = dbs.get_plan(db, task_id)
             check(steps, "未选择测试方案，不启动验证")
             scope = self._scope(db, task_id)
             selected = [g["repository_id"] for g in selections(steps)]
             check(selected or not any(s["role"] == "real_test" for s in steps), DEVICE_PLAN_REQUIRED)
             repos = candidates(self.workspace, db, task, selected or None)
-            return ((steps, version), items, revision, repos, scope,
-                    dbs.requirement(db, task), handoff, self.service.materials.view(db, task_id))
+            return ((steps, plan_revision), items, criteria_revision, repos, scope,
+                    dbs.build_requirement(db, task), handoff, self.service.materials.view(db, task_id))
 
         with self.store.transaction() as db:
             captured = capture(db)
-        (steps, version), items, revision, repos, scope, source, handoff, materials = captured
-        check(expected_revision in (None, revision) and expected_plan in (None, version), "验收清单或计划已变化，请刷新")
+        (steps, plan_revision), items, criteria_revision, repos, scope, source, handoff, materials = captured
+        check(
+            expected_revision in (None, criteria_revision) and expected_plan in (None, plan_revision),
+            "验收清单或计划已变化，请刷新",
+        )
         groups = selections(steps)
         if groups:
-            frozen = self.plans.confirmed_steps(*scope, steps)
+            plan_snapshot = self.plans.confirmed_steps(*scope, steps)
             check(expected_commits is not None, "请先核对所选仓库的受测版本")
-            for step in frozen:
+            for step in plan_snapshot:
                 if step["role"] == "real_test" or step.get("tools"):
                     step["runtime"] = mumu.freeze(self.root.parent, step, self.workspace.executor)
         else:
-            frozen = plan(steps, skills(self.root), freeze=True)
-            self._check_device_plan(frozen)
+            plan_snapshot = plan(steps, skills(self.root), freeze=True)
+            self._check_device_plan(plan_snapshot)
         self.workspace.executor.stop_task(task_id)
-        commits = {k: repo.head() for k, repo in repos.items()}
-        check(expected_commits is None or expected_commits == commits, "受测版本已变化，请重新确认")
-        patches = {k: repo.diff(commits[k]) for k, repo in repos.items()}
+        repo_commits = {k: repo.head() for k, repo in repos.items()}
+        check(expected_commits is None or expected_commits == repo_commits, "受测版本已变化，请重新确认")
+        patches = {k: repo.diff(repo_commits[k]) for k, repo in repos.items()}
         check(any(patches.values()), "没有已提交的候选改动，请先完成开发交接")
         run_id = identifier()
         with self.plans.edit_lock, self.store.transaction() as db:
-            self._check_resources(frozen)
+            self._check_resources(plan_snapshot)
             check(captured == capture(db), "任务或计划已变化，请刷新后重新启动")
             if clarify_run_id:
                 dbs.finish_inconclusive(db, clarify_run_id)
-            dbs.create_run(db, run_id, task_id, version, revision, frozen, commits)
-            run = dbs.latest(db, task_id)
-            refs = {k: dbs.artifact(db, run, None, "coding_patch", f"{k}\n{patch}",
+            dbs.create_run(
+                db, run_id, task_id,
+                plan_revision=plan_revision,
+                criteria_revision=criteria_revision,
+                plan_snapshot=plan_snapshot,
+                repo_commits=repo_commits,
+            )
+            run = dbs.get_latest_run(db, task_id)
+            refs = {k: dbs.save_artifact(db, run, None, "coding_patch", f"{k}\n{patch}",
                                     repository=k if groups else None) for k, patch in patches.items() if patch}
             context = {
                 **source, "task_id": task_id, "acceptance_criteria": items, "patches": refs,
                 "skipped": [k for k in scope[1] if k not in repos],
-                "test_paths": self._paths(repos, frozen),
+                "test_paths": self._paths(repos, plan_snapshot),
                 "paths": {k: repo.patterns for k, repo in repos.items()},
                 "attachments": [m["id"] for m in materials if m["status"] == "ready"],
                 "coding_handoff": {"description": "开发任务分支已交接", "artifacts": list(refs.values()),
@@ -366,18 +399,18 @@ class Verification:
             }
             if handoff:
                 # 补测可以推进受测版本。Chat 保留启动验证时的提交。
-                context["chat_handoff"] = {"message_id": handoff["id"], "commits": commits}
+                context["chat_handoff"] = {"message_id": handoff["id"], "commits": repo_commits}
             if clarify_run_id:
                 context["clarification"] = {"message_id": identifier(), "text": clarification.strip()}
             dbs.start_steps(db, task_id, run_id, context)
         safe_emit(self.service.trace, "verification.run.started", task_id=task_id, run_id=run_id,
-                  data={"repositories": list(commits), "stepCount": len(frozen), "status": "running"})
+                  data={"repositories": list(repo_commits), "stepCount": len(plan_snapshot), "status": "running"})
         return run_id
 
     @staticmethod
     def bound(db, task_id, attempt, status):
-        run = dbs.latest(db, task_id)
-        step = run and dbs.current(db, run["id"])
+        run = dbs.get_latest_run(db, task_id)
+        step = dbs.get_latest_attempt(db, run["id"]) if run else None
         check(step and step["id"] == attempt and step["status"] == status and run["status"] == "running",
               "本次验证已结束或尝试已失效")
         return run, step
@@ -398,7 +431,7 @@ class Verification:
         expected = json.loads(run["repo_commits_json"])
         grouped = json.loads(run["plan_snapshot_json"])[0].get("repository_id")
         with self.store.transaction() as db:
-            repos = candidates(self.workspace, db, dbs.task_row(db, task_id), expected if grouped else None)
+            repos = candidates(self.workspace, db, dbs.get_task_row(db, task_id), expected if grouped else None)
         check({k: repo.head() for k, repo in repos.items()} == expected,
               "受测 commit 已改变，请中止并重新验证")
         return repos
@@ -467,7 +500,7 @@ class Verification:
                     output = self._execute_attempt(job, config, repos)
                     with self.store.transaction() as db:
                         run, step = self.bound(db, task_id, job["id"], "running")
-                        state, waiting = dbs.accept(db, run, step, output)
+                        state, waiting = dbs.accept_step_result(db, run, step, output)
                     self._trace_step(task_id, job, config, output["result"], state, waiting)
                     return
 
@@ -492,7 +525,7 @@ class Verification:
                         proof.update(app_restarted=False, recovered_sessions=0)
                     with self.store.transaction() as db:
                         run, _ = self.bound(db, task_id, job["id"], "running")
-                        dbs.artifact(db, run, job["id"], "device_session", encode(proof), tool="device_session",
+                        dbs.save_artifact(db, run, job["id"], "device_session", encode(proof), tool="device_session",
                                      mime="application/json")
 
                     output = self._execute_attempt(job, config, repos, device)
@@ -507,7 +540,7 @@ class Verification:
                     self.verify_version(task_id, run)
                     with self.store.transaction() as db:
                         run, step = self.bound(db, task_id, job["id"], "running")
-                        state, waiting = dbs.accept(db, run, step, output)
+                        state, waiting = dbs.accept_step_result(db, run, step, output)
                         if share:
                             following = dbs.claim_step(db, job["run_id"])
                             check(following and following["step_index"] == job["step_index"]+1, "设备节点交接失败")
@@ -628,15 +661,15 @@ class Verification:
 
     def cancel(self, task_id, run_id):
         with self.store.transaction() as db:
-            run = dbs.latest(db, task_id)
+            run = dbs.get_latest_run(db, task_id)
             check(run and run["id"] == run_id, "验证运行已变化")
-            attempt = dbs.current(db, run_id)["id"]
+            attempt = dbs.get_latest_attempt(db, run_id)["id"]
         with self.guard:
             lock = self.writes.get(attempt)
         with lock or nullcontext(), self.store.transaction() as db:
-            check(dbs.is_verification_locked(db, task_id) and dbs.latest(db, task_id)["id"] == run_id, "验证已结束")
-            current = dbs.current(db, run_id)
-            dbs.cancel(db, run_id)
+            check(dbs.is_verification_locked(db, task_id) and dbs.get_latest_run(db, task_id)["id"] == run_id, "验证已结束")
+            current = dbs.get_latest_attempt(db, run_id)
+            dbs.cancel_run(db, run_id)
         if current["status"] == "waiting_human":
             config = json.loads(run["plan_snapshot_json"])[current["step_index"]]
             self._trace_step(task_id, current, config, "cancelled")
@@ -691,9 +724,9 @@ class Verification:
         attempt = data.get("attemptId")
         check(nonempty(attempt), "需要当前节点的尝试 ID")
         with self.store.transaction() as db:
-            run = dbs.latest(db, task_id)
-            step = run and dbs.current(db, run["id"])
-            if dbs.already_submitted(db, task_id, attempt, key):
+            run = dbs.get_latest_run(db, task_id)
+            step = dbs.get_latest_attempt(db, run["id"]) if run else None
+            if dbs.is_human_step_submitted(db, task_id, attempt, key):
                 return
             check(step and step["step_id"] == key and step["id"] == attempt, "节点或尝试已失效")
             self.bound(db, task_id, attempt, "waiting_human")
@@ -707,13 +740,13 @@ class Verification:
                 self._trace_step(task_id, step, config, "failed_execution", "failed")
             raise
         with self.plans.edit_lock, self.store.transaction() as db:
-            if dbs.already_submitted(db, task_id, attempt, key):
+            if dbs.is_human_step_submitted(db, task_id, attempt, key):
                 return
-            check(dbs.latest(db, task_id) == run and dbs.current(db, run["id"]) == step, "节点已变化")
+            check(dbs.get_latest_run(db, task_id) == run and dbs.get_latest_attempt(db, run["id"]) == step, "节点已变化")
             self.bound(db, task_id, attempt, "waiting_human")
             situation = data.get("evidence")
             check(nonempty(situation) and data.get("result") in ("pass", "fail"), "需要人工结论和实际验收依据")
-            ref = dbs.artifact(db, run, attempt, "human_record", situation, tool="human")
+            ref = dbs.save_artifact(db, run, attempt, "human_record", situation, tool="human")
             items = json.loads(step["input_json"])["acceptance_criteria"]
             covered = data.get("covered", [])
             check(isinstance(covered, list) and covered and all(k in [i["id"] for i in items] for k in covered), "请选择实测项")
@@ -721,7 +754,7 @@ class Verification:
                 {"criterion_id": i["id"], "expected": i["description"], "observed": situation, "references": [ref]}
                 for i in items if i["id"] in covered
             ]
-            state, waiting = dbs.accept(db, run, step, {
+            state, waiting = dbs.accept_step_result(db, run, step, {
                 "result": data["result"], "description": situation, "summary": situation,
                 "evidence": evidence, "artifacts": [ref], "uncertainty": None,
                 "uncovered": [i["id"] for i in items if i["id"] not in covered],
