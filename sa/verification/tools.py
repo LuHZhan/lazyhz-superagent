@@ -5,6 +5,7 @@ import re
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from sqlite3 import Row
@@ -15,10 +16,11 @@ from ..errors import BackendError, FatalToolError
 from ..execution.docker import WorkspaceMount
 from ..observability import safe_emit
 from ..vac.VaCAndroid import AndroidDriver
-from ..vac.VaCBindings import device_schema
+from ..vac.VaCCompiler import validate_and_bind
 from ..vac.VaCEvidenceManager import VaCEvidenceManager
 from ..vac.VaCRuntime import run_check
 from .protocol import check, encode, skills
+from .vac_rules import bind_rules, build_result, read_capability
 
 if TYPE_CHECKING:
     from .engine import Verification
@@ -133,10 +135,10 @@ class TestTools:
         self.execution_error: str | None = None
         self.device_lock = threading.Lock()
         if config["role"] == "real_test" or config.get("tools"):
-            check(device is not None and device.serial, "真实测试和设备观察需要仓库方案提供已核对版本的设备")
+            check(device is not None and device.serial, "VaC 测试和设备观察需要仓库方案提供已核对版本的设备")
         self.device = device
         self.serial = device.serial if device else None
-        self.criteria = [c["id"] for c in json.loads(job["input_json"])["acceptance_criteria"]]
+        self.criteria = {c["id"]: c["description"] for c in json.loads(job["input_json"])["acceptance_criteria"]}
 
     def definitions(self, task: dict) -> list[dict]:
         """发布当前会话可直接调用的工具，设备手势仅供 VaC 驱动使用。
@@ -152,6 +154,9 @@ class TestTools:
             definition("test_read", "读取受测文件，offset 从 0 开始", **REPO, path=STRING, offset=offset),
             definition("artifact_read", "读取本次回执、开发交接或上游明确交接的材料", id=STRING, offset=offset),
         ]
+        if self.config["role"] == "real_test":
+            result.append(definition("vac_capability_read", "传 index 查 VaC 索引，传能力 ID 查单项说明", id=STRING))
+            return result
         if self.config["execute"]:
             result.append(definition("test_exec", "只读仓库内执行测试。临时文件放 /tmp。用返回的 id 举证。",
                                      **REPO, argv={"type": "array", "items": STRING}))
@@ -164,10 +169,6 @@ class TestTools:
                 continue
             result.append(definition(name, "读取专用设备实际状态并保存原始记录"))
 
-        if self.config["role"] == "real_test" and self.config.get("vac"):
-            result.append(definition(
-                "vac_device", "为一项验收条件提交完整步骤和最终断言。按顺序操作后独立核验并返回报告编号。",
-                criterion_id={"type": "string", "enum": self.criteria}, request=device_schema(self.config["vac"])))
         return result
 
     def _active(self, db):
@@ -223,11 +224,12 @@ class TestTools:
             ValueError: 尝试结束、授权撤销或设备与版本已变化。
         """
         check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
-        live = skills(self.engine.root).get(self.config["skill"])
-        check(live and live["enabled"] and self.config["role"] in live["roles"]
-              and live["tools"] == self.config["tools"]
-              and (self.config["role"] != "real_test" or live.get("vac") == self.config["vac"]),
-              "测试节点的设备授权已变化")
+        if self.config.get("skill"):
+            live = skills(self.engine.root).get(self.config["skill"])
+            check(live and live["enabled"] and self.config["role"] in live["roles"]
+                  and live["tools"] == self.config["tools"]
+                  and (self.config["role"] != "real_test" or live.get("vac") == self.config["vac"]),
+                  "测试节点的设备授权已变化")
         # Git 和 Skill 读取可能耗时，实际发令前再核对取消状态。
         with self.engine.store.transaction() as db:
             active, _ = self._active(db)
@@ -235,23 +237,40 @@ class TestTools:
         check(not self.engine.closed and not self.finished and not self.execution_error
               and self.serial == self.device.serial, "设备核验已停止或设备已变更")
 
-    def _run_vac(self, run: Row, criterion_id: str, request: dict) -> dict:
-        """在本节点独占的设备内完成一次核验并保存原始依据。
+    def run_rules(self, payload: dict) -> dict:
+        """仅由 SA 在生成会话结束后调用，整批预检通过后顺序执行。"""
+        check(self.config["role"] == "real_test" and not self.finished, "当前节点不能执行 VaC")
+        rules = bind_rules(payload, self.config, list(self.criteria))
+        with self.engine.store.transaction() as db:
+            run, _ = self._active(db)
+            if not rules:
+                reason = payload["reason"]
+                ref = dbs.artifact(db, run, self.attempt, "rule_gap", reason, tool="rule_generation")
+                return {"result": "inconclusive", "description": "未生成可执行的 VaC 规则", "summary": reason,
+                        "evidence": [], "artifacts": [ref], "uncovered": list(self.criteria),
+                        "uncertainty": {"reason": reason, "references": [ref],
+                                        "resume_condition": "补充控件标识或必要的测试前提后重新验证"}}
+        checks = [self._prepare_vac(run, *rule) for rule in rules]
+        with self.device_lock:
+            return build_result([execute() for execute in checks], self.criteria)
+
+    def _prepare_vac(self, run: Row, criterion_id: str, config: dict, request: dict) -> Callable[[], dict]:
+        """为一项检查创建独立驱动，先校验，调用返回的函数时才访问设备。
 
         Args:
             run: 已绑定的受测版本与运行。
             criterion_id: 本次拟核验的已确认验收项。
-            request: Tester 提交的行为与预期。
+            config: SA 绑定的应用、动作权限与目标。
+            request: AI 编写的行为与预期。
 
         Returns:
-            可提交给测试环节的判定与报告引用。
+            执行本项核验并返回报告的函数。
 
         Raises:
             ValueError: 请求未通过参数校验。
             FatalToolError: 设备执行中断，已开始的设备调用不得重放。
         """
-        check(criterion_id in self.criteria, "验收项不在本次确认清单内")
-        deadline = time.monotonic() + REQUEST_TIMEOUT
+        deadline = 0.0
 
         def check_active() -> None:
             """每次实际操作前检查中止、授权和总时限。"""
@@ -286,23 +305,33 @@ class TestTools:
             with self.engine.store.transaction() as db:
                 if kind in ("vac_request", "vac_report"):
                     self._active(db)
+                if kind == "vac_request":
+                    data["data"]["bindings"] = config
                 return dbs.artifact(db, run, self.attempt, kind, encode(data), key=key,
-                                    tool="vac_device" if kind == "vac_report" else "vac_evidence",
-                                    mime="application/json")
+                                         tool="vac_device" if kind == "vac_report" else "vac_evidence",
+                                         mime="application/json")
 
         evidence = VaCEvidenceManager(criterion_id, write)
-        driver = AndroidDriver(self.config["vac"], call, check_active, evidence)
-        try:
-            report = run_check(request, driver, evidence)
-        except (ValueError, BackendError, OSError) as error:
-            if evidence.references:
-                evidence.save("error", {"reason": str(error)})
-                raise FatalToolError(str(error)) from error
-            raise
-        safe_emit(self.engine.service.trace, "verification.vac.report", task_id=self.task_id, run_id=run["id"],
-                  data={"attemptId": self.attempt, "repositoryId": self.config.get("repository_id"),
-                        "criterionId": criterion_id, "reportId": report["report_id"], "status": report["result"]})
-        return report
+        driver = AndroidDriver(config, call, check_active, evidence)
+        plan = validate_and_bind(request, driver)
+
+        def execute() -> dict:
+            """按本次检查的独立时限执行，已发出的手势不重放。"""
+            nonlocal deadline
+            deadline = time.monotonic() + REQUEST_TIMEOUT
+            try:
+                report = run_check(plan, driver, evidence)
+            except (ValueError, BackendError, OSError) as error:
+                if evidence.references:
+                    evidence.save("error", {"reason": str(error)})
+                    raise FatalToolError(str(error)) from error
+                raise
+            safe_emit(self.engine.service.trace, "verification.vac.report", task_id=self.task_id, run_id=run["id"],
+                      data={"attemptId": self.attempt, "repositoryId": self.config.get("repository_id"),
+                            "criterionId": criterion_id, "reportId": report["report_id"], "status": report["result"]})
+            return report
+
+        return execute
 
     def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
         """在绑定身份下分派工具，整份 VaC 请求与普通设备操作互斥。
@@ -338,9 +367,8 @@ class TestTools:
             run, _ = self._active(db)
         if name == "artifact_read":
             return self._read(arguments["id"], arguments["offset"])
-        if name == "vac_device":
-            with self.device_lock:
-                return self._run_vac(run, **arguments)
+        if name == "vac_capability_read":
+            return {"content": read_capability(arguments["id"], self.config.get("vac"))}
         success, mime, kind = True, "text/plain; charset=utf-8", "tool_call"
         if name.startswith("device_"):
             with self.device_lock, _execution():

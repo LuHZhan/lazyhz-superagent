@@ -21,7 +21,7 @@ from .tools import TestTools
 from .workspace import candidates, describe_paths
 
 logger = logging.getLogger(__name__)
-DEVICE_PLAN_REQUIRED = "真实测试和设备观察需要仓库方案，请切换方案或移除需要设备的节点"
+DEVICE_PLAN_REQUIRED = "VaC 测试和设备观察需要仓库方案，请切换方案或移除需要设备的节点"
 
 
 class Verification:
@@ -335,7 +335,7 @@ class Verification:
             frozen = self.plans.confirmed_steps(*scope, steps)
             check(expected_commits is not None, "请先核对所选仓库的受测版本")
             for step in frozen:
-                if step.get("tools"):
+                if step["role"] == "real_test" or step.get("tools"):
                     step["runtime"] = mumu.freeze(self.root.parent, step, self.workspace.executor)
         else:
             frozen = plan(steps, skills(self.root), freeze=True)
@@ -540,7 +540,11 @@ class Verification:
             with TemporaryDirectory(prefix="sa-test-") as directory:
                 tools = TestTools(self, job, repos, config, directory, lock, device)
                 try:
-                    return self._run_agent(job, tools, config)
+                    output = self._run_agent(job, tools, config)
+                    if config["role"] == "real_test":
+                        # 规则生成会话已经关闭。设备操作和最终结论只由 SA 负责。
+                        return tools.run_rules(output)
+                    return output
                 finally:
                     tools.close()
         finally:
@@ -559,7 +563,7 @@ class Verification:
             waiting: 本次推进后新建的人工验收尝试及配置。
         """
         kind = "verification.step.started" if status == "running" else "verification.step.finished"
-        safe_emit(self.service.trace, kind, component="sa" if step["role"] == "human" else "worker",
+        safe_emit(self.service.trace, kind, component="sa" if step["role"] in ("human", "real_test") else "worker",
                   task_id=task_id, run_id=step["run_id"],
                   data={"stepId": step["step_id"], "attemptId": step["id"], "role": step["role"],
                         "name": config.get("name"), "repositoryId": config.get("repository_id"), "status": status})
@@ -573,7 +577,7 @@ class Verification:
                       data={"status": run_status})
 
     def _run_agent(self, job: dict, tools: TestTools, config: dict) -> dict:
-        """运行节点会话，只有输出协议错误允许一次格式自纠。
+        """VaC 只生成一次规则。其他角色返回节点结论并允许一次格式自纠。
 
         Args:
             job: 已领取的尝试。
@@ -606,6 +610,9 @@ class Verification:
                 with self.store.transaction() as db:
                     run, step = self.bound(db, task_id, attempt, "running")
                 self.verify_version(task_id, run)
+                if config["role"] == "real_test":
+                    check(response.kind == "result", "VaC 需要完整的测试规则")
+                    return json.loads(response.text)
                 try:
                     check(response.kind == "result", "请返回节点结果")
                     output = json.loads(response.text)
@@ -643,7 +650,7 @@ class Verification:
 
     @staticmethod
     def _check_device_plan(steps: list[dict]) -> None:
-        """升级前排队的真实测试也必须绑定仓库和受控设备会话。
+        """升级前排队的 VaC 测试也必须绑定仓库和受控设备会话。
 
         Args:
             steps: 本次尚待执行的冻结节点。

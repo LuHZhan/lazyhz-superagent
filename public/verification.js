@@ -119,7 +119,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     $(id).className='badge '+s;
     $(id).innerHTML=dot+label;
   }
-  const roleNames={code:'编码测试',real:'真实测试',custom:'自定义 Agent',human:'人工验收'};
+  const roleNames={code:'编码测试',real:'VaC 测试',custom:'自定义 Agent',human:'人工验收'};
   function roleTag(kind) {
     const custom=kind==='custom';
     const label=custom?'自定义节点':'内置节点';
@@ -530,7 +530,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
           const move=offset=>{picked.splice(index,1);picked.splice(index+offset,0,group);draw();};
           up.onclick=()=>move(-1);down.onclick=()=>move(1);
         }
-        row.querySelector('p').textContent=group?(chosen?.steps.map((name,i)=>name+(chosen.vacSteps.includes(i)?' (VaC)':'')).join(' → ')||''):
+        row.querySelector('p').textContent=group?(chosen?.steps.map((name,i)=>name+(chosen.vacSteps.includes(i) && !name.includes('VaC')?' (VaC)':'')).join(' → ')||''):
           '本次未测试此仓库 · '+planAvailability(repo);
         const warning=rows[index]?.problem || (chosen?.busyDevices.length?queueNotice(chosen.busyDevices):'');
         if(warning){
@@ -593,7 +593,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
         const steps=data.steps.filter(s=>s.repository_id===key);
         return `<section class="repo-choice"><strong>${i+1}. ${escapeText(key)} · ${escapeText(steps[0].plan_name)}</strong>
           <p><code>${escapeText(preview.commits[key])}</code></p>
-          <p>${steps.map(s=>escapeText(s.name)+(s.role==='real_test'?' (VaC)':'')).join(' → ')}</p>
+          <p>${steps.map(s=>escapeText(s.name)+(s.role==='real_test' && !s.name.includes('VaC')?' (VaC)':'')).join(' → ')}</p>
           ${supplement?'<p class="sub plan-note">本次补充 · '+escapeText(supplement)+'</p>':''}</section>`;
       });
       if(preview.skipped.length) sections.push('<p class="sub">未测试仓库 · '+escapeText(preview.skipped.join('、'))+'</p>');
@@ -662,10 +662,10 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     const live=stages[active()];
     if(legacyDevice && !data.locked){
       $('activity').textContent=data.choices.length
-        ?'真实测试和设备观察需要仓库方案。请点「选择测试方案」，或移除设备节点后运行旧计划。'
-        :'真实测试和设备观察需要仓库方案。请等待仓库就绪，或从旧计划移除设备节点。';
+        ?'VaC 测试和设备观察需要仓库方案。请点「选择测试方案」，或移除设备节点后运行旧计划。'
+        :'VaC 测试和设备观察需要仓库方案。请等待仓库就绪，或从旧计划移除设备节点。';
     }else if(legacyDevice && clarify){
-      $('activity').textContent='真实测试和设备观察需要仓库方案。请先中止本次验证，再选择测试方案。历史证据会保留。';
+      $('activity').textContent='VaC 测试和设备观察需要仓库方案。请先中止本次验证，再选择测试方案。历史证据会保留。';
     }else if(!historyId && code==='failed'){
       const reason=r.error || attempt(active())?.output?.description || '未通过验收';
       $('activity').textContent=live.name+' · '+reason+'。重新验证将从编码测试开始。';
@@ -732,7 +732,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     if(step.kind==='human') return `<h3 class="info-title">${icon('user')}人工验收说明</h3>
       <p>${escapeText(step.prompt || '由人工核对验收条件并提交依据，不调用模型。')}</p>`;
     const full=source.prompts[step.id];
-    const skill='skill' in step ? `<div class="info-row"><span>项目 Skill</span>${escapeText(step.skill || '待选择')}</div>` : '';
+    const skill='skill' in step ? `<div class="info-row"><span>项目 Skill</span>${escapeText(step.skill || (step.role==='real_test'?'使用 SA 内置能力':'待选择'))}</div>` : '';
     const extra=step.prompt ? `<div class="info-row"><span>补充 Prompt</span><p>${escapeText(step.prompt)}</p></div>` : '';
     return `${step.problem?'<p class="plan-warning">'+escapeText(step.problem)+'</p>':''}<details class="node-prompt">
       <summary class="info-title">${icon('code')}节点 Prompt<span class="sub">${source===data?'预览':'启动时'}</span>
@@ -880,23 +880,23 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       radio.checked=radio.value===kind;
       radio.parentElement.hidden=radio.value==='real' && editing.step?.kind!=='real';
     }
-    $('permissions').hidden=manual;
+    $('permissions').hidden=manual || kind==='real';
     $('skillField').hidden=manual || fixed;
     $('promptLabel').textContent=manual?'验收说明':'补充 Prompt';
     const choices=skills.filter(t=>t.roles.some(role=>kinds[role]===kind) &&
       (kind!=='custom' || !t.requires_device || t.id===skill));
     $('skill').replaceChildren(...choices.map(t=>new Option(t.name,t.id)));
-    if(!choices.length) $('skill').add(new Option('未安装该角色的 Skill',''));
-    else if(kind==='real') $('skill').prepend(new Option('请选择项目 Skill','',true,true));
+    if(kind==='real') $('skill').prepend(new Option('使用 SA 内置能力','',true,true));
+    else if(!choices.length) $('skill').add(new Option('未安装该角色的 Skill',''));
     if(skill) $('skill').value=skill;
     $('write').disabled=!fixed; $('writeLock').hidden=fixed;
     $('executeRequired').hidden=!fixed;
     $('execute').disabled=fixed && editing.step?.execute!==false;
     $('execute').required=fixed;
-    $('write').checked=false; $('execute').checked=!manual;
+    $('write').checked=false; $('execute').checked=!manual && kind!=='real';
     $('save').disabled=kind==='custom' && !$('skill').value;
     $('impact').textContent=kind==='real'
-      ?'旧计划可保留此节点。启动真实测试需切换到仓库方案，由 SA 核对设备加载的代码版本。'
+      ?'旧计划可保留此节点。启动 VaC 测试需切换到仓库方案，由 SA 核对设备加载的代码版本。'
       :fixed?'开启后，编码测试可独立写入 test_paths 范围内的文件。需要仓库读取权限，任务明确禁止写入时仍为只读。不会扩大开发 Worker 的权限。'
       :'只修改当前任务。改动计划后需重新验证。该节点对仓库只读。';
     proposeName();
@@ -937,7 +937,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     updateKind(step?.kind || (skills.length?'custom':'human'),step?.skill);
     if(step) {
       $('nodeName').value=step.name;
-      $('execute').checked=step.execute;
+      $('execute').checked=step.kind!=='real' && step.execute;
       $('write').checked=step.write;
     }
     $('prompt').value=step?.prompt || '';

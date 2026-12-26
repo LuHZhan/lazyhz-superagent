@@ -82,7 +82,6 @@ def _expand(group, document, repo, methods, *, freeze=False):
             for field in sorted(DEVICE_FIELDS):
                 check(nonempty(fields.get(field)), f"{node}.{field} 未配置")
                 binding[field] = fields.pop(field)
-            check(nonempty(fields.get("skill")), f"{node}.skill 未配置")
         if note:
             check(isinstance(fields.get("prompt", ""), str), f"{node}.prompt 无效")
             fields["prompt"] = fields.get("prompt", "") + "\n本次补充说明\n" + note
@@ -348,7 +347,7 @@ class RepositoryPlans:
             try:
                 if "environment" in step:
                     catalog.get(step["environment"])
-                if step.get("tools"):
+                if step["role"] == "real_test" or step.get("tools"):
                     runtime = mumu.resolve_resources(self.root.parent, step)
                     catalog.get(runtime["environment"])
                     if (runtime["manager"].casefold(), runtime["index"]) in busy:

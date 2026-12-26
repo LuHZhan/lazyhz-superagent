@@ -1,4 +1,4 @@
-"""由 SA 控制 MuMu 生命周期。Agent 只接触既有设备工具和 VaC。"""
+"""由 SA 控制 MuMu 生命周期。VaC 与自定义 Agent 按各自权限使用设备。"""
 
 import json
 import logging
@@ -39,7 +39,7 @@ def resolve_resources(root, step):
 
     Args:
         root: SA 配置目录。
-        step: 已绑定 Skill 的真实测试节点。
+        step: 已绑定设备的仓库节点。
 
     Returns:
         服务和设备运行参数。
@@ -48,8 +48,8 @@ def resolve_resources(root, step):
         ValueError: 引用缺失、包名冲突或配置超出授权。
     """
     check(re.fullmatch(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", step["package"], re.ASCII)
-          and (step.get("role") == "custom" or step["package"] == step["vac"]["package"]),
-          "请核对 Android 包名，真实测试的包名必须与 VaC 一致")
+          and ("vac" not in step or step["package"] == step["vac"]["package"]),
+          "请核对 Android 包名，已选 Skill 的包名必须与 VaC 一致")
     check(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.-]*", step["scheme"]), "Dev Client Scheme 无效")
     path = root / "environments.toml"
     check(path.is_file(), "请在 .sa/environments.toml 中配置 Metro 和 MuMu")
@@ -336,7 +336,7 @@ def session(executor, step, attempt, repo, commit, directory, check_active):
 
     Args:
         executor: 本机 Docker 执行器。
-        step: 已冻结的真实测试节点。
+        step: 已冻结的 VaC 测试节点。
         attempt: 当前尝试 ID。
         repo: 同组工作区。
         commit: 包含新增测试文件的实际版本。
@@ -353,7 +353,7 @@ def session(executor, step, attempt, repo, commit, directory, check_active):
     check(repo.head() == commit, "导出期间受测版本已变化")
     check((source / "app.json").is_file(), "未找到 Expo app.json，请核对受测仓库")
     app = json.loads((source / "app.json").read_text(encoding="utf-8-sig"))["expo"]
-    check(app["android"]["package"] == step["package"], "受测仓库与真实测试的包名不一致")
+    check(app["android"]["package"] == step["package"], "受测仓库与 VaC 测试的包名不一致")
     marker = f"SA_METRO:{commit}:{secrets.token_hex(16)}"
     path = executor.state_dir / "metro" / f"{attempt}.json"
     path.parent.mkdir(exist_ok=True)

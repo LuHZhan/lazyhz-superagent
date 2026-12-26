@@ -22,7 +22,8 @@ vac:
 chapters 是打开和关闭弹层时均可确认的原页面标记，backdrop 须为弹层外专用空白区域。
 如需使用无障碍标识，以 description 替换对应目标的 id。不要把动态文本当作稳定标识。
 
-按已确认验收项选择操作。例如核对点击空白处关闭弹层时，向 vac_device 提交
-tap_element(chapter_entry)、wait_until_visible(chapter_dialog)、tap_outside(chapter_dialog)，
-最终只检查 chapter_dialog 的 visible 是否为 false。不同关闭方式分别调用和引用报告。
-无法确保操作前提时停止，说明缺失的条件。
+按已确认的验收项编写规则，每种关闭方式在 checks 中单独列出。
+例如核对点击空白处关闭弹层时，在 request.steps 中按顺序写入
+tap_element(chapter_entry)、wait_until_visible(chapter_dialog)、tap_outside(chapter_dialog)。
+在 request.expect 中声明 chapter_dialog 的 visible 应为 false。SA 统一执行并汇总报告。
+如果所有检查都缺少必要前提，返回空的 checks 并用 reason 说明原因。

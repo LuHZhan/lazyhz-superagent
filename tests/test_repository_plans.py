@@ -263,9 +263,40 @@ class RepositoryPlanTests(unittest.TestCase):
         repo, = inventory["repositories"]
         self.assertEqual(set(inventory["rolePrompts"]), {"coding_test", "custom", "real_test"})
         self.assertIn("test_write_tool", inventory["rolePrompts"]["coding_test"])
-        self.assertIn("vac_device", inventory["rolePrompts"]["real_test"])
+        self.assertIn("编写 VaC 规则", inventory["rolePrompts"]["real_test"])
         self.assertEqual((repo["branch"], repo["environment"], repo["test_paths"]), ("main", "default", ("tests/**",)))
         self.assertEqual(repo["toml"], content)
+
+    def test_real_test_can_save_without_skill(self):
+        """未选或清空 Skill 时保留设备配置，启动前指出具体缺项。"""
+        plans = self.engine.plans
+        config = plans.save("demo", "app", document("app"), EMPTY)
+        doc = config["config"]
+        doc["plans"]["device"] = {"name": "设备验证", "steps": ["code", "android"]}
+        node = {"name": "真机验证", "role": "real_test", "service": "metro", "device": "mumu",
+                "scheme": "reader", "package": "com.example.reader", "prompt": "验证弹层"}
+        doc["steps"]["android"] = node
+        for skill in (None, "dialog", ""):
+            if skill is not None:
+                node["skill"] = skill
+            config = plans.save_form({"project": "demo", "repository": "app",
+                                      "revision": config["revision"], "config": doc})
+            self.assertEqual(config["config"]["steps"]["android"], node)
+
+        self.engine.select_plans("task", [{"repository_id": "app", "plan_id": "device"}], 0)
+        view = self.engine.view("task")
+        options = {p["id"]: p for p in view["choices"][0]["plans"]}
+        self.assertEqual(options["basic"]["problem"], "")
+        self.assertEqual(options["device"]["problemNode"], "android")
+        self.assertNotIn("Skill", options["device"]["problem"])
+        with self.assertRaisesRegex(ValueError, "Metro|MuMu|设备"):
+            self.engine.preview_commits("task")
+        self.assertFalse(self.engine.claim())
+
+        doc["steps"]["android"] = {"role": "custom", "skill": ""}
+        with self.assertRaisesRegex(ValueError, "Skill"):
+            plans.save_form({"project": "demo", "repository": "app",
+                             "revision": config["revision"], "config": doc})
 
     def test_missing_skill_only_blocks_affected_plan_at_start(self):
         """缺少 Skill 时保留可修正的方案，禁止带着无效引用执行。"""

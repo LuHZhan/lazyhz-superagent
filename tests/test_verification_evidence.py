@@ -71,10 +71,15 @@ class VerificationEvidenceTests(unittest.TestCase):
             dbs.accept(db, self.run, self.stage, output)
         return self.engine.view("task")["run"]
 
+    def _saved_observation(self):
+        """构造历史记录，当前规则生成会话不再接受设备工具调用。"""
+        with self.store.transaction() as db:
+            return dbs.artifact(db, self.run, self.stage["id"], "tool_call", "现场记录", tool="device_ui_tree")
+
     def test_observation_failure(self):
         """本版本现场记录可以证明失败，但不能证明通过，也不能跨尝试复用。"""
         self._claim()
-        raw = self.bound_tools.call(self.task, "device_ui_tree", {}, "tree")["id"]
+        raw = self._saved_observation()
         output = harness.report(raw, "fail")
         output["evidence"][0].update(expected="无底部按钮", observed="仍显示底部按钮")
         with self.assertRaisesRegex(ValueError, "实际执行"):
@@ -94,8 +99,8 @@ class VerificationEvidenceTests(unittest.TestCase):
     def test_report_failure(self):
         """不能只选通过报告或借其他验收项的现场记录漏报实际失败。"""
         self._claim()
-        passed = self.bound_tools.call(self.task, "vac_device", harness.CHECK, "pass")
-        output = harness.report(passed["report_id"], "fail")
+        passed = self.bound_tools.run_rules({"checks": [harness.CHECK]})
+        output = harness.report(passed["artifacts"][0], "fail")
         output["evidence"][0]["criterion_id"] = "AC-2"
         output["uncovered"] = ["AC-1"]
         with self.assertRaisesRegex(ValueError, "逐项"):
@@ -103,12 +108,12 @@ class VerificationEvidenceTests(unittest.TestCase):
         self.client.call.side_effect = [
             harness.CLOSED, "", harness.OPENED, harness.OPENED, "", harness.OPENED, harness.OPENED, harness.OPENED,
         ]
-        failed = self.bound_tools.call(self.task, "vac_device", harness.CHECK, "fail")
+        failed = self.bound_tools.run_rules({"checks": [harness.CHECK]})
         self.assertEqual(failed["result"], "fail")
-        raw = self.bound_tools.call(self.task, "device_ui_tree", {}, "tree")["id"]
+        raw = self._saved_observation()
         with self.assertRaisesRegex(ValueError, "逐项"):
             self._check(harness.report(raw, "fail"))
-        output["evidence"][0].update(references=[failed["report_id"]], observed=failed["summary"])
+        output["evidence"][0].update(references=[failed["artifacts"][0]], observed=failed["summary"])
         view = self._check(output)
         self.assertEqual(view["status"], "failed")
         reports = [f["detail"] for f in view["artifacts"] if f["kind"] == "vac_report"]

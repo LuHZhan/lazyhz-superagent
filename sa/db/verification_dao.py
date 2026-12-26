@@ -365,6 +365,8 @@ def enqueue(db, run, index):
             }
         )
     context.update(role=step["role"], prior_steps=prior, repositories=repositories)
+    if step["role"] == "real_test" and "package" in step:
+        context["package"] = step["package"]
     if clarification := context.pop("clarification", None):
         context["supplements"].append(clarification)
     human = step["role"] == "human"

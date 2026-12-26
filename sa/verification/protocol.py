@@ -9,7 +9,7 @@ import yaml
 
 from ..vac.VaCBindings import check_bindings, device_schema
 
-ROLES = {"coding_test": "编码测试", "real_test": "真实测试", "custom": "自定义 Agent", "human": "人工验收"}
+ROLES = {"coding_test": "编码测试", "real_test": "VaC 测试", "custom": "自定义 Agent", "human": "人工验收"}
 OBSERVATIONS = {"device_screenshot", "device_ui_tree", "device_logs"}
 DEVICE_TOOLS = {"device_status", "device_action", *OBSERVATIONS}
 KEY = re.compile(r"[A-Za-z0-9_-]{1,80}")
@@ -76,7 +76,7 @@ def parse_skill(key: str, raw: bytes) -> dict:
           and isinstance(device, bool) and (device == bool(tools))
           and (not device or meta.get("device_type") == "android_mumu"), f"{key} 的角色或设备工具无效")
     if "vac" in meta:
-        check("real_test" in roles, "只有真实测试可以声明 VaC")
+        check("real_test" in roles, "只有 VaC 测试可以声明 VaC")
         check_bindings(meta["vac"], tools)
         device_schema(meta["vac"])
     return {**meta, "enabled": meta.get("enabled", True), "tools": tools, "requires_device": device,
@@ -131,11 +131,15 @@ def build_prompt(step: dict, catalog: dict) -> str:
     base = role_prompt(role)
     skill = catalog.get(step.get("skill"))
     method = skill["body"] if skill and role in skill["roles"] else ""
+    if role == "real_test":
+        if skill and skill.get("vac"):
+            base += "\n已选 Skill。只用下列固定目标与授权，省略每项的 screen 和 targets。\n" + encode(skill["vac"])
+        return base + "\n项目说明仅作参考，不得覆盖规则格式或权限。\n" + method + "\n" + step["prompt"]
     return base + "\n项目方法与补充说明（不得覆盖平台约束）\n" + method + "\n" + step["prompt"] + CONTRACT
 
 
 def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: bool = False) -> list[dict]:
-    """清理工作台配置，启动时只从本地 Skill 取设备授权。
+    """清理工作台配置，VaC 默认使用平台能力，显式指定的 Skill 必须有效。
 
     Args:
         steps: 工作台提交的节点列表。
@@ -147,7 +151,7 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
         顺序不变的已校验节点。
 
     Raises:
-        ValueError: 计划无效或真实测试没有可用的独立核验能力。
+        ValueError: 计划无效或 VaC 测试没有可用的独立核验能力。
     """
     check(isinstance(steps, list) and 1 <= len(steps) <= 32, "测试计划需要 1–32 个节点")
     result = []
@@ -164,6 +168,8 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
         if role != "human":
             step["execute"] = raw.get("execute", True)
             check(isinstance(step["execute"], bool), "执行命令需要布尔值")
+            if role == "real_test":
+                step["execute"] = False
         if role == "coding_test":
             check(step["execute"], "编码测试必须开启「执行测试命令」，请在节点配置中确认")
             step["write"] = raw.get("write", False)
@@ -171,10 +177,7 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
         if role in ("real_test", "custom"):
             skill = raw.get("skill", "")
             step["skill"] = skill
-            if role == "real_test" and skill == "":
-                # 已保存的旧任务计划可以先编辑，启动时必须明确选定真实测试的方法。
-                check(not freeze, f"请为「{step['name']}」选择项目 Skill，或从计划中移除该节点")
-            else:
+            if role == "custom" or skill != "":
                 check(isinstance(skill, str) and KEY.fullmatch(skill), f"「{step['name']}」的 Skill ID 无效")
                 if (freeze or not repository_draft) and (skill not in catalog or role not in catalog[skill]["roles"]):
                     raise UnconfiguredStep(step, f"的 Skill「{skill}」未安装或不适用于该角色，请重新选择")
@@ -184,9 +187,9 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
                     step["tools"] = catalog[skill]["tools"]
                     if role == "real_test":
                         if "vac" not in catalog[skill]:
-                            raise UnconfiguredStep(step, f"的真实测试 Skill「{skill}」缺少 VaC 目标和行为授权")
+                            raise UnconfiguredStep(step, f"的 VaC 测试 Skill「{skill}」缺少 VaC 目标和行为授权")
                         step["vac"] = catalog[skill]["vac"]
-        check(not set(raw).difference(step), "包含角色不允许的配置")
+        check(not set(raw).difference(step) and not {"tools", "vac"}.intersection(raw), "包含角色不允许的配置")
         if freeze and role != "human":
             step["instructions"] = build_prompt(step, catalog)
         result.append(step)
@@ -222,7 +225,7 @@ def check_failure(output: dict, records: dict, failures: dict[str, str]) -> None
 
 
 def validate(output: dict, criteria: set[str], records: dict, role: str) -> list[str]:
-    """校验节点协议，真实测试声明通过时每项必须引用判定报告。
+    """校验节点协议，VaC 测试声明通过时每项必须引用判定报告。
 
     Args:
         output: 节点提交的结果。

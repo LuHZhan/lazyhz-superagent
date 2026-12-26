@@ -3,7 +3,7 @@ const observe = new Set(['device_screenshot','device_ui_tree','device_logs']);
 const names = {
   device_session:'设备版本回执', device_screenshot:'截图', device_ui_tree:'界面树', device_logs:'设备日志',
   vac_request:'核验请求', vac_report:'VaC 报告', vac_step:'动作结果', vac_receipt:'设备回执',
-  vac_error:'执行异常', vac_source:'原始界面树', vac_focus:'焦点检查', coding_patch:'开发改动',
+  rule_gap:'规则生成说明', vac_error:'执行异常', vac_source:'原始界面树', vac_focus:'焦点检查', coding_patch:'开发改动',
 };
 const actions = {
   find_element:'查找元素', read_visibility:'读取可见性', tap_element:'点击元素',
@@ -190,7 +190,7 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
       return heading+(matches.length?cards(matches):'<p class="empty">此项暂无核验记录</p>');
     }
     if(!calls.length){
-      const msg=a?.error || (a?.status==='running'?'等待 Tester 提交核验请求':'本次尝试还没有核验记录');
+      const msg=a?.error || a?.output?.uncertainty?.reason || (a?.status==='running'?'正在准备 VaC 规则':'本次尝试还没有核验记录');
       return '<p class="empty">'+esc(msg)+'</p>';
     }
     return cards(calls);

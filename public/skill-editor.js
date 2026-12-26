@@ -19,7 +19,7 @@ const checked=on=>on?'checked':'';
 export function skillDetails(skill,escape){
   const vac=skill.vac;
   const line=(key,val)=>`<dt>${key}</dt><dd>${escape(val)}</dd>`;
-  const info=line('名称',skill.name)+line('适用角色',skill.roles.map(r=>r==='real_test'?'真实测试':'自定义 Agent').join('、'));
+  const info=line('名称',skill.name)+line('适用角色',skill.roles.map(r=>r==='real_test'?'VaC 测试':'自定义 Agent').join('、'));
   if(!vac) return info+line('设备工具',names(skill.tools,tools))+line('测试说明',skill.body);
   const controls=Object.entries(vac.targets).map(([key,spec])=>{
     const references=Object.values(links).filter(([field])=>spec[field]).map(([field,,label])=>label+' → '+spec[field]);
@@ -66,7 +66,7 @@ export function editSkill({modal,api,escape,option,id='',skill,role,refs=[],onSa
       ${refs.length?`<div class="resource-refs">直接引用 · ${refs.length}<p>${refs.map(escape).join('<br>')}</p></div>`:''}
       <div class="skill-pair">
         <label>Skill ID<input name="id" ${create?'':'readonly'} maxlength="80" required value="${escape(id)}" placeholder="例如 chapter-dialog"></label>
-        <label>适用角色<select name="role" ${!create||role?'disabled':''}>${option('real_test','真实测试（VaC）',initial)}${option('custom','自定义 Agent',initial)}</select></label>
+        <label>适用角色<select name="role" ${!create||role?'disabled':''}>${option('real_test','VaC 测试',initial)}${option('custom','自定义 Agent',initial)}</select></label>
       </div>
       <label>Skill 名称<input name="name" required value="${escape(skill?.name)}" placeholder="例如 章节详情弹层验证"></label>
       <label>测试说明<textarea name="body" rows="4" required placeholder="写明测试前提、操作步骤和需要保留的证据">${escape(skill?.body)}</textarea></label>

@@ -2,7 +2,7 @@
 import {editSkill,skillDetails} from './skill-editor.js';
 import {confirmPlanChange} from './verification.js';
 
-const roles = {coding_test:'编码测试', real_test:'真实测试', custom:'自定义 Agent', human:'人工验收'};
+const roles = {coding_test:'编码测试', real_test:'VaC 测试', custom:'自定义 Agent', human:'人工验收'};
 const kinds = {environments:'Docker 环境', services:'Metro 服务', devices:'MuMu 设备', skills:'Skill'};
 const escape = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -119,9 +119,9 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
     const doc=structuredClone(repo.config), sequence=doc.plans[planId].steps;
     const key=adding?null:sequence[index], base=doc.steps[key]||{role:'human'};
     const shared=Object.entries(doc.plans).filter(([id,p])=>id!==planId && p.steps.includes(key));
-    const select=(type,field,label,items=Object.keys(resources[type]),optional=false)=>
-      `<label>${label}<select name="${field}" ${optional?'':'required'}>
-      ${option('',optional?'沿用仓库默认环境':'请选择',base[field])}
+    const select=(type,field,label,items=Object.keys(resources[type]),emptyLabel='')=>
+      `<label>${label}<select name="${field}" ${emptyLabel?'':'required'}>
+      ${option('',emptyLabel||'请选择',base[field])}
       ${resourceOptions(type,items,base[field],role.value)}</select></label>`;
     const form=modal(adding?'添加节点':'编辑节点配置',`
       <label>节点名称<input name="name" maxlength="80" required value="${escape(adding?'':base.name||roles[base.role])}"></label>
@@ -134,6 +134,8 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
         if(['coding_test','custom'].includes(values.role) && !Object.hasOwn(values,'environment'))
           throw new Error('当前环境不可用，请选择其他环境或沿用仓库默认环境');
         const {sync,...node}=values;
+        if(node.role==='real_test' && !Object.hasOwn(node,'skill'))
+          throw new Error('原 Skill 不可用，请明确选择「使用 SA 内置能力」或其他预设');
         if(!node.environment) delete node.environment;
         if(node.role!=='human') node.execute=node.role==='coding_test' || !!values.execute;
         if(node.role==='coding_test') node.write=repo.test_paths.length?!!values.write:!!base.write;
@@ -152,20 +154,32 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
     role.onchange=()=>{
       const code=role.value==='coding_test', real=role.value==='real_test', human=role.value==='human';
       const methods=Object.keys(resources.skills).filter(k=>resources.skills[k].roles.includes(role.value));
+      const missing=real && base.role===role.value && base.skill && !methods.includes(base.skill);
       form.querySelector('[data-fields]').innerHTML=human?'':`
-        ${real?'':select('environments','environment','Docker 环境',undefined,true)}
-        ${code?'':select('skills','skill','项目 Skill',methods)+'<button type="button" class="resource-link" data-create-skill>＋ 新建 Skill</button>'}
+        ${real?'':select('environments','environment','Docker 环境',undefined,'沿用仓库默认环境')}
+        ${code?'':select('skills','skill',real?'项目 Skill（可选）':'项目 Skill',methods,real?'使用 SA 内置能力':'')+'<button type="button" class="resource-link" data-create-skill>＋ 新建 Skill</button>'}
         ${real?deviceFields():'<div data-custom-binding></div>'}
-        <label><input name="execute" type="checkbox" ${code?'checked disabled':(role.value===base.role?base.execute!==false:!real)?'checked':''}> 执行测试命令${code?'（必需）':''}</label>
+        ${real?'<p class="muted" data-vac-mode></p>':`<label><input name="execute" type="checkbox" ${code?'checked disabled':(role.value!==base.role||base.execute!==false)?'checked':''}> 执行测试命令${code?'（必需）':''}</label>`}
         ${code?`<label><input name="write" type="checkbox" ${repo.test_paths.length?(base.write?'checked':''):'disabled'}> 允许在仓库指定目录补充测试</label>
           <p class="muted">${repo.test_paths.length?'写入范围　'+repo.test_paths.map(escape).join('、'):'仓库未配置测试写入范围，此节点只读。'}</p>`:''}`;
       if(!code && !human){
         const selectSkill=form.elements.skill;
         if(real){
+          if(missing){
+            const previous=new Option(base.skill+'（不可用）','',true,true);
+            previous.disabled=true;
+            selectSkill.add(previous);
+            previous.selected=true;
+          }
           selectSkill.onchange=()=>{
-            form.elements.package.value=resources.skills[selectSkill.value]?.vac?.package||'';
+            const preset=resources.skills[selectSkill.value]?.vac;
+            form.querySelector('[data-vac-mode]').textContent=selectSkill.selectedOptions[0]?.disabled
+              ?'原 Skill 不可用。请明确改用内置能力或更换预设。':selectSkill.value
+              ?'仅使用所选 Skill 登记的控件与动作。SA 执行规则并判定结果。'
+              :'AI 根据业务代码和验收项编写规则。SA 只在指定应用内执行并判定。';
+            if(preset && (!base.package || selectSkill.value!==base.skill)) form.elements.package.value=preset.package;
           };
-          if(!base.package) selectSkill.onchange();
+          selectSkill.onchange();
         }else{
           const binding=form.querySelector('[data-custom-binding]');
           selectSkill.onchange=()=>{
@@ -296,14 +310,16 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
       const env=problem('environments',step.environment||repo.environment);
       if(env || step.role==='coding_test') return env;
     }
-    const error=problem('skills',step.skill);
-    if(error) return error;
     const skill=resources.skills[step.skill];
-    if(!skill.roles.includes(step.role)) return `Skill「${step.skill}」不适用于${roles[step.role]}`;
-    if(step.role==='custom' && !skill.tools.length) return step.device?'Skill 未声明设备工具，请重新保存节点配置':'';
+    if(step.role==='custom' || step.skill){
+      const error=problem('skills',step.skill);
+      if(error) return error;
+      if(!skill.roles.includes(step.role)) return `Skill「${step.skill}」不适用于${roles[step.role]}`;
+      if(step.role==='custom' && !skill.tools.length) return step.device?'Skill 未声明设备工具，请重新保存节点配置':'';
+    }
     const binding=deviceBinding(repo.config,sequence,at);
     if(!binding) return '请指定设备和 Metro 服务，或紧接使用设备的节点';
-    if(step.role==='real_test' && skill.vac.package!==binding.package) return '应用包名与 Skill 的 VaC 配置不一致';
+    if(step.role==='real_test' && step.skill && skill.vac.package!==binding.package) return '应用包名与 Skill 的 VaC 配置不一致';
     return problem('services',binding.service)||problem('devices',binding.device);
   }
 
@@ -336,11 +352,12 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
             ${device?`<p>实例 ${escape(device.vm_index)} · ADB ${escape(device.adb_server_port)}</p>`:''}
             <p>应用包名　${escape(binding.package)}</p><p>Scheme　${escape(binding.scheme)}</p>`:''}
           ${step.skill?`<p>项目 Skill　${resourceLink('skills',step.skill,step.role)}${skill?' · '+escape(skill.name):''}</p>`:''}
-          ${tools.length?`<p>观察工具　${escape(tools.join('、'))}</p>`:''}
-          ${step.role==='real_test' && !issue?'<p>VaC 独立核验 · 自动启用。核对受测版本后，由 VaC 执行授权手势并判定结果。</p>':''}
+          ${step.role==='custom' && tools.length?`<p>观察工具　${escape(tools.join('、'))}</p>`:''}
+          ${step.role==='real_test' && !step.skill?'<p>控件定位　SA 内置能力 · AI 根据代码指定控件</p>':''}
+          ${step.role==='real_test' && !issue?'<p>AI 编写规则，SA 核对受测版本后独立执行并判定。</p>':''}
           <p>仓库权限　${write?'仅可补充测试':'只读'}</p>
           ${write?`<p>测试写入　${repo.test_paths.map(path=>`<code>${escape(path)}</code>`).join(' ')}</p>`:''}
-          <p>执行命令　${step.role==='coding_test'?'必需':step.execute===false?'关闭':'允许'}</p>
+          ${step.role==='real_test'?'':`<p>执行命令　${step.role==='coding_test'?'必需':step.execute===false?'关闭':'允许'}</p>`}
         </div><div><h3>节点 Prompt</h3>
           <p>固定角色指令</p><pre>${escape(rolePrompts[step.role])}</pre>
           ${skill?`<p>Skill 正文</p><pre>${escape(skill.body)}</pre>`:''}
@@ -569,8 +586,8 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
         ${shared||locked(resourceId)?'':'<button id="editResource">编辑资源</button>'}`:''}</div>
       ${shared && item?'<p class="muted">开发仓库正在使用此环境。测试可直接沿用，修改镜像或配额前请先复制。</p>':''}
       ${lockNames.length?`<p class="muted">任务 ${lockNames.join('、')} 已锁定配置，验证结束后刷新状态。${kind==='devices'&&!occupied(resourceId)?'当前未占用模拟器。':''}</p>`:''}
-      ${occupied(resourceId)?'<p class="muted">此 MuMu 实例正在运行测试。其他任务到达真实测试节点时会自动排队。</p>':''}
-      ${details?`<dl>${details}</dl>`:`<p>${isSkill?'新建真实测试或自定义 Agent Skill，保存后即可在测试节点中选用。':'请登记'+kinds[kind]+'，再到仓库方案中选择。'}</p>`}
+      ${occupied(resourceId)?'<p class="muted">此 MuMu 实例正在运行测试。其他任务到达 VaC 测试节点时会自动排队。</p>':''}
+      ${details?`<dl>${details}</dl>`:`<p>${isSkill?'VaC 测试默认使用内置能力。可在此新建控件预设或自定义 Agent Skill。':'请登记'+kinds[kind]+'，再到仓库方案中选择。'}</p>`}
       <h3>直接引用</h3><p>${refs.map(escape).join('<br>')||'暂无引用'}</p></section></div>`;
   }
 
