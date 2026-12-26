@@ -9,6 +9,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .context import attach_previews, save_preview
 from .redact import sanitize
 
 _SCHEMA = """
@@ -54,6 +55,22 @@ class TraceRecorder:
             self._last_error = reason
             self._counts["dropped"] += dropped
             self._changed.notify_all()
+
+    def index_request(self, scope: dict, data: dict, request: dict) -> None:
+        """在 Rollout 后台导入时建立预览，索引故障不影响原始事件采集。
+
+        Args:
+            scope: 归属任务和执行会话。
+            data: 推理调用标识及原始序号。
+            request: 已校验的本地请求。
+        """
+        event = {"taskId": scope.get("task_id"), "runId": scope.get("run_id"),
+                 "component": scope.get("component"), "sessionId": scope.get("session_id"),
+                 "turnId": scope.get("turn_id"), "data": data}
+        try:
+            save_preview(self.directory, event, request)
+        except (OSError, sqlite3.Error, ValueError, RecursionError):
+            self._error("input_preview_write_failed")
 
     def assets_path(self) -> Path:
         from .resources import get_assets
@@ -212,6 +229,10 @@ class TraceRecorder:
             result["hasMore"] = len(rows) > limit
             events = [{**json.loads(payload), "id": identity} for identity, payload in rows[:limit]]
             result["events"] = events
+            try:
+                attach_previews(self.directory, events)
+            except (OSError, sqlite3.Error, ValueError, RecursionError):
+                self._error("input_preview_read_failed")
             if events:
                 result["cursor"] = events[-1]["id"]
         except Exception:

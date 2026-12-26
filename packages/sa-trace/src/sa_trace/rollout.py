@@ -17,6 +17,7 @@ from time import monotonic, sleep
 
 SUPPORTED_VERSION = "0.166.0"
 MAX_PAYLOAD_BYTES = 2 * 1024 * 1024
+MAX_PREVIEW_BYTES = 4 * 1024 * 1024
 MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_CAPTURE_BYTES = 32 * 1024 * 1024
 
@@ -214,7 +215,23 @@ class RolloutDiagnostics:
         self._notice("import_completed" if imported else "no_request_evidence", scope, imported=imported)
         return imported
 
-    def _payload(self, bundle: Path, reference: dict, expected: str, budget: list[int]) -> dict:
+    def _payload(self, bundle: Path, reference: dict, expected: str, budget: list[int]) -> tuple[dict, int]:
+        """校验诊断引用并扣减当前采集预算。
+
+        Args:
+            bundle: 已校验的会话目录。
+            reference: 日志中的相对引用。
+            expected: 请求或响应类型。
+            budget: 本轮剩余字节数，读取后原地扣减。
+
+        Returns:
+            诊断内容和文件字节数。
+
+        Raises:
+            ValueError: 引用、目录或大小不符合限制。
+            OSError: 本地文件不可读。
+            TypeError: 内容不是 JSON 对象。
+        """
         if (not isinstance(reference, dict) or reference.get("kind") != {"type": expected}
                 or not re.fullmatch(r"payloads/[0-9]+\.json", str(reference.get("path", "")))):
             raise ValueError("invalid_payload_reference")
@@ -225,9 +242,10 @@ class RolloutDiagnostics:
         size = path.stat().st_size
         if size > budget[0]:
             raise ValueError("capture_limit")
-        value = _read_json(path, MAX_PAYLOAD_BYTES)
+        limit = MAX_PREVIEW_BYTES if expected == "inference_request" else MAX_PAYLOAD_BYTES
+        value = _read_json(path, limit)
         budget[0] -= size
-        return value
+        return value, size
 
     def _event(self, bundle: Path, event: dict, scope: dict, budget: list[int]) -> int:
         payload = event.get("payload", {})
@@ -243,14 +261,19 @@ class RolloutDiagnostics:
                 "cliVersion": SUPPORTED_VERSION}
         try:
             if event_type == "inference_started":
-                request = self._payload(bundle, payload["request_payload"], "inference_request", budget)
+                request, size = self._payload(bundle, payload["request_payload"], "inference_request", budget)
+                index = getattr(self.trace, "index_request", None)
+                if index:
+                    index(scope, data, request)
+                if size > MAX_PAYLOAD_BYTES:
+                    raise ValueError("diagnostic_limit")
                 # 只提供模型请求语义字段，不带 headers、认证信息或未知扩展。
                 data.update(model=payload.get("model"), provider=payload.get("provider_name"),
                             request={key: request[key] for key in ("model", "instructions", "input", "tools",
                                 "tool_choice", "parallel_tool_calls", "reasoning", "text", "previous_response_id",
                                 "max_output_tokens", "truncation") if key in request})
             elif event_type == "inference_completed":
-                response = self._payload(bundle, payload["response_payload"], "inference_response", budget)
+                response, _ = self._payload(bundle, payload["response_payload"], "inference_response", budget)
                 data["response"] = {key: response[key] for key in ("response_id", "token_usage", "output_items")
                                     if key in response}
             else:

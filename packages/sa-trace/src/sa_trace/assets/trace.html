@@ -97,6 +97,40 @@
     <p id="stat-result-note" class="banner error" hidden></p>
     <div id="connection-error" class="banner error" role="status" hidden></div>
     <div id="collection-status" class="banner" role="status">正在读取采集状态…</div>
+    <div class="insight-tabs" role="tablist" aria-label="Trace 视图">
+      <button class="tab" id="view-execution" data-insight="execution" role="tab" aria-selected="true" aria-controls="execution"><svg class="trace-icon" aria-hidden="true"><use href="#i-trace"/></svg>执行追踪</button>
+      <button class="tab" id="view-cache" data-insight="cache" role="tab" aria-selected="false" tabindex="-1" aria-controls="cache"><svg class="trace-icon" aria-hidden="true"><use href="#i-token"/></svg>Token 与缓存</button>
+      <button class="tab" id="view-analysis" data-insight="analysis" role="tab" aria-selected="false" tabindex="-1" aria-controls="analysis"><svg class="trace-icon" aria-hidden="true"><use href="#i-check"/></svg>测试分析</button>
+    </div>
+    <section id="cache" role="tabpanel" aria-labelledby="view-cache" hidden>
+      <p class="empty panel" id="cache-empty">尚未收到 Codex 会话用量上报。</p>
+      <div id="cache-body" hidden>
+        <div class="stats" id="cache-stats"></div>
+        <div class="cache-columns" id="cache-columns">
+          <section class="panel cache-plot">
+            <div class="cache-head"><h2>缓存趋势</h2><div class="cache-switch" id="cache-modes"></div></div>
+            <div class="cache-key" id="cache-key"></div>
+            <div id="cache-chart"></div>
+            <p class="cache-tip">横轴为用量更新序号。点击数据点查看详情，仅连接同一会话的相邻更新。</p>
+          </section>
+          <section class="panel" id="cache-detail" aria-label="用量详情"></section>
+        </div>
+        <dialog id="cache-reader" aria-label="放大查看用量详情"></dialog>
+        <section class="panel cache-table">
+          <div class="cache-head"><h2>Agent 消耗明细</h2><div id="cache-roles" class="cache-switch"></div></div>
+          <div class="cache-scroll"><table><thead><tr><th>角色 / 更新</th><th>输入 Token</th><th>已缓存</th>
+            <th><button id="cache-sort">未缓存输入 ↕</button></th><th>输出 Token</th><th>命中率</th>
+          </tr></thead><tbody id="cache-rows"></tbody></table></div>
+          <div class="cache-head"><span id="cache-count"></span><button class="cache-link" id="cache-expand">展开全部</button></div>
+        </section>
+        <details class="health-panel"><summary>统计口径与数据范围</summary>
+          <p>统计当前已加载的 Codex 数据，不含 DeepSeek Router。会话累计取各会话最后一次上报，可能包含追踪开启前的用量。单条明细取 last，同会话累计值重复时只保留一次。命中率按已缓存输入除以输入总量计算。</p>
+          <p>按任务、运行、角色、会话、Turn 和四项用量唯一匹配响应，再由推理调用 ID 关联请求。诊断在运行结束后导入。输入项对比仅反映客户端记录，无法定位服务端实际缓存的文字或推算订阅费用。</p>
+        </details>
+      </div>
+    </section>
+    <section id="analysis" class="panel" role="tabpanel" aria-labelledby="view-analysis" hidden></section>
+    <div id="execution" role="tabpanel" aria-labelledby="view-execution">
     <section class="stats" aria-label="当前已加载记录的统计">
       <article class="stat"><div class="stat-label"><svg class="trace-icon" aria-hidden="true"><use href="#i-check"/></svg>任务结果</div><div class="stat-value" id="stat-result">—</div><div class="stat-note" id="stat-result-caption"></div></article>
       <article class="stat"><div class="stat-label"><svg class="trace-icon" aria-hidden="true"><use href="#i-clock"/></svg>执行时长</div><div class="stat-value" id="stat-duration">—</div><div class="stat-note" id="stat-duration-note">已观测阶段跨度 · 含用户等待</div><span class="stat-chart" id="duration-chart"></span></article>
@@ -174,6 +208,7 @@
       <p>统计仅覆盖本页已加载的记录。Turn 按会话去重，一轮可包含多条事件。会话 Token 取最近一次上报的累计值，可能包含其他任务的历史用量。</p>
       <p>出错的同一次调用可能产生多条错误事件。请求诊断只展示客户端可见内容。关闭页面或暂停跟随不会停止后台执行。</p>
     </details>
+    </div>
   </main>
 </div>
 <div id="announcer" class="sr-only" aria-live="polite"></div>

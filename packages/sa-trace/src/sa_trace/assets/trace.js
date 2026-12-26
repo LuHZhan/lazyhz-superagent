@@ -221,6 +221,110 @@ export function tokenSummary(events) {
   return { sessions: sessions.size, total: sum('total'), input: sum('input'), output: sum('output'), cached: sum('cached'), reasoning: sum('reasoning') };
 }
 
+// last 描述单次更新，total 是会话快照。只在两个方向均唯一时关联响应。
+function counters(raw) {
+  const value = record(raw);
+  const input = finite(value.inputTokens), hit = finite(value.cachedInputTokens);
+  const known = input !== null && hit !== null && hit <= input;
+  return {input, hit:known ? hit : null, output:finite(value.outputTokens), total:finite(value.totalTokens),
+    miss:known ? input - hit : null, rate:known && input > 0 ? 100 * hit / input : null};
+}
+
+function usageKey(event, values) {
+  const scope = [event.taskId, event.component, event.sessionId, event.turnId];
+  if (!scope.every(Boolean) || values.some(value => finite(value) === null)) return null;
+  return JSON.stringify([event.runId, ...scope, ...values]);
+}
+
+export function cacheUpdates(mapped, pairs = modelCounterparts(mapped)) {
+  const updates = [], byEvent = new Map(), sessions = new Map(), turns = new Map();
+  const responses = new Map(), counts = new Map();
+  const testRoles = new Map();
+  for (const {kind, data} of mapped) {
+    if (kind.startsWith('verification.step.') && data.attemptId) {
+      const role = {coding_test:'编码测试', real_test:'VaC 测试', custom:'自定义 Agent'}[data.role];
+      if (role) testRoles.set(data.attemptId, role);
+    }
+  }
+  for (const event of mapped) {
+    if (event.kind === 'model.response' && event.source === 'codex_rollout') {
+      const u = record(record(event.data.response).token_usage);
+      const key = usageKey(event, [u.input_tokens, u.cached_input_tokens, u.output_tokens, u.total_tokens]);
+      if (key) responses.set(key, responses.has(key) ? null : event);
+    }
+    if (event.method !== 'thread/tokenUsage/updated' || !event.sessionId) continue;
+    const usage = record(event.params.tokenUsage), sum = counters(usage.total);
+    const prev = sessions.get(event.sessionId);
+    if (prev && sum.total !== null && prev.sum.total === sum.total) {
+      prev.duplicates++;
+      byEvent.set(event.id, prev);
+      continue;
+    }
+    const last = counters(usage.last);
+    const key = usageKey(event, [last.input, last.hit, last.output, last.total]);
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    const turn = JSON.stringify([event.sessionId, event.turnId]);
+    if (event.turnId && !turns.has(turn)) turns.set(turn, turns.size + 1);
+    const row = {...last, key, event, sum, prev, n:updates.length + 1, turn:turns.get(turn), duplicates:0,
+      role:event.component === 'worker' ? testRoles.get(event.runId) || '编码 Worker' : event.role};
+    sessions.set(event.sessionId, row);
+    updates.push(row);
+    byEvent.set(event.id, row);
+  }
+  for (const row of updates) {
+    const response = responses.get(row.key);
+    if (!row.key || !responses.has(row.key)) row.reason = '尚无用量一致的响应诊断，可能尚未导入或未启用采集。';
+    else if (!response || counts.get(row.key) !== 1) row.reason = '同一轮内出现多条相同用量，无法唯一匹配。';
+    else {
+      row.response = response;
+      row.request = pairs.get(response.id);
+      byEvent.set(response.id, row);
+      if (row.request) byEvent.set(row.request.id, row);
+      else row.reason = '缺少可唯一关联的请求记录。';
+    }
+  }
+  return {updates, byEvent};
+}
+
+function sessionTotals(rows) {
+  const latest = new Map(rows.map(r => [r.event.sessionId, r.sum]));
+  const sum = field => [...latest.values()].reduce((acc, row) =>
+    acc === null || row[field] === null ? null : acc + row[field], 0);
+  return {...counters({inputTokens:sum('input'), cachedInputTokens:sum('hit'),
+    outputTokens:sum('output'), totalTokens:sum('total')}), sessions:latest.size};
+}
+
+function diagnosticItems(event, output = false) {
+  if (!event) return null;
+  const preview = event.inputPreview;
+  if (!output && Array.isArray(preview?.items)) {
+    return {items:preview.items, count:preview.count, complete:!preview.continued && preview.items.length === preview.count};
+  }
+  const data = event.data;
+  const items = output ? data.response?.output_items : data.request?.input;
+  if (!Array.isArray(items)) return null;
+  const complete = !data.truncated && !event.retention?.truncated && !event.retention?.redacted && !data.request?.previous_response_id;
+  return {count:items.length, complete, items:items.map(item => {
+    const x = record(item);
+    const label = [x.type, x.role, x.name].map(text).filter(Boolean).join(' · ') || '内容项';
+    let body = '';
+    if (x.type === 'message' && ['user','assistant'].includes(x.role) && Array.isArray(x.content)) {
+      body = x.content.map(p => text(p?.text)).filter(Boolean).join('\n');
+    } else if (['function_call','custom_tool_call'].includes(x.type)) body = text(x.input) || text(x.arguments);
+    return {label, body, key:complete && !output ? JSON.stringify(item) : null};
+  })};
+}
+
+export function compareInputs(row) {
+  const before = diagnosticItems(row.prev?.request), after = diagnosticItems(row.request);
+  if (!before?.complete || !after?.complete ||
+      Boolean(row.request.inputPreview) !== Boolean(row.prev.request.inputPreview)) return null;
+  let common = 0;
+  while (common < Math.min(before.count, after.count) && before.items[common].key &&
+         before.items[common].key === after.items[common].key) common++;
+  return {before, after, common};
+}
+
 export function traceAvailable(health) {
   return health?.enabled === true && !['unavailable', 'disabled', 'closed'].includes(health.state);
 }
@@ -791,6 +895,11 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
   function chooseTask(id) {
     if (!id || id === taskId) return;
     taskId = id;
+    if ($('cache-reader').open) $('cache-reader').close();
+    focusedUsage = null;
+    panel = 'overview';
+    roleFilter = '';
+    closedRoles.clear();
     generation++;
     lastStateRead = 0;
     events = [];
@@ -1067,6 +1176,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       const repositoryChanges = observedRepositoryChanges(mapped, activities.files);
       projection = { events, raw, mapped, grouped: groupMessages(mapped), activities, callsByKey,
         modelCounterparts: modelCounterparts(mapped), repositoryChanges, usage: tokenSummary(events) };
+      projection.cache = cacheUpdates(mapped, projection.modelCounterparts);
     }
     const { mapped, activities, usage } = projection;
     const title = task?.title || (taskMissing ? '找不到任务' : '执行轨迹');
@@ -1105,6 +1215,7 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     updateOptions('session-filter', mapped.map(event => event.sessionId), '全部会话');
     updateOptions('repo-filter', mapped.flatMap(eventRepositories), '全部仓库');
     renderHealth();
+    renderInsights();
     renderLanes(mapped, task);
     rows = rawView ? projection.raw : projection.grouped;
     const owner = rows.find(row => row.members?.includes(selectedId));
@@ -1113,6 +1224,317 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
     renderDetail(rows);
     renderActivities(activities);
   }
+
+  const pageNames = ['execution', 'cache', 'analysis'];
+  const sections = {overview:'用量概览', input:'实际输入', output:'实际输出', changes:'上下文变化'};
+  const percent = value => value == null ? '—' : value.toFixed(2) + '%';
+  const seq = row => '#' + String(row.n).padStart(2, '0');
+  const stat = value => number(value ?? null);
+  const inRole = row => !roleFilter || row.role === roleFilter;
+  let page = 'execution', panel = 'overview', roleFilter = '', metric = 'rate', sorting = 0;
+  let focusedUsage = null, lastInsight, lastUpdateKey;
+  const closedRoles = new Set();
+  function action(label, click, className = 'cache-link') {
+    const button = node('button', label, className);
+    button.type = 'button';
+    button.addEventListener('click', click);
+    return button;
+  }
+  function switcher(target, options, current, choose) {
+    target.replaceChildren(...Object.entries(options).map(([key,label]) => {
+      const button = action(label, () => choose(key), 'cache-option');
+      button.setAttribute('aria-pressed', String(key === current));
+      return button;
+    }));
+  }
+  function headline(...children) {
+    const el = node('div', '', 'cache-head');
+    el.append(...children);
+    return el;
+  }
+  function openUsage(row, section) {
+    if (!inRole(row)) roleFilter = '';
+    focusedUsage = row.event.id;
+    panel = section;
+    closedRoles.delete(row.role);
+    $('view-cache').click();
+    $('cache-detail').scrollIntoView({block:'nearest'});
+  }
+  function locateEvent(id) {
+    if ($('cache-reader').open) $('cache-reader').close();
+    $('view-execution').click();
+    if (!filteredEvents(rows).some(row => row.id === id)) $('clear-filters').click();
+    selectEvent(id);
+    root.querySelector('[data-event="' + id + '"]')?.scrollIntoView({block:'center'});
+  }
+  function renderInsights() {
+    if (page === 'execution' || lastInsight === projection) return;
+    const previous = lastInsight;
+    lastInsight = projection;
+    if (page === 'analysis') {
+      const tests = projection.activities.tests;
+      $('analysis').replaceChildren(node('h2','测试分析 · ' + tests.length + ' 条验证事件'));
+      if (!tests.length) $('analysis').append(node('p','当前没有独立验证记录。Worker 工具调用不能证明测试通过。','empty'));
+      for (const event of tests) {
+        $('analysis').append(action(time(event.at) + '　' + event.title + '　' + (event.status || '') +
+          '　#' + event.id, () => locateEvent(event.id), 'analysis-row'));
+      }
+      return;
+    }
+    // 流式消息到达时不要重建用户正在阅读的内容。
+    const key = JSON.stringify(projection.cache.updates.map(r =>
+      [r.event.id, r.request?.id, r.response?.id, r.role, r.duplicates, r.reason]));
+    if (!previous || lastUpdateKey !== key) renderCache();
+    lastUpdateKey = key;
+  }
+  function renderCache() {
+    const {updates} = projection.cache;
+    $('cache-empty').hidden = Boolean(updates.length);
+    $('cache-body').hidden = !updates.length;
+    if (!updates.length) return;
+    const roles = [...new Set(updates.map(row => row.role))];
+    if (!roles.includes(roleFilter)) roleFilter = '';
+    const visible = updates.filter(inRole);
+    const active = visible.find(row => row.event.id === focusedUsage) || visible.at(-1);
+    const total = sessionTotals(visible);
+    const cards = [
+      ['Token 总量', stat(total.total), '输入 ' + stat(total.input) + ' · 输出 ' + stat(total.output)],
+      ['缓存命中率', percent(total.rate), '已缓存 ' + stat(total.hit)],
+      ['未缓存输入', stat(total.miss), total.rate == null ? '比例未知' : '占输入 ' + percent(100 - total.rate)],
+      ['会话首次观测输入', stat(visible.filter(r => !r.prev).reduce((acc,r) =>
+        acc === null || r.input === null ? null : acc + r.input, 0)), total.sessions + ' 个会话 · ' + (roleFilter || '全部角色')],
+    ];
+    $('cache-stats').replaceChildren(...cards.map(([title,value,note]) => {
+      const card = node('article','','stat');
+      card.append(node('div',title,'stat-label'),node('div',value,'stat-value'),node('div',note,'stat-note'));
+      return card;
+    }));
+    switcher($('cache-roles'), Object.fromEntries(['',...roles].map(k => [k,k || '全部角色'])), roleFilter,
+      key => {roleFilter = key; renderCache();});
+    switcher($('cache-modes'), {rate:'命中率',miss:'未缓存输入'}, metric,
+      key => {metric = key; renderCache();});
+    renderTrend(visible, active);
+    renderUsage(active, visible);
+    renderGroups(visible, active);
+  }
+  function renderTrend(visible, active) {
+    const axis = $('cache-chart'), plot = node('div','','cache-points');
+    axis.replaceChildren(plot);
+    const max = metric === 'rate' ? 100 : Math.max(1,...visible.map(row => row.miss || 0));
+    $('cache-key').replaceChildren(node('span','● 会话内更新','cache-link'),node('span','　● 首次观测','cache-first'),node('span','　'+visible.length+' 条更新'));
+    const drawing = svg('svg',{viewBox:'0 0 100 100',preserveAspectRatio:'none','aria-hidden':'true'});
+    plot.append(drawing);
+    for (let i = 0; i <= 4; i++) {
+      const label = node('span',metric === 'rate' ? i*25+'%' : stat(Math.round(i*max/4)),'cache-grid');
+      label.style.bottom = i*25+'%';
+      plot.append(label);
+    }
+    let previous;
+    const stride = Math.ceil(visible.length / (axis.clientWidth < 400 ? 6 : 12));
+    visible.forEach((row,i) => {
+      const x = visible.length === 1 ? 50 : i*100/(visible.length-1);
+      const label = node('span',String(row.n),'cache-axis');
+      label.style.left = x+'%';
+      if (i%stride === 0) plot.append(label);
+      if (row[metric] == null) {previous = null; return;}
+      const y = row[metric]*100/max;
+      if (previous && row.prev === previous.row) {
+        const path = 'M '+previous.x+' '+(100-previous.y)+' L '+x+' '+(100-y);
+        drawing.append(svg('path',{d:path+' V 100 H '+previous.x+' Z',class:'cache-area'}),
+          svg('path',{d:path,class:'cache-line'}));
+      }
+      const dot = action('', () => { focusedUsage = row.event.id; renderCache(); }, 'cache-dot' + (!row.prev?' first':''));
+      dot.title = seq(row)+' · '+row.role+' · '+(metric==='rate'?percent(row.rate):stat(row.miss)+' Token');
+      dot.setAttribute('aria-label',dot.title);
+      dot.setAttribute('aria-pressed',String(active === row));
+      dot.style.left = x+'%'; dot.style.bottom = y+'%';
+      plot.append(dot);
+      previous = {row,x,y};
+    });
+  }
+  function renderGroups(visible, active) {
+    const table = $('cache-rows'), roles = [...new Set(visible.map(row=>row.role))];
+    table.replaceChildren();
+    const show = (r, field) => {
+      focusedUsage = r.event.id;
+      panel = field;
+      renderCache();
+      $('cache-detail').scrollIntoView({block:'nearest'});
+    };
+    function addRow(data, name, row) {
+      const tr = node('tr','',row ? (row===active?'selected':'update') : 'group');
+      const left = node('td');
+      left.append(name);
+      tr.append(left);
+      for (const field of ['input','hit','miss','output']) {
+        const cell = node('td');
+        if (row && ['input','output'].includes(field)) {
+          const link = action(stat(data[field]), () => show(row,field));
+          link.setAttribute('aria-label',seq(row)+' '+sections[field]+' '+stat(data[field]));
+          cell.append(link);
+        } else cell.textContent = stat(data[field]);
+        tr.append(cell);
+      }
+      const value = node('td');
+      if (data.rate !== null) {
+        const meter = node('progress');
+        meter.max = 100; meter.value = data.rate;
+        value.append(meter);
+      }
+      value.append(node('span',percent(data.rate)));
+      tr.append(value);
+      table.append(tr);
+    }
+    for (const role of roles) {
+      const group = visible.filter(r=>r.role===role), closed = closedRoles.has(role);
+      const toggle = action((closed?'▸ ':'▾ ')+role+'　'+group.length+' 条', () => {
+        if (closed) closedRoles.delete(role); else closedRoles.add(role);
+        renderGroups(visible,active);
+      },'cache-group');
+      toggle.setAttribute('aria-expanded',String(!closed));
+      addRow(sessionTotals(group),toggle);
+      if (closed) continue;
+      if (sorting) group.sort((a,b) => a.miss===null ? Number(b.miss!==null) : b.miss===null ? -1 : sorting*(a.miss-b.miss));
+      for (const row of group) {
+        const label = seq(row)+'　'+time(row.event.at)+(row.turn?' · Turn '+row.turn:'');
+        addRow(row,action(label,()=>show(row,panel),'cache-label'),row);
+      }
+    }
+    $('cache-count').textContent = sessionTotals(visible).sessions+' 个会话 · '+visible.length+
+      ' 条更新 · 已合并 '+visible.reduce((n,r)=>n+r.duplicates,0)+' 条重复上报';
+    $('cache-expand').textContent = roles.some(role=>closedRoles.has(role))?'展开全部':'收起全部';
+    $('cache-sort').textContent = '未缓存输入 '+(sorting===0?'↕':sorting===1?'↑':'↓');
+  }
+  function valuesLine(pairs) {
+    const line = node('div','','cache-values');
+    for (const [label,value] of pairs) {
+      const item = node('div');
+      item.append(node('span',label), node('b',value));
+      line.append(item);
+    }
+    return line;
+  }
+  function renderUsage(row, visible) {
+    const box = $('cache-detail'), dialog = $('cache-reader'), index = visible.indexOf(row);
+    const zoom = action(dialog.open?'收起':'放大', () => {
+      if (dialog.open) dialog.close();
+      else { dialog.append(box); dialog.showModal(); zoom.textContent = '收起'; }
+    });
+    const nav = node('div','','cache-nav');
+    nav.append(zoom);
+    for (const step of [-1,1]) {
+      const adjacent = visible[index+step];
+      const next = action(step<0?'‹':'›', () => {focusedUsage=adjacent.event.id; renderCache();}, 'cache-step');
+      next.setAttribute('aria-label',step<0?'上一条':'下一条');
+      next.disabled = !adjacent;
+      nav.append(next);
+    }
+    const tabs = node('div','','cache-switch');
+    switcher(tabs, sections, panel, value => {panel = value; renderUsage(row,visible);});
+    const content = node('div','','cache-content');
+    content.tabIndex = 0;
+    box.replaceChildren(headline(node('h2','用量详情 · '+seq(row)), nav),
+      headline(node('span',row.role+(row.turn?' · Turn '+row.turn:'')), node('time',time(row.event.at))),tabs,content);
+    const event = panel === 'output' ? row.response : panel === 'overview' ? row.event : row.request;
+    if (panel === 'overview') {
+      const meter = node('progress','','cache-meter');
+      meter.max = 100; meter.value = row.rate ?? 0; meter.hidden = row.rate === null;
+      let delta = row.prev ? '上次命中率 '+percent(row.prev.rate) : '会话首次观测';
+      if (row.rate !== null && row.prev?.rate != null) {
+        const diff = row.rate-row.prev.rate;
+        delta += '　'+(diff>=0?'↑ ':'↓ ')+Math.abs(diff).toFixed(2)+' 个百分点';
+      }
+      content.append(node('span','本次命中率','cache-tip'), node('strong',percent(row.rate),'cache-rate'),meter,
+        valuesLine([['输入总量',stat(row.input)],['已缓存',stat(row.hit)],['未缓存',stat(row.miss)]]),
+        node('p',delta,'cache-note'));
+      if (row.reason) content.append(node('p',row.reason,'cache-tip'));
+    } else renderContext(content,row);
+    const caption = panel==='overview' ? '输出 '+stat(row.output)+' Token' :
+      text(row.request?.inputPreview?.model || row.request?.data.model || row.request?.data.request?.model) || '客户端记录';
+    const target = event || row.event;
+    box.append(headline(node('span',caption),action('查看事件 #'+target.id+' ↗',()=>locateEvent(target.id))));
+  }
+  function appendEntries(parent, items, offset, newItems, autoOpen) {
+    items.forEach((item,i) => {
+      const card = node('details','',newItems?'cache-entry added':'cache-entry');
+      const title = text(item.label).replace('custom_tool_call_output','工具返回').replace('custom_tool_call','工具调用')
+        .replace('message · user','用户消息').replace('message · assistant','Worker 消息')
+        .replace('message · developer','开发者指令').replace('additional_tools','工具定义');
+      let body = text(item.body);
+      if (body.startsWith('{"kind":"result"')) {
+        try { body = text(JSON.parse(body)?.text) || body; } catch { /* 截断的 JSON 原样展示。 */ }
+      }
+      card.append(disclosureSummary((offset+i+1)+'　'+title+(newItems?'　新增':'')),
+        node('pre',body || '仅显示条目类型，正文未保留或已省略。'));
+      card.open = Boolean(item.body && (autoOpen===true || autoOpen===i));
+      parent.append(card);
+    });
+  }
+  function renderContext(content,row) {
+    const output = panel==='output', changes = panel==='changes';
+    const event = output ? row.response : row.request;
+    const data = diagnosticItems(event,output);
+    if (!data) {
+      content.append(node('p',row.reason || '诊断正文不可用或超过采集上限。请查看原事件。','cache-note'));
+      return;
+    }
+    const comparison = !output && compareInputs(row);
+    const diff = row.input!==null && row.prev?.input!=null ? row.input-row.prev.input : null;
+    content.append(headline(node('b',(output?'响应':'请求')+' #'+event.id+' · '+data.count+' 项'),
+      node('span',stat(output?row.output:row.input)+' Token')));
+    if (changes && comparison) {
+      const {common,before,after} = comparison;
+      content.append(node('p',seq(row.prev)+' → '+seq(row)+'　同一会话 · 输入 '+before.count+' → '+after.count+' 项','cache-tip'),
+        valuesLine([['相同前缀项',stat(common)],[common===before.count?'追加项':'后续项',stat(after.count-common)],
+          ['输入 Token 变化',diff===null?'—':(diff>0?'+':'')+diff.toLocaleString('zh-CN')]]),
+        node('p','本次未缓存 '+stat(row.miss)+' Token。输入项变化与缓存统计独立计算，无法定位实际命中的文字。','cache-note'));
+      if (common<before.count) {
+        const removed = node('details','','cache-prior');
+        removed.append(disclosureSummary('上次从第 '+(common+1)+' 项起的内容 · '+(before.count-common)+' 项'));
+        appendEntries(removed,before.items.slice(common),common,false,false);
+        content.append(removed);
+      }
+    } else if (changes) {
+      content.append(node('p',row.prev?'相邻请求不完整或格式不同，无法可靠比较。':'该会话首次观测，无上一条可比较。','cache-note'));
+    }
+    content.append(node('p',output?'模型消息与工具调用节选。执行结果见后续输入。':
+      '客户端输入节选。图片、敏感内容及部分正文已省略，长内容可能截断。','cache-tip'));
+    if (!data.complete) content.append(node('p','记录不完整、已脱敏或含续传引用，仅展示可用内容。','cache-tip'));
+    const common = comparison?.common || 0;
+    const retained = node('details','','cache-prior');
+    if (common) {
+      retained.append(disclosureSummary('与 '+seq(row.prev)+' 相同的前 '+common+' 项'));
+      appendEntries(retained,data.items.slice(0,common),0,false,false);
+      if (!changes) content.append(retained);
+    }
+    const fresh = data.items.slice(common);
+    const appended = comparison && common===comparison.before.count;
+    if (comparison) content.append(node('b',(appended?'追加输入':'本次后续内容')+' · '+fresh.length+' 项'));
+    appendEntries(content,fresh,data.count-data.items.length+common,appended,
+      output || (changes && fresh.length<=3) ? true : fresh.findIndex(item=>item.body && !item.label.includes('additional_tools')));
+    if (changes && common) content.append(retained);
+  }
+  $('cache-reader').addEventListener('close', () => {
+    $('cache-columns').append($('cache-detail'));
+    if (page==='cache') renderCache();
+  });
+  $('cache-sort').addEventListener('click',()=>{sorting = sorting===0 ? -1 : sorting===-1 ? 1 : 0; renderCache();});
+  $('cache-expand').addEventListener('click',()=>{
+    const roles = projection.cache.updates.filter(inRole).map(row=>row.role);
+    if (roles.some(role=>closedRoles.has(role))) closedRoles.clear();
+    else roles.forEach(role=>closedRoles.add(role));
+    renderCache();
+  });
+  bindTabs('[data-insight]', button => {
+    page = button.dataset.insight;
+    for (const name of pageNames) $(name).hidden = page!==name;
+    for (const id of ['fold-diagnostics','filter-toggle','follow']) $(id).hidden = page!=='execution';
+    lastInsight = null;
+    if (page==='execution') {
+      lanesSignature = timelineSignature = null;
+      render();
+    } else renderInsights();
+  });
 
   function renderLanes(mapped, task) {
     const now = Date.now();
@@ -1533,7 +1955,8 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
   function renderDetail(mapped) {
     const event = mapped.find(value => value.id === selectedId);
     const counterpart = detailView === 'io' ? projection.modelCounterparts.get(event?.id) : null;
-    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), event?.status, event?.success, detailView, rawView, counterpart?.id]);
+    const usage = projection.cache.byEvent.get(event?.id);
+    const signature = JSON.stringify([taskId, event?.id, event?.members?.at(-1), event?.status, event?.success, detailView, rawView, counterpart?.id, usage?.request?.id, usage?.response?.id]);
     if (signature === detailSignature) return;
     detailSignature = signature;
     detailJson = null;
@@ -1547,6 +1970,11 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
       ...[event.role, event.repository].filter(Boolean).map(value => node('span', value, 'tag')),
     ] : []));
     const fragment = document.createDocumentFragment();
+    if (usage) {
+      const section = event.kind === 'model.request' ? 'input' : event.kind === 'model.response' ? 'output' : 'overview';
+      const hint = section === 'overview' ? '缓存命中率 '+percent(usage.rate) : sections[section];
+      $('detail-sub').append(action(hint+' · '+seq(usage)+' ↗', () => openUsage(usage, section)));
+    }
     if (onOpenTest && taskId === initialTaskId && event?.kind.startsWith('verification.')) {
       const open = node('button', '查看测试', 'chip');
       open.type = 'button';
@@ -1582,7 +2010,12 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
         for (const [label, observation, value] of [['输入', request, request?.data.request], ['输出', result, output]]) {
           const caption = observation ? `${label} · #${observation.id}` : label;
           const empty = observation ? '此事件未记录内容。' : '尚无可关联的事件。';
-          fragment.append(node('h3', caption, 'content-label'), node('pre', value == null ? empty : stringify(value), 'codebox'));
+          fragment.append(node('h3', caption, 'content-label'));
+          if (usage && observation) {
+            const part = observation.kind === 'model.request' ? 'input' : 'output';
+            fragment.append(action('查看'+sections[part]+' · '+seq(usage)+' ↗', () => openUsage(usage,part)));
+          }
+          fragment.append(node('pre', value == null ? empty : stringify(value), 'codebox'));
         }
       } else if (detailView === 'io') {
         const input = event.members ? null : event.data.request ?? (event.kind === 'protocol.send' ? event.params : Object.keys(event.args).length ? event.args : null);
@@ -1839,7 +2272,10 @@ function startTracePage(root = document, { initialTaskId, signal, onReturnToChat
   bindTabs('[data-detail]', button => { detailView = button.dataset.detail; $('detail-content').setAttribute('aria-labelledby', button.id); renderDetail(rows); });
   bindTabs('[data-activity]', button => { activityView = button.dataset.activity; $('activity-content').setAttribute('aria-labelledby', button.id); renderActivities(collectActivities(events)); });
   for (const id of ['health']) {
-    for (const anchor of root.querySelectorAll('a[href="#' + id + '"]')) anchor.addEventListener('click', () => { $(id).open = true; });
+    for (const anchor of root.querySelectorAll('a[href="#' + id + '"]')) anchor.addEventListener('click', () => {
+      if (page !== 'execution') $('view-execution').click();
+      $(id).open = true;
+    });
   }
   if (embedded) {
     for (const anchor of root.querySelectorAll('a[href^="#"]')) anchor.addEventListener('click', event => {

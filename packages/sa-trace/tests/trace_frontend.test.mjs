@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { cacheUpdates, compareInputs } from '../src/sa_trace/assets/trace.js';
 import { collectPhases, groupMessages, collectActivities, healthDescription, mergeTraceEvents, normalizeEvent, readTracePage, tokenSummary, traceAvailable } from '../src/sa_trace/assets/trace.js';
 
 const base = { taskId: 'task-a', runId: 'run-a', sessionId: 'session-a', component: 'worker', source: 'codex_app_server', at: '2026-12-03T10:00:00Z' };
@@ -882,6 +883,70 @@ test('forbidden Trace requests explain the rejected origin instead of asking for
   assert.equal(page.get('connection-error').hidden, false);
   assert.ok(message.includes('请求来源被拒绝'));
   assert.ok(!/密钥|完整.*链接|token/i.test(message));
+});
+
+function reports(id, sum, sessionId = 'session-a') {
+  const last = {inputTokens:100, cachedInputTokens:90, outputTokens:5, totalTokens:105};
+  return {...base, id, sessionId, turnId:'turn-1', kind:'protocol.receive', data:{
+    method:'thread/tokenUsage/updated', params:{tokenUsage:{last, total:{...last,totalTokens:sum}}}}};
+}
+
+function inference(id, call, items) {
+  const scope = {...base, source:'codex_rollout', turnId:'turn-1'};
+  const token_usage = {input_tokens:100, cached_input_tokens:90, output_tokens:5, total_tokens:105};
+  return [
+    {...scope,id,kind:'model.request',inputPreview:{count:items.length,items:items.map(key=>({key}))},
+      data:{inferenceCallId:call, request:{input:[]}}},
+    {...scope,id:id+1,kind:'model.response',data:{inferenceCallId:call,response:{token_usage,output_items:[]}}}
+  ];
+}
+
+test('用量只关联唯一响应，按会话合并累计快照，不跨会话比较', () => {
+  const data = [reports(1,105), reports(2,105),reports(3,105,'b'), ...inference(4,'a',['a'])];
+  const {updates,byEvent} = cacheUpdates(data.map(normalizeEvent));
+  assert.equal(updates.length,2);
+  assert.equal(updates[0].rate,90);
+  assert.equal(updates[0].miss,10);
+  assert.equal(byEvent.get(2),byEvent.get(4));
+  assert.equal(byEvent.get(1).response.id,5);
+  assert.equal(updates[1].prev,undefined);
+  assert.equal(updates[1].response,undefined);
+  for (const extra of [[reports(6,210)],inference(7,'b',['b'])]) {
+    const result = cacheUpdates([...data,...extra].map(normalizeEvent));
+    assert.equal(result.updates[0].request,undefined);
+    assert.match(result.updates[0].reason,/无法唯一匹配/);
+  }
+});
+
+test('上下文比较保留相同前缀，缺诊断时不推断变化，零输入没有命中率', () => {
+  const next = [reports(4,210),...inference(5,'b',['a','c'])].map(e=>({...e,turnId:'turn-2'}));
+  const data = [reports(1,105),...inference(2,'a',['a','b']),...next];
+  const get = () => cacheUpdates(data.map(normalizeEvent)).updates[1];
+  assert.equal(compareInputs(get()).common,1);
+  next[1].inputPreview.items.push({key:'d'});
+  assert.equal(compareInputs(get()),null);
+  Object.assign(next[0].data.params.tokenUsage.last,{inputTokens:0,cachedInputTokens:0});
+  assert.equal(get().rate,null);
+  delete next[0].data.params.tokenUsage.last.cachedInputTokens;
+  assert.equal(get().miss,null);
+});
+
+test('权限解析可无 runId，验证角色按 attemptId 归属', () => {
+  const data = [reports(1,105),...inference(2,'a',['a'])].map(e=>({...e,runId:null,component:'permission_interpreter'}));
+  const step = {...base,id:4,kind:'verification.step.started',data:{attemptId:'run-a',role:'coding_test'}};
+  const {updates} = cacheUpdates([...data,step,reports(5,105,'b')].map(normalizeEvent));
+  assert.equal(updates[0].request.id,2);
+  assert.equal(updates[1].role,'编码测试');
+});
+
+test('从原始时间线进入用量明细，缺少诊断时仍能回到原始上报', async () => {
+  const page = await tracePage([reports(1,105)]);
+  page.get('view-cache').click();
+  assert.match(page.get('cache-stats').textContent,/90.00%/);
+  assert.match(page.get('cache-detail').textContent,/尚无用量一致/);
+  page.get('view-execution').click();
+  assert.equal(page.get('execution').hidden,false);
+  assert.match(page.get('detail-sub').textContent,/缓存命中率/);
 });
 
 // Run the actual page script against a small DOM surface and deterministic local HTTP data.
