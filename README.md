@@ -231,8 +231,9 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 - **开发交接**　使用任务分支上已提交的候选改动。开发工作区存在未提交文件时，先由开发环节处理。验证不会代为提交业务代码，也不会推送或创建 MR。
 - **编码测试**　默认只读。任务已获仓库读取权限时，配置 [`test_paths`](examples/repositories.toml) 并在编码测试节点开启写入，即可独立补充指定范围内的测试，无需给开发 Worker 增加写权限。用户明确禁写时仍为只读。测试文件由 SA 工具单独提交，测试命令在只读、禁网的 Docker 中运行，临时文件写入 `/tmp`。
-- **真实测试**　在「测试资源」中登记 MuMu、Metro 和真实测试 Skill，并准备好 `adb` 和兼容的 Android Dev Client。在[仓库测试方案](openspec/changes/establish-codex-superagent/repository-verification-plans/overview.human.html)中绑定这些资源。SA 核对设备实际加载的版本后才开始测试。
-- **视觉比对**　新建自定义 Agent 的 Skill，按需勾选截图、界面树、设备状态或日志。把节点接在真实测试之后并沿用其设备配置，即可对当前页面截图。两步各用独立的 Agent 会话和工具授权。点击、滑动由 VaC 驱动。
+- **VaC 测试**　在「测试资源」中登记 MuMu 和 Metro，准备好 `adb` 和兼容的 Android Dev Client。在[仓库测试方案](openspec/changes/establish-codex-superagent/repository-verification-plans/overview.human.html)中绑定设备、服务、包名和 Scheme。项目 Skill 可选，用来限定控件与动作。
+- **项目本体**　默认关闭。双击 VaC 节点并勾选「构建并复用项目本体」，SA 会先用独立会话从受测源码建立或复核页面定义，再由 Tester 编写规则。在 Test 中可查看[本体版本、控件来源和验收缺口](openspec/changes/establish-codex-superagent/vac/overview.human.html#product)。每轮都独立执行和判定。开发者可以[单独调用 `sa.ontology` 查询对象关系](openspec/changes/establish-codex-superagent/vac/implementation.ai.md#单独查询项目本体)。
+- **视觉比对**　新建自定义 Agent 的 Skill，按需勾选截图、界面树、设备状态或日志。把节点接在VaC 测试之后并沿用其设备配置，即可对当前页面截图。两步各用独立的 Agent 会话和工具授权。点击、滑动由 VaC 驱动。
 - **结果**　人工节点需勾选实际验收项并填写依据。任一节点执行异常会使整轮验证失败。点「重新验证」从编码测试开始，待定时须先补充说明。通过节点的证据共同覆盖全部确认项后，才显示「验证完成」。历史记录和原文可在验证页查看，无需启用 Trace。
 
 ## TypeScript 原型

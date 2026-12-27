@@ -1,6 +1,6 @@
 # 测试环节 · 产品需求 · AI
 
-2026-12-22 更新。对应 [人类三层视图](overview.human.html#product)。节点交互参考 [工作台 Mock](../../../../public/mock/verification-workbench.html)，验收见 [VERIFY-09](../specs/task-verification/spec.md#requirement-verify-09-测试工作台交互)。正式工作台已接入任务验证，真实 Codex 与设备整链待验收。
+2026-12-27 更新。对应 [人类三层视图](overview.human.html#product)。节点交互参考 [工作台 Mock](../../../../public/mock/verification-workbench.html)，验收见 [VERIFY-09](../specs/task-verification/spec.md#requirement-verify-09-测试工作台交互)。正式工作台已接入任务验证，真实 Codex 与设备整链待验收。
 
 ## 用户目标
 
@@ -75,7 +75,7 @@
 
 验收条件来自任务需求与用户确认，测试节点不能自行修改。各角色均须给出可核对的论据。组件测试通过不能宣称真机验证通过。
 
-**[VaC 测试](../vac/product.ai.md)**。默认无需 Skill。AI 只读代码和材料，一次写出验收项、目标控件、操作步骤和最终预期。生成结束后由 SA 操作设备并根据本次实测生成报告和节点结论。找不到可靠标识时明确记录缺口，不能仅凭描述或点击回执通过。
+**[VaC 测试](../vac/product.ai.md)**。默认无需 Skill。用户可在仓库方案中勾选「构建并复用项目本体」，增加一次只读建模会话。规则生成会话一次写出操作步骤和预期，启用本体时直接引用已核对的控件。SA 操作设备并根据当次实测生成报告和节点结论。找不到可靠标识时明确记录缺口。
 
 **执行与验收分开显示**。例如 VaC 已执行、弹层仍可见，表示业务未通过。SA 关联本次报告，逐项说明预期与实测差异。找不到目标导致无法判断时显示待定，设备断线时显示执行异常。
 

@@ -1,6 +1,6 @@
 # 仓库测试方案与资源管理 · 技术实现 · AI
 
-2026-12-22 · [Human 技术实现](overview.human.html#implementation) · [架构设计](architecture.ai.md) · [交互 Mock](../../../../public/mock/verification-workbench.html)
+2026-12-27 · [Human 技术实现](overview.human.html#implementation) · [架构设计](architecture.ai.md) · [交互 Mock](../../../../public/mock/verification-workbench.html)
 
 以下为**配置与交接格式**，设备资源的调度仍待联调。示例取自 `castloop-app`，只列相关字段，不能直接覆盖本机配置。镜像名称、设备编号和端口均为示例。
 
@@ -62,6 +62,7 @@ prompt = "使用 Jest 运行相关回归测试，必要时补充测试用例。"
 [steps.android]
 name = "VaC 测试"
 role = "real_test"
+ontology = false  # 可选。改为 true 时先建模，再生成规则
 service = "castloop-metro"
 device = "mumu-0"
 skill = ""  # 省略或留空使用内置能力，选填 mumu-app 可限定控件和动作
@@ -141,7 +142,7 @@ adb_server_port = 5038
 
 ### 4. Skill 描述测试方法和工具
 
-VaC 测试的规则生成会话只开放 `test_read` 与 `artifact_read`。AI 在一次输出中指定目标、操作与预期。SA 从仓库方案绑定应用和设备，独立执行。下方 Skill 是可选预设，选择后由它限定目标和动作。
+VaC 的规则生成会话可调用 `test_read`、`artifact_read` 和 `vac_capability_read`。开启 `ontology` 后增加 `vac_ontology_read`，此前的独立建模会话还可调用 `vac_source_search`。工作台通过 `ontologyPrompts.builder` 和 `ontologyPrompts.tester` 预览指令。SA 按[本体交接约定](../vac/implementation.ai.md#项目本体的首建与复用)绑定目标。下方 Skill 仍可限定目标和动作。
 
 工作台的 `public/skill-editor.js` 提交结构化字段，`sa/verification/skill_files.py` 生成文件。两次请求使用同一份数据。
 

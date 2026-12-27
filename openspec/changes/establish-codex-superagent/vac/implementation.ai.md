@@ -1,6 +1,6 @@
 # VaC · 技术实现 · AI
 
-2026-12-24 · 本地已接入，真机待联调。下文的伪代码说明职责，函数签名以源码为准。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
+2026-12-27 · 本地已接入，真机待联调。下文的伪代码说明职责，函数签名以源码为准。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
 
 ## 本次要验证什么
 
@@ -13,6 +13,84 @@
 - **通过条件**　在原页面确认这个弹层已关闭。只有一条断言，弹层的 `visible` 应为 `false`。
 
 下文用这条要求演示请求和报告。为说明点击回执与验收判定的区别，报告采用「点击已执行，弹层仍可见」的模拟失败分支。
+
+## 项目本体的首建与复用
+
+仓库方案中仅 `real_test` 节点可设置 `ontology = true`。未设置时工具集和规则格式保持不变。启用后，SA 冻结内置 Builder 的指令。Builder 用 `vac_source_search` 在本次受测仓库中搜索符号、引用和标识，结合 `test_read` 阅读上下文。用 `vac_ontology_read` 按页面查询可复用版本。源码和界面是事实依据，期望始终来自验收条件。
+
+Builder 一次返回 `pages`、`coverage` 和 `gaps`。页面按 `screen` 区分，可提交完整定义或引用经核对的版本。SA 验证定义、证据和当前授权后发布。Tester 用同名查询工具读取本次页面，交回 `checks`。每项只含 `criterion_id` 和 `request`，由 SA 注入目标绑定。编译、证据采集和 Oracle 保持原有顺序。
+
+### 单独查询项目本体
+
+通过 `sa.ontology` 的公开接口即可构建和查询关系。下面只给出 #4729 的语义部分。缺少控件标识、来源和授权时，程序仍能查询弹层与遮罩之间的关系，不能据此操作设备。
+
+```python
+from sa.ontology import build_ontology
+
+model = build_ontology(
+    classes={
+        "Mask": {},
+        "Dialog": {"slots": {"outside": "Mask"}, "actions": ["tap_outside"]},
+    },
+    instances={
+        "chapter_dialog": {"class": "Dialog", "slots": {"outside": "backdrop"}},
+        "backdrop": {"class": "Mask"},
+    },
+)
+dialog = model.instances["chapter_dialog"]
+mask = model.instances[dialog.relations["outside"]]
+assert mask.kind.is_a("Mask")
+assert "tap_outside" in dialog.kind.actions
+```
+
+### #4729 的数据如何流转
+
+| 阶段 | 实现入口 | 数据与边界 |
+|---|---|---|
+| 固定范围 | `sa/verification/engine.py` | 同一 VaC 尝试内分别创建 Builder 和 Tester。冻结建模 Skill、规则指令、项目预设和受测仓库。 |
+| 寻找证据 | `sa/verification/skills/build-ontology/SKILL.md`、`sa/execution/source_search.py` | 按业务名查找入口，再追踪定义与调用点。每次最多返回 24 行命中，单文件上限 2 MiB，扫描上限 64 MiB。截断时缩小路径范围。 |
+| 构建本体 | `sa/ontology/builder.py`、`sa/ontology/model.py` | `build_ontology` 解析单继承、类型与单值关系，返回只读的类和实例。只保存动作声明，不触碰设备。 |
+| 核对来源 | `sa/ontology/sources.py`、`sa/ontology/versions.py` | 将本次检索编号解析为可复查的位置。跨提交核对文件摘要，来源改变或缺失时拒绝复用。 |
+| 适配 VaC | `sa/verification/vac_ontology.py`、`sa/verification/vac_targets.py` | 校验定位常量、动作依赖与预设，将实例关联映射为驱动目标。操作前的一份界面树仅提供定位提示。 |
+| 发布或复用 | `sa/verification/ontology_session.py`、`sa/db/ontology_dao.py` | 会话核对本次仓库和尝试，页面版本与建模记录在同一事务中写入。Tester 只能查询固定版本。 |
+| 编译与判定 | `sa/verification/vac_rules.py`、`sa/verification/tools.py` | SA 注入绑定，逐项预检目标、属性与指定动作。整批通过后才操作设备。最终断言由 VaCOracle 根据当次证据判定。 |
+
+以章节详情为例，`Dialog` 是类，`chapter_dialog` 是页面上的实例。`visible` 是运行时读取的布尔槽，`outside` 是指向外部遮罩的关系槽。「只能指向一个 Mask 实例」就是这个槽的侧面（facet）。`tap_outside` 是需要该槽的动作。以下为示例，搜索编号只在当前建模会话中有效。
+
+```json
+{
+  "pages": [{
+    "screen": "chapters",
+    "classes": {
+      "Screen": {},
+      "Button": {"actions": ["tap_element"]},
+      "Mask": {},
+      "Dialog": {
+        "slots": {"visible": "bool", "outside": "Mask"},
+        "actions": ["wait_until_visible", "tap_outside"]
+      }
+    },
+    "instances": {
+      "chapters": {"class": "Screen", "id": "chapters", "sources": ["S1"]},
+      "chapter_entry": {"class": "Button", "id": "chapter_entry", "sources": ["S2"]},
+      "backdrop": {"class": "Mask", "id": "backdrop", "sources": ["S3"]},
+      "chapter_dialog": {
+        "class": "Dialog", "id": "chapter_dialog", "label": "章节详情",
+        "slots": {"outside": "backdrop"}, "sources": ["S4", "S3"]
+      }
+    }
+  }],
+  "coverage": {"AC-2": {"screen": "chapters", "target": "chapter_dialog", "trigger": "tap_outside"}},
+  "gaps": {"AC-1": "按钮组尚无可靠标识", "AC-3": "未确认拖动把手"}
+}
+```
+
+- **共享定义**存入 `verification_ontology_versions`。主键为隔离范围、页面名和版本号。范围包含项目、仓库登记、受测包、Skill ID 和预设。版本从 0 开始。SA 用路径、行号与文件 SHA-256 替换临时编号，不持久化搜索片段。相同定义沿用版本。两个会话同时改同一页且内容不同，后提交者需重新核对。
+- **历史查询**返回 `reusable`。提交不同时，SA 重新读取该页面引用的所有文件并核对摘要。缺失或变化时只返回待复核路径。只有本次已核对的页面才能用 `{"screen":"chapters","version":0}` 引用。修订时重新检索来源，交回完整页面。
+- **本次记录**存入 `ontology_build`。其中 `versions`、`reused`、`pages`、`coverage`、`gaps` 和 `observations` 用于回看。页面不在前台时没有定位提示，未唯一确认的控件记为 `null`。验收项逐一关联或说明缺口。全部缺失时只生成待定结果，无测试会话和手势。
+- **测试规则**仍使用用户确认的预期。AC-2 要求点击空白处，`tap_outside` 必须针对该弹层执行一次，之后只能读取或等待。若 `trigger` 为空，Tester 可以从其他控件准备页面，但不能对核对对象发起手势或调用 `press_back`。每份 `vac_request` 记录 `ontology` 关联及版本。实测仍可见时，`expected=false`、`observed=true`，判定为 `fail`。建模成功不增加任何通过项。
+
+源码字面量只能证明该标识出现过。组件是否真的挂载、事件是否生效、自然语言是否被正确理解，仍须依靠当次执行和验收审查。下面的原有交接示例描述关闭建模时的流程。
 
 ## Test 与 VaC 如何交接
 

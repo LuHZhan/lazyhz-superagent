@@ -1,6 +1,6 @@
 # 测试环节 · 技术实现 · AI
 
-2026-12-22 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
+2026-12-27 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
 
 ## 模块接入
 
@@ -145,9 +145,14 @@ Trace 按 `runId` 和 `attemptId` 关联节点，分别记录开始、等待人�
 
 ```python
 def run_vac_step(step, step_input):
-    with readonly_session(tools=[test_read, artifact_read, vac_capability_read]) as ai:
-        rules = ai.generate(step_input)   # 只提交规则
-    return tools.run_rules(rules)         # SA 预检、执行并汇总
+    if step.get("ontology"):
+        tools.ontology = build_ontology(tools, step)  # 独立会话结束后由 SA 校验并发布
+        if not tools.ontology.coverage:
+            return report_gaps(tools.ontology.gaps)  # 无可执行项，待定
+        step_input["ontology"] = tools.ontology.read("")
+    with readonly_session(tools=tools) as tester:    # 开启时增加 vac_ontology_read
+        rules = tester.generate(step_input)
+    return tools.run_rules(rules)                    # SA 预检、执行并汇总
 ```
 
 ## 有序节点列表与串行执行器
@@ -337,7 +342,7 @@ test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts", "src/**/*.test.tsx
   - `real_test.md` 仅要求 AI 按验收项编写 VaC 规则。执行和判定不再进入模型会话。
   - `custom_agent.md`：受控自定义检查身份；加载指定 Skill 方法论，代码只读，遵守统一 JSON 契约与本步举证约束。
 - **编码测试**。仓库方案固定勾选「执行测试命令」。保存计划和启动验证都要检查 `coding_test.execute`，关闭时拒绝执行。已保存的旧版独立计划如曾关闭命令，保留原值，由用户在节点配置中显式开启。`write` 独立授权，关闭时仍可运行已有测试。
-- **VaC 测试**。绑定仓库、设备与服务。空选 Skill 时应用和动作由 SA 限定，AI 通过 `screen` 和 `targets` 指定页面及控件。已选预设失效时提示修正，禁止静默切换。
+- **VaC 测试**。绑定仓库、设备与服务。默认模式可通过 `screen` 与 `targets` 指定控件，项目 Skill 可预设控件和授权。可选 `ontology = true` 时由 SA 从已核对的本体绑定控件，Tester 仅提交 `criterion_id` 和 `request`。已选预设失效时提示修正，禁止静默切换。
 - **Skill 配置格式**：沿用标准 Markdown + YAML Frontmatter，存放于 `.sa/verification-skills/<skill-id>/SKILL.md`：
 
 ```markdown

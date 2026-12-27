@@ -1,6 +1,6 @@
 # 测试环节 · 架构设计 · AI
 
-2026-12-21 更新。对应 [人类三层视图](overview.human.html#architecture) 与 [产品需求](product.ai.md)。已接入 SA 的调度、持久化、独立 Worker 会话与工作台。真实模型和设备联调进度见 [实施进度](../tasks.md#verification-plan)。
+2026-12-27 更新。对应 [人类三层视图](overview.human.html#architecture) 与 [产品需求](product.ai.md)。已接入 SA 的调度、持久化、独立 Worker 会话与工作台。真实模型和设备联调进度见 [实施进度](../tasks.md#verification-plan)。
 
 ## 总体设计 · 按节点调度，按验收项核对证据
 
@@ -16,7 +16,7 @@
 必需节点全部通过且固定验收项均有有效依据 → 验证完成
 ```
 
-**[VaC 测试](../vac/architecture.ai.md)**。AI 根据已确认的验收项和代码一次编写规则。SA 绑定设备与应用，先校验整批规则，再独立执行、取证和判定。执行期间不再调用模型。
+**[VaC 测试](../vac/architecture.ai.md)**。同一节点可在生成规则前运行独立的只读建模会话。SA 核对并固定页面版本，Tester 查询本次可用的定义，一次提交规则。SA 绑定设备与应用，先校验整批规则，再独立执行、取证和判定。执行期间不再调用模型。
 
 <a id="工作台与验证运行"></a>
 
