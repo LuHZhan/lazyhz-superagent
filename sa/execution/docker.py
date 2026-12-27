@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from ..errors import BackendError
 from .container_files import FILE_PROGRAM
 from .environments import Environment, EnvironmentCatalog
+from .source_search import validate_query
 
 
 def _git_names() -> list[str]:
@@ -414,7 +415,27 @@ for root in roots:
                     "stdout": result.stdout, "stderr": result.stderr, "truncated": result.truncated,
                     "durationSeconds": round(time.monotonic() - start, 3), "containerId": container}
 
-    def _file(self, task_id, environment_id, mounts, repository_id, path, operation: dict) -> dict:
+    def _file(
+        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
+        path: str, operation: dict,
+    ) -> dict:
+        """在指定挂载内执行固定的文件程序，调用参数通过标准输入传入。
+
+        Args:
+            task_id: 归属任务或节点尝试。
+            environment_id: 用于运行隔离解释器的环境。
+            mounts: 已授权的工作区。
+            repository_id: 目标仓库。
+            path: 仓库相对路径，仓库范围的检索使用根目录。
+            operation: 主机选定的读取、修改或建模操作及参数。
+
+        Returns:
+            文件程序的回执和容器 ID。
+
+        Raises:
+            ValueError: 挂载或路径不符合授权，或文件程序拒绝请求。
+            BackendError: 容器操作失败或回执不完整。
+        """
         selected = [m for m in mounts if m.repository_id == repository_id]
         if len(selected) != 1:
             raise ValueError("仓库不属于当前授权工作区")
@@ -426,7 +447,12 @@ for root in roots:
         environment = self.catalog.get(environment_id)
         # Isolated Python avoids importing a project's json.py/pathlib.py or
         # PYTHONPATH code into the trusted file helper.
-        response = self.execute(task_id, environment_id, mounts, [environment.python, "-I", "-c", FILE_PROGRAM],
+        program = FILE_PROGRAM
+        if operation["op"] in {"search", "digests"}:
+            if selected[0].access != "read":
+                raise ValueError("本体取证仅使用受测提交的只读导出")
+            program = Path(__file__).with_name("source_search.py").read_text(encoding="utf-8")
+        response = self.execute(task_id, environment_id, mounts, [environment.python, "-I", "-c", program],
                                 cwd="/workspace/" + repository_id, timeout=30,
                                 _input=json.dumps(data, ensure_ascii=False))
         if response["status"] in ("timed_out", "cancelled") or response["truncated"]:
@@ -447,6 +473,48 @@ for root in roots:
             raise ValueError("文件读取范围无效，每次最多读取 24000 字符")
         return self._file(task_id, environment_id, mounts, repository_id, path,
                           {"op": "read", "offset": offset, "limit": limit})
+
+    def search_source(
+        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
+        query: str, path_filter: str,
+    ) -> dict:
+        """在只读容器内搜索项目符号或标识，调用方不能指定命令。
+
+        Args:
+            task_id: 节点尝试 ID。
+            environment_id: 仓库的运行环境。
+            mounts: 本次尝试允许访问的只读导出。
+            repository_id: 要搜索的仓库。
+            query: 单行搜索词。
+            path_filter: 文件路径包含的字面量，可为空。
+
+        Returns:
+            带文件摘要、行号及上下文的命中结果。
+        """
+        validate_query(query, path_filter)
+        return self._file(task_id, environment_id, mounts, repository_id, ".",
+                          {"op": "search", "query": query, "path_filter": path_filter})
+
+    def source_digests(
+        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
+        paths: list[str],
+    ) -> dict[str, str]:
+        """复核历史本体依赖的文件，无需将整份源码交给模型。
+
+        Args:
+            task_id: 节点尝试 ID。
+            environment_id: 仓库的运行环境。
+            mounts: 本次允许访问的只读导出。
+            repository_id: 受测仓库。
+            paths: 本体标注的证据路径。
+
+        Returns:
+            本次仍能读取的文件摘要。
+        """
+        result = self._file(task_id, environment_id, mounts, repository_id, ".",
+                            {"op": "digests", "paths": paths})
+        result.pop("containerId", None)
+        return result
 
     def apply_patch(self, task_id, environment_id, mounts, repository_id, path, old_text, new_text) -> dict:
         if (not isinstance(old_text, str) or not isinstance(new_text, str)
