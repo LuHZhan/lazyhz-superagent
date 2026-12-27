@@ -27,6 +27,7 @@ packages = [
     "sa.auth",
     "sa.db",
     "sa.execution",
+    "sa.ontology",
     "sa.repositories",
     "sa.routing",
     "sa.sources",
