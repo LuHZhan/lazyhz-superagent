@@ -1,6 +1,7 @@
 // 只使用当前尝试的持久化记录。设备工具按调用串行留证，异常中断时可能没有报告。
 const observe = new Set(['device_screenshot','device_ui_tree','device_logs']);
 const names = {
+  ontology_build:'项目本体与证据缺口',
   device_session:'设备版本回执', device_screenshot:'截图', device_ui_tree:'界面树', device_logs:'设备日志',
   vac_request:'核验请求', vac_report:'VaC 报告', vac_step:'动作结果', vac_receipt:'设备回执',
   rule_gap:'规则生成说明', vac_error:'执行异常', vac_source:'原始界面树', vac_focus:'焦点检查', coding_patch:'开发改动',
@@ -147,6 +148,24 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
     const file=current.records.find(f=>f.id===el.dataset.material);
     showOriginal(file,el.querySelector('a').href,box);
   },true);
+  function ontologyDetails(data){
+    const links=Object.entries(data.coverage).map(([id,ref])=>
+      `<p><b>${esc(id)}</b>　${esc(ref.screen)} · ${esc(ref.target)} · ${esc(ref.trigger||'仅核对状态')}</p>`);
+    const gaps=Object.entries(data.gaps).map(([id,reason])=>`<p><b>${esc(id)}</b>　${esc(reason)}</p>`);
+    const pages=Object.entries(data.pages).map(([screen,page])=>{
+      const items=Object.entries(page.instances).map(([name,item])=>{
+        const sources=item.sources.map(source=>esc(source.path)+' L'+esc(source.line)).join('、');
+        const seen=data.observations[screen]?.[name]===true?'准备时已定位':'准备时未确认';
+        return `<p><b>${esc(item.label||name)}</b> · ${esc(item.class)} · ${seen}<br>
+          <code>${esc(name)} → ${esc(item.id||item.description)}</code><br>${sources}</p>`;
+      });
+      return `<details open><summary>${esc(screen)} · v${esc(data.versions[screen])} ·
+        ${data.reused.includes(screen)?'复用':'新发布'}</summary>${items.join('')}</details>`;
+    });
+    return `${links.length?'<h3>本次验收关联</h3>'+links.join(''):''}
+      ${gaps.length?'<h3>证据缺口</h3>'+gaps.join(''):''}${pages.join('')}
+      <details><summary>完整定义与来源摘要</summary>${json(data)}</details>`;
+  }
   async function showOriginal(file,href,box){
     if(file.damaged){box.textContent='摘要不匹配，请核对原始记录';return;}
     if(file.mime_type==='image/png'){
@@ -165,6 +184,10 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
       const pre=document.createElement('pre');
       if(file.mime_type.startsWith('application/json')){
         const data=await response.json();
+        if(file.kind==='ontology_build'){
+          box.innerHTML=ontologyDetails(data);
+          return;
+        }
         pre.textContent=data.data?.xml || JSON.stringify(data,null,2);
       }else pre.textContent=await response.text();
       box.replaceChildren(pre);
@@ -201,6 +224,8 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
       return `<section class="vac-card">
         <div class="vac-head"><code>${esc(c.criterion||'—')}</code><strong>${esc(title||'核验记录')}</strong>
         <span class="badge ${tone(c.status)}">${esc(label(c.status))}</span></div>
+        ${c.request?.ontology?`<p class="sub">项目本体　${esc(c.request.ontology.screen)} · v${esc(c.request.ontology.version)}
+          · ${esc(c.request.ontology.target)}${c.request.ontology.trigger?' · '+esc(c.request.ontology.trigger):''}</p>`:''}
         ${steps(c)}${verdict(c)}
         <div class="vac-links">${c.request?`<button data-call="${esc(c.id)}" data-part="request">核验请求</button>`:''}
         ${c.report?`<button data-call="${esc(c.id)}" data-part="report">核验报告</button>`:''}

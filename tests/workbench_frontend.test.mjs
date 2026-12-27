@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { collectChecks, devicePreparation } from '../public/verification-evidence.js';
+import { collectChecks, devicePreparation, evidenceView, fileTitle } from '../public/verification-evidence.js';
 import { appendSuggestions, coverageSummary, planScope, withDefaultPlans } from '../public/verification.js';
 
 test('AI 补充验收草稿保留编号和手写顺序，只追加未重复的建议', () => {
@@ -1000,6 +1000,32 @@ test('VaC 按调用展示当前尝试的原始材料，保留同一验收项的�
     [['AC-2', 'pass', ['r1', 'tree']], ['AC-2', 'fail', ['r2', 'step']]]);
   assert.equal(calls[1].steps[0].step.action, 'tap_element');
   assert.deepEqual(collectChecks(null, records), []);
+});
+
+test('本体版本随核验请求展示，建模记录不能充当验收报告', () => {
+  const attempt = { id: 'now', status: 'running' };
+  const build = { id: 'build', kind: 'ontology_build', attempt_id: 'now' };
+  assert.equal(fileTitle(build), '项目本体与证据缺口');
+  assert.deepEqual(collectChecks(attempt, [build]), []);
+
+  const ontology = { screen: 'chapters', version: 0, target: 'chapter_dialog', trigger: 'tap_outside' };
+  const request = { id: 'check', kind: 'vac_request', attempt_id: 'now',
+    detail: { criterion_id: 'AC-2', data: { steps: [], ontology } } };
+  const files = [build, request];
+  const [check] = collectChecks(attempt, files);
+  assert.deepEqual(check.records, [request]);
+  assert.equal(check.report, undefined);
+  assert.equal(check.status, 'running');
+
+  const view = evidenceView({
+    $: () => ({ querySelectorAll: () => [], addEventListener() {} }),
+    escapeText: String, labels: { running: '等待' }, shade: () => 'idle', icon: () => '',
+  });
+  view.update(attempt, files, [{ id: 'AC-2', description: '点击弹层外部后应关闭' }]);
+  const card = view.panel(attempt);
+  assert.match(card, /chapters · v0/);
+  assert.match(card, /chapter_dialog · tap_outside/);
+  assert.doesNotMatch(card, /VaCOracle 判定/);
 });
 
 test('设备断开和记录损坏均不产生业务判定', () => {

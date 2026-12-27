@@ -737,11 +737,13 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     if(step.kind==='human') return `<h3 class="info-title">${icon('user')}人工验收说明</h3>
       <p>${escapeText(step.prompt || '由人工核对验收条件并提交依据，不调用模型。')}</p>`;
     const full=source.prompts[step.id];
+    const builder=source.builderPrompts?.[step.id];
     const skill='skill' in step ? `<div class="info-row"><span>项目 Skill</span>${escapeText(step.skill || (step.role==='real_test'?'使用 SA 内置能力':'待选择'))}</div>` : '';
     const extra=step.prompt ? `<div class="info-row"><span>补充 Prompt</span><p>${escapeText(step.prompt)}</p></div>` : '';
     return `${step.problem?'<p class="plan-warning">'+escapeText(step.problem)+'</p>':''}<details class="node-prompt">
       <summary class="info-title">${icon('code')}节点 Prompt<span class="sub">${source===data?'预览':'启动时'}</span>
         <span class="push"><span>展开全文</span><span>收起全文</span>${icon('arrow')}</span></summary>
+      ${builder?`<h4>本体建模</h4><pre>${escapeText(builder)}</pre><h4>编写测试规则</h4>`:''}
       <pre>${escapeText(full)}</pre>
     </details>
     <div class="prompt-preview"><p>${escapeText(full.split('\n',1)[0])}</p>${skill}${step.service?`<div class="info-row"><span>测试环境</span><p>${escapeText(step.service)} → ${escapeText(step.device)} · ${escapeText(step.package)}<br>预装 Dev Client · 核对受测版本后执行</p></div>`:''}${extra}</div>`;
@@ -801,7 +803,9 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     const parts={
       vac:tab==='vac'?evidence.panel(a,focusedCheck?.id):'',
       info:`${nodePrompt(step,r || data)}${step.kind==='code'?testPaths(r || data,step):''}
-        ${files.filter(f=>f.attempt_id===a?.id && f.kind==='device_session').map(link).join('')}
+        ${files.filter(f=>f.attempt_id===a?.id && f.kind==='device_session').map(link).join('　')}
+        ${files.filter(f=>f.attempt_id===a?.id && f.kind==='ontology_build')
+          .map(f=>`<p>${link(f)}　${escapeText(f.summary||'')}</p>`).join('')}
         ${a?.error||o?.description?`<p class="node-result">${escapeText(a?.error||o.description)}</p>`:''}${proof}
         ${o?.uncertainty?`<p>待定原因　${escapeText(o.uncertainty.reason)}<br>继续条件　${escapeText(o.uncertainty.resume_condition)}</p>`:''}
         ${o?.uncovered.length?`<p>本步未覆盖　${escapeText(o.uncovered.join('、'))}</p>`:''}`,

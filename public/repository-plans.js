@@ -15,7 +15,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
   const marker=document.createElement('p');
   marker.textContent='正在读取本机配置…';
   container.replaceChildren(marker);
-  let {repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts}=await api(endpoint);
+  let {repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts}=await api(endpoint);
   if(!container.contains(marker)) return;
   let repo=repositories[0], planId='', index=0, settings=false, kind='all', resourceId='';
   const $=id=>container.querySelector('#'+id);
@@ -138,6 +138,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
           throw new Error('原 Skill 不可用，请明确选择「使用 SA 内置能力」或其他预设');
         if(!node.environment) delete node.environment;
         if(node.role!=='human') node.execute=node.role==='coding_test' || !!values.execute;
+        if(node.role==='real_test') node.ontology=!!values.ontology;
         if(node.role==='coding_test') node.write=repo.test_paths.length?!!values.write:!!base.write;
         const next=adding || (shared.length && !sync)?'node-'+crypto.randomUUID().slice(0,8):key;
         const changed=structuredClone(doc);
@@ -159,7 +160,10 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
         ${real?'':select('environments','environment','Docker 环境',undefined,'沿用仓库默认环境')}
         ${code?'':select('skills','skill',real?'项目 Skill（可选）':'项目 Skill',methods,real?'使用 SA 内置能力':'')+'<button type="button" class="resource-link" data-create-skill>＋ 新建 Skill</button>'}
         ${real?deviceFields():'<div data-custom-binding></div>'}
-        ${real?'<p class="muted" data-vac-mode></p>':`<label><input name="execute" type="checkbox" ${code?'checked disabled':(role.value!==base.role||base.execute!==false)?'checked':''}> 执行测试命令${code?'（必需）':''}</label>`}
+        ${real?`<p class="muted" data-vac-mode></p>
+          <label><input name="ontology" type="checkbox" ${base.ontology?'checked':''}> 构建并复用项目本体</label>
+          <p class="muted">增加一次只读建模会话。SA 核对源码和当前界面，测试会话仅使用已确认的控件与动作。</p>`:
+          `<label><input name="execute" type="checkbox" ${code?'checked disabled':(role.value!==base.role||base.execute!==false)?'checked':''}> 执行测试命令${code?'（必需）':''}</label>`}
         ${code?`<label><input name="write" type="checkbox" ${repo.test_paths.length?(base.write?'checked':''):'disabled'}> 允许在仓库指定目录补充测试</label>
           <p class="muted">${repo.test_paths.length?'写入范围　'+repo.test_paths.map(escape).join('、'):'仓库未配置测试写入范围，此节点只读。'}</p>`:''}`;
       if(!code && !human){
@@ -353,13 +357,15 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
             <p>应用包名　${escape(binding.package)}</p><p>Scheme　${escape(binding.scheme)}</p>`:''}
           ${step.skill?`<p>项目 Skill　${resourceLink('skills',step.skill,step.role)}${skill?' · '+escape(skill.name):''}</p>`:''}
           ${step.role==='custom' && tools.length?`<p>观察工具　${escape(tools.join('、'))}</p>`:''}
-          ${step.role==='real_test' && !step.skill?'<p>控件定位　SA 内置能力 · AI 根据代码指定控件</p>':''}
+          ${step.ontology?'<p>控件定位　项目本体 · 核对来源后复用页面定义</p>':
+            step.role==='real_test' && !step.skill?'<p>控件定位　SA 内置能力 · AI 根据代码指定控件</p>':''}
           ${step.role==='real_test' && !issue?'<p>AI 编写规则，SA 核对受测版本后独立执行并判定。</p>':''}
           <p>仓库权限　${write?'仅可补充测试':'只读'}</p>
           ${write?`<p>测试写入　${repo.test_paths.map(path=>`<code>${escape(path)}</code>`).join(' ')}</p>`:''}
           ${step.role==='real_test'?'':`<p>执行命令　${step.role==='coding_test'?'必需':step.execute===false?'关闭':'允许'}</p>`}
         </div><div><h3>节点 Prompt</h3>
-          <p>固定角色指令</p><pre>${escape(rolePrompts[step.role])}</pre>
+          ${step.ontology?`<details><summary>本体建模指令</summary><pre>${escape(ontologyPrompts.builder)}</pre></details>`:''}
+          <p>固定角色指令</p><pre>${escape(step.ontology?ontologyPrompts.tester:rolePrompts[step.role])}</pre>
           ${skill?`<p>Skill 正文</p><pre>${escape(skill.body)}</pre>`:''}
           <p>补充 Prompt</p><pre>${escape(step.prompt||'无')}</pre></div></div>`;
   }
@@ -410,7 +416,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
 
   function refreshResources(result){
     const before=repo;
-    ({repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts}=result);
+    ({repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts}=result);
     repo=repositories.find(r=>r.id===before?.id && r.project===before?.project)||repositories[0];
     if(repo && !repo.config?.plans[planId]) selectRepo(repo);
   }
