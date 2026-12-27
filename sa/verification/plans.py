@@ -15,6 +15,7 @@ from ..db import verification_dao
 from ..repositories.catalog import RepositoryCatalog
 from . import mumu, resources, skill_files
 from .protocol import (
+    BUILDER_SKILL,
     KEY,
     ROLES,
     UnconfiguredStep,
@@ -264,7 +265,7 @@ class RepositoryPlans:
                     locked["environments"].setdefault(env, set()).add(task_id)
         return {kind: {key: sorted(ids) for key, ids in items.items()} for kind, items in locked.items()}
 
-    def inventory(self):
+    def inventory(self) -> dict:
         """提供可管理的仓库、方案及资源引用，不暴露远端地址和设备安装路径。
 
         Returns:
@@ -285,6 +286,9 @@ class RepositoryPlans:
                 result.append(item)
         data = resources.inventory(self.root.parent / "environments.toml", busy=self.busy_instances())
         data["rolePrompts"] = {role: role_prompt(role) for role in ROLES if role != "human"}
+        data["ontologyPrompts"] = {
+            "builder": BUILDER_SKILL.read_text(encoding="utf8"), "tester": role_prompt("ontology_test"),
+        }
         data["lockedResources"] = self._locked_resources()
         data["resources"]["skills"] = {k: {f: v[f] for f in skill_files.VISIBLE if f in v}
                                        for k, v in methods.items()}

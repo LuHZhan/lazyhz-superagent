@@ -650,12 +650,13 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
         "attempts": [],
         "criteria": context["acceptance_criteria"],
         "prompts": {s["id"]: s["instructions"] for s in plan_snapshot if s["role"] != "human"},
+        "builderPrompts": {s["id"]: s["builder_instructions"] for s in plan_snapshot if s.get("ontology")},
         "testPaths": context.get("test_paths"),
         "steps": [
             {
                 k: v
                 for k, v in s.items()
-                if k not in ("instructions", "tools", "vac", "runtime")
+                if k not in ("instructions", "tools", "vac", "runtime", "builder_instructions", "ontology_scope")
             }
             for s in plan_snapshot
         ],

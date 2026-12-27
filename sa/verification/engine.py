@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
 from tempfile import TemporaryDirectory
@@ -13,13 +14,25 @@ from ..errors import BackendError
 from ..execution.docker import DockerExecutor
 from ..observability import safe_emit
 from ..tasks.permissions import config_identity
-from ..workers.worker import Workers
+from ..workers.tools import WorkerTools
+from ..workers.worker import Worker, Workers
 from . import mumu
 from .criteria import CriteriaDraft
+from .ontology_session import OntologySession, get_ontology_scope
 from .plans import DEVICE_FIELDS, RepositoryPlans, selections
-from .protocol import build_prompt, check, encode, nonempty, plan, role_prompt, skills
-from .tools import TestTools
-from .workspace import candidates, describe_paths
+from .protocol import (
+    BUILDER_SKILL,
+    build_prompt,
+    check,
+    encode,
+    nonempty,
+    plan,
+    role_prompt,
+    skills,
+)
+from .tools import Device, TestTools
+from .vac_ontology import VaCOntologySnapshot
+from .workspace import Candidate, candidates, describe_paths
 
 logger = logging.getLogger(__name__)
 DEVICE_PLAN_REQUIRED = "VaC 测试和设备观察需要仓库方案，请切换方案或移除需要设备的节点"
@@ -120,7 +133,7 @@ class Verification:
                 rows.extend(describe_paths({key: repos[key]}, step["write"]))
         return rows
 
-    def view(self, task_id, run_id=None):
+    def view(self, task_id: str, run_id: str | None = None) -> dict:
         """组装任务验证视图，历史记录沿用冻结配置。
 
         Args:
@@ -153,6 +166,9 @@ class Verification:
                 return data | {"prompts": {}, "testPaths": []}
             catalog = skills(self.root) if any(s.get("skill") for s in steps) else {}
             data["prompts"] = {s["id"]: build_prompt(s, catalog) for s in steps if s["role"] != "human"}
+            if any(s.get("ontology") for s in steps):
+                builder_prompt = BUILDER_SKILL.read_text(encoding="utf8")
+                data["builderPrompts"] = {s["id"]: builder_prompt for s in steps if s.get("ontology")}
             with self.store.transaction() as db:
                 task = dbs.get_task_row(db, task_id)
                 try:
@@ -235,8 +251,20 @@ class Verification:
             dbs.confirm_criteria(db, task_id, items, revision=revision)
 
     @contextmanager
-    def worker(self, task_id, attempt, prompt, tools=None):
-        """每次尝试使用新的身份及 Runtime，只有格式自纠复用该会话。"""
+    def worker(
+        self, task_id: str, attempt: str, prompt: str, tools: WorkerTools | None = None,
+    ) -> Iterator[tuple[Worker, dict]]:
+        """每次创建独立的身份及 Runtime，退出时关闭会话并释放占用。
+
+        Args:
+            task_id: 验证所属任务。
+            attempt: 正在处理的尝试，供取消和记录会话使用。
+            prompt: 当前角色的指令。
+            tools: 该角色可用的工具，不传时禁止调用工具。
+
+        Yields:
+            新建的 Worker 以及与其身份匹配的任务上下文。
+        """
         registry = Workers(self.service.workers.factory, tools)
         with self.guard:
             check(not self.closed, "后台已停止")
@@ -311,8 +339,10 @@ class Verification:
         return {"commits": {key: repos[key].head() for key in keys}, "planRevision": revision,
                 "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}
 
-    def start(self, task_id, expected_revision=None, expected_plan=None, expected_commits=None,
-              *, clarify_run_id=None, clarification=""):
+    def start(
+        self, task_id: str, expected_revision: int | None = None, expected_plan: int | None = None,
+        expected_commits: dict[str, str] | None = None, *, clarify_run_id: str | None = None, clarification: str = "",
+    ) -> str:
         """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
 
         Args:
@@ -364,6 +394,10 @@ class Verification:
             for step in plan_snapshot:
                 if step["role"] == "real_test" or step.get("tools"):
                     step["runtime"] = mumu.freeze(self.root.parent, step, self.workspace.executor)
+                if step.get("ontology"):
+                    project, catalog = scope
+                    step["ontology_scope"] = get_ontology_scope(project, catalog[step["repository_id"]], step)
+                    step["builder_instructions"] = BUILDER_SKILL.read_text(encoding="utf8")
         else:
             plan_snapshot = plan(steps, skills(self.root), freeze=True)
             self._check_device_plan(plan_snapshot)
@@ -564,8 +598,20 @@ class Verification:
         """只有同一仓库、应用和设备配置完全一致的相邻节点才保留现场。"""
         return all(current[k] == following.get(k) for k in DEVICE_FIELDS | {"repository_id", "runtime"})
 
-    def _execute_attempt(self, job, config, repos, device=None):
-        """节点之间只共享已核验的设备，临时目录、工具和 Worker 都单独创建。"""
+    def _execute_attempt(
+        self, job: dict, config: dict, repos: dict[str, Candidate], device: Device | None = None,
+    ) -> dict:
+        """执行一次节点尝试。只在相邻节点间共享已核验的设备。
+
+        Args:
+            job: 已领取且仍有效的节点。
+            config: 本次运行冻结的节点配置。
+            repos: 已核对受测提交的仓库。
+            device: 仅设备节点持有的会话客户端。
+
+        Returns:
+            节点结果。VaC 的结果由 SA 汇总本次报告或证据缺口得出。
+        """
         attempt = job["id"]
         with self.guard:
             lock = self.writes.setdefault(attempt, threading.Lock())
@@ -573,6 +619,12 @@ class Verification:
             with TemporaryDirectory(prefix="sa-test-") as directory:
                 tools = TestTools(self, job, repos, config, directory, lock, device)
                 try:
+                    if config.get("ontology"):
+                        tools.ontology = self._build_ontology(tools, config)
+                        if not tools.ontology.coverage:
+                            gaps = tools.ontology.gaps
+                            reason = "；".join(f"{key} {reason}" for key, reason in gaps.items())
+                            return tools.run_rules({"checks": [], "reason": reason})
                     output = self._run_agent(job, tools, config)
                     if config["role"] == "real_test":
                         # 规则生成会话已经关闭。设备操作和最终结论只由 SA 负责。
@@ -609,6 +661,42 @@ class Verification:
             safe_emit(self.service.trace, "verification.run.finished", task_id=task_id, run_id=step["run_id"],
                       data={"status": run_status})
 
+    def _build_ontology(self, tools: TestTools, config: dict) -> VaCOntologySnapshot:
+        """先关闭只读建模会话，再由 SA 观测和发布。Tester 使用独立会话。
+
+        Args:
+            tools: 当前节点尝试的工具集。
+            config: 含建模指令和版本隔离键的冻结方案。
+
+        Returns:
+            与本次验收项对应的固定页面及缺口。
+        """
+        builder = OntologySession(tools, config["ontology_scope"])
+        with self.worker(tools.task_id, tools.attempt, config["builder_instructions"], builder) as (worker, task):
+            text = builder.build_input()
+            with self.store.transaction() as db:
+                self.bound(db, tools.task_id, tools.attempt, "running")
+            response = worker.execute(task, text, lambda session, turn: self._record_turn(task, session, turn))
+            if tools.execution_error:
+                raise ValueError(tools.execution_error)
+            check(response.kind == "result", "建模会话需要返回候选本体和证据缺口")
+            proposal = json.loads(response.text)
+        return builder.publish(proposal)
+
+    def _record_turn(self, task: dict, session: str, turn: str | None) -> None:
+        """更新当前尝试的会话位置，不将建模会话复用于编写测试的 Worker。
+
+        Args:
+            task: 当前会话的专属任务上下文。
+            session: 模型会话 ID。
+            turn: 本轮执行 ID。
+        """
+        task["threadId"] = session
+        attempt = task["assignmentId"]
+        with self.store.transaction() as db:
+            self.bound(db, task["id"], attempt, "running")
+            dbs.record_session(db, attempt, session, turn)
+
     def _run_agent(self, job: dict, tools: TestTools, config: dict) -> dict:
         """VaC 只生成一次规则。其他角色返回节点结论并允许一次格式自纠。
 
@@ -625,19 +713,15 @@ class Verification:
         """
         attempt, task_id = job["id"], job["task_id"]
 
-        def record(session, turn):
-            task["threadId"] = session
-            with self.store.transaction() as db:
-                self.bound(db, task_id, attempt, "running")
-                dbs.record_session(db, attempt, session, turn)
-
         with self.worker(task_id, attempt, config["instructions"], tools) as (worker, task):
             with self.store.transaction() as db:
                 self.bound(db, task_id, attempt, "running")
             task["attachments"], task["inputImages"] = self.service.materials.worker_input(task_id)
             text = job["input_json"]
+            if tools.ontology:
+                text = encode({**json.loads(text), "ontology": tools.ontology.read("")})
             for correction in range(2):
-                response = worker.execute(task, text, record)
+                response = worker.execute(task, text, lambda session, turn: self._record_turn(task, session, turn))
                 if tools.execution_error:
                     raise ValueError(tools.execution_error)
                 with self.store.transaction() as db:

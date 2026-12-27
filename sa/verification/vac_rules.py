@@ -2,11 +2,11 @@
 
 from pathlib import Path
 
-from ..vac.VaCBindings import LINKS, READS, check_bindings
+from ..vac.VaCBindings import LINKS
 from .protocol import check, nonempty
+from .vac_ontology import VaCOntologySnapshot
+from .vac_targets import BUILTIN_ACTIONS, bind_targets
 
-# 默认只允许按控件定位的行为，不开放原始坐标、无目标返回键或设备命令。
-BUILTIN_ACTIONS = sorted(READS | LINKS.keys() | {"tap_element", "press_back"})
 CAPABILITIES = Path(__file__).resolve().parents[1] / "vac"
 
 
@@ -40,8 +40,24 @@ def read_capability(key: str, preset: dict | None = None) -> str:
     return (CAPABILITIES / folder / f"{key}.md").read_text(encoding="utf8")
 
 
-def bind_rules(payload: dict, step: dict, criteria: list[str]) -> list[tuple[str, dict, dict]]:
-    """绑定本次规则。整批完成结构、目标、动作与断言检查后才允许操作设备。"""
+def bind_rules(
+    payload: dict, step: dict, criteria: list[str], ontology: VaCOntologySnapshot | None = None,
+) -> list[tuple[str, dict, dict]]:
+    """按当前节点的定位方式选定控件，留给驱动预检后再执行。
+
+    Args:
+        payload: Tester 生成的规则列表或缺口。
+        step: 冻结的 VaC 节点，可能包含项目 Skill。
+        criteria: 本次已确认的验收项编号。
+        ontology: 启用建模时，SA 固定的页面和验收项关联。
+
+    Returns:
+        依次包含验收项编号、驱动绑定与原始检查请求的列表。没有可执行项时返回空列表。
+
+    Raises:
+        ValueError: 规则缺少依据，或模型尝试覆盖绑定和权限。
+    """
+    check(not step.get("ontology") or ontology is not None, "本体尚未发布，不能直接提交控件")
     check(isinstance(payload, dict) and isinstance(payload.get("checks"), list), "VaC 需要 checks 规则列表")
     checks = payload["checks"]
     if not checks:
@@ -52,22 +68,15 @@ def bind_rules(payload: dict, step: dict, criteria: list[str]) -> list[tuple[str
     for item in checks:
         check(isinstance(item, dict) and item.get("criterion_id") in criteria, "验收项不在本次确认清单内")
         fields = {"criterion_id", "request"}
-        if step.get("skill"):
+        if ontology is not None:
+            check(set(item) == fields, "本体模式由 SA 绑定控件，不接受 Tester 改写")
+            config = ontology.bindings_for(item["criterion_id"])
+        elif step.get("skill"):
             check(set(item) == fields, "不能改写所选 Skill 的控件或授权")
             config = step["vac"]
         else:
             check(set(item) == fields | {"screen", "targets"}, "VaC 需要页面标记和目标，不能指定应用或授权")
-            targets = item["targets"]
-            check(isinstance(targets, dict) and 1 <= len(targets) <= 64, "VaC 需要 1–64 个控件")
-            config = {"package": step["package"], "actions": BUILTIN_ACTIONS,
-                      "screen": item["screen"], "targets": targets}
-            check_bindings(config, ["device_ui_tree", "device_action"])
-            config["dynamic"] = True
-            for spec in targets.values():
-                selector = spec.get("id", spec.get("description"))
-                check(len(selector) <= 512 and selector == selector.strip(), "控件标识过长或有首尾空白")
-                if ":" in spec.get("id", ""):
-                    check(selector.startswith(step["package"] + ":id/"), "控件 ID 超出受测应用")
+            config = bind_targets(step["package"], item["screen"], item["targets"])
         result.append((item["criterion_id"], config, item["request"]))
     return result
 

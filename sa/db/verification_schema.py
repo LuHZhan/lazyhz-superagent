@@ -46,6 +46,12 @@ CREATE TABLE IF NOT EXISTS verification_artifacts (
     tool TEXT, success INTEGER
 );
 CREATE INDEX IF NOT EXISTS verification_materials ON verification_artifacts(run_id,attempt_id);
+CREATE TABLE IF NOT EXISTS verification_ontology_versions (
+    scope TEXT NOT NULL, screen TEXT NOT NULL, version INTEGER NOT NULL CHECK(version >= 0),
+    commit_id TEXT NOT NULL, attempt_id TEXT NOT NULL REFERENCES verification_steps(id),
+    definition_json TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(scope, screen, version)
+);
 """
 
 

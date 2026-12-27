@@ -5,7 +5,7 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from sqlite3 import Row
@@ -20,6 +20,7 @@ from ..vac.VaCCompiler import validate_and_bind
 from ..vac.VaCEvidenceManager import VaCEvidenceManager
 from ..vac.VaCRuntime import run_check
 from .protocol import check, encode, skills
+from .vac_ontology import VaCOntologySnapshot
 from .vac_rules import bind_rules, build_result, read_capability
 
 if TYPE_CHECKING:
@@ -139,6 +140,7 @@ class TestTools:
         self.device = device
         self.serial = device.serial if device else None
         self.criteria = {c["id"]: c["description"] for c in json.loads(job["input_json"])["acceptance_criteria"]}
+        self.ontology: VaCOntologySnapshot | None = None
 
     def definitions(self, task: dict) -> list[dict]:
         """发布当前会话可直接调用的工具，设备手势仅供 VaC 驱动使用。
@@ -156,6 +158,8 @@ class TestTools:
         ]
         if self.config["role"] == "real_test":
             result.append(definition("vac_capability_read", "传 index 查 VaC 索引，传能力 ID 查单项说明", id=STRING))
+            if self.ontology:
+                result.append(definition("vac_ontology_read", "查本次本体页面，传空串查验收范围和缺口", screen=STRING))
             return result
         if self.config["execute"]:
             result.append(definition("test_exec", "只读仓库内执行测试。临时文件放 /tmp。用返回的 id 举证。",
@@ -237,10 +241,66 @@ class TestTools:
         check(not self.engine.closed and not self.finished and not self.execution_error
               and self.serial == self.device.serial, "设备核验已停止或设备已变更")
 
+    def check_ontology_access(self) -> None:
+        """确认还在建模阶段，且授权、版本和设备仍与当前尝试一致。
+
+        Raises:
+            ValueError: 当前节点无权继续建模或读取历史定义。
+        """
+        key = self.config["repository_id"]
+        check(self.config.get("ontology") and self.permissions.get(key, {}).get("read")
+              and self.ontology is None, "当前不能进行源码建模")
+        with self.engine.store.transaction() as db:
+            run, _ = self._active(db)
+        self._check_device(run)
+
+    @contextmanager
+    def source_mounts(self) -> Iterator[tuple[str, list[WorkspaceMount]]]:
+        """只向建模阶段提供当前仓库的只读导出，检索前后均复核授权。
+
+        Yields:
+            当前受测仓库的环境和只读挂载。
+        """
+        try:
+            self.check_ontology_access()
+            key = self.config["repository_id"]
+            environment = self.repos[key].environment
+            mounts = [mount for mount in self._mounts(environment) if mount.repository_id == key]
+            yield environment, mounts
+            self.check_ontology_access()
+        except (BackendError, OSError, ValueError) as error:
+            self.execution_error = str(error)
+            raise FatalToolError(self.execution_error) from error
+
+    def observe_ontology(self) -> str:
+        """由 SA 在建模与测试之间读取一次当前界面，模型没有设备工具。
+
+        Returns:
+            本次设备的界面树，仅用于定位校验。
+        """
+        with self.engine.store.transaction() as db:
+            run, _ = self._active(db)
+        with self.device_lock, _execution():
+            self._check_device(run)
+            xml = self.device.call("device_ui_tree", {})
+            check(isinstance(xml, str), "本体观测需要界面树")
+            return xml
+
     def run_rules(self, payload: dict) -> dict:
-        """仅由 SA 在生成会话结束后调用，整批预检通过后顺序执行。"""
+        """由 SA 在生成会话结束后调用，整批预检通过后顺序执行。
+
+        Args:
+            payload: Tester 交回的全部检查，或不能执行检查的原因。
+
+        Returns:
+            本次 VaC 核验的节点结论，未生成检查时为待定。
+
+        Raises:
+            ValueError: 规则与本体、授权或当前验收项不符。
+            FatalToolError: 设备执行中断，不能直接重放手势。
+        """
         check(self.config["role"] == "real_test" and not self.finished, "当前节点不能执行 VaC")
-        rules = bind_rules(payload, self.config, list(self.criteria))
+        rules = bind_rules(payload, self.config, list(self.criteria), self.ontology)
         with self.engine.store.transaction() as db:
             run, _ = self._active(db)
             if not rules:
@@ -307,6 +367,8 @@ class TestTools:
                     self._active(db)
                 if kind == "vac_request":
                     data["data"]["bindings"] = config
+                    if link:
+                        data["data"]["ontology"] = link
                 return dbs.save_artifact(db, run, self.attempt, kind, encode(data), key=key,
                                          tool="vac_device" if kind == "vac_report" else "vac_evidence",
                                          mime="application/json")
@@ -314,6 +376,7 @@ class TestTools:
         evidence = VaCEvidenceManager(criterion_id, write)
         driver = AndroidDriver(config, call, check_active, evidence)
         plan = validate_and_bind(request, driver)
+        link = self.ontology.validate_plan(criterion_id, plan) if self.ontology else None
 
         def execute() -> dict:
             """按本次检查的独立时限执行，已发出的手势不重放。"""
@@ -359,7 +422,18 @@ class TestTools:
                 raise
             raise FatalToolError(self.execution_error) from error
 
-    def _dispatch(self, task, name, arguments, call_id):
+    def _dispatch(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+        """验证工具名和调用身份，按角色允许的能力分派请求。
+
+        Args:
+            task: 本次 Worker 的任务上下文。
+            name: 已注册的工具名。
+            arguments: 当前工具接收的参数。
+            call_id: 记录命令回执的调用编号。
+
+        Returns:
+            当前尝试可见的材料、查询结果或执行回执。
+        """
         check(not self.finished and task.get("assignmentId") == self.attempt, "工具尝试已结束")
         schema = next((d["inputSchema"] for d in self.definitions(task) if d["name"] == name), None)
         check(schema and isinstance(arguments, dict) and set(arguments) == set(schema["required"]), "未授权工具或参数无效")
@@ -369,6 +443,9 @@ class TestTools:
             return self._read(arguments["id"], arguments["offset"])
         if name == "vac_capability_read":
             return {"content": read_capability(arguments["id"], self.config.get("vac"))}
+        if name == "vac_ontology_read" and self.ontology:
+            self._check_device(run)
+            return self.ontology.read(arguments["screen"])
         success, mime, kind = True, "text/plain; charset=utf-8", "tool_call"
         if name.startswith("device_"):
             with self.device_lock, _execution():
