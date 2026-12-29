@@ -55,6 +55,29 @@ class WorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(BackendError, "不匹配"):
             self.workers.get(changed)
 
+    def test_cached_worker_and_tools_reject_changed_type_config_or_disabled_binding(self) -> None:
+        guard = Mock()
+        self.workers.ensure_active = guard
+        view = task() | {"workerTypeId": "claude", "workerConfigId": "first"}
+        worker = self.workers.get(view)
+        runtime, tools = self.created[0]
+        for changed in (task(), view | {"workerTypeId": "other"}, view | {"workerConfigId": "new"}):
+            with self.assertRaisesRegex(BackendError, "不匹配"):
+                self.workers.get(changed)
+            with self.assertRaisesRegex(BackendError, "不匹配"):
+                worker.execute(changed, "continue", Mock())
+        guard.side_effect = BackendError("已禁用")
+        with self.assertRaisesRegex(BackendError, "禁用"):
+            self.workers.get(view)
+        with self.assertRaisesRegex(BackendError, "禁用"):
+            worker.execute(view, "continue", Mock())
+        with self.assertRaisesRegex(BackendError, "禁用"):
+            tools.call(view, "read", {}, "call")
+        runtime.run_turn.assert_not_called()
+        self.host.call.assert_not_called()
+        guard.side_effect = None
+        self.assertIs(self.workers.get(view), worker)
+
     def test_runtime_factory_cannot_share_an_instance(self):
         runtime = Mock()
         workers = Workers(lambda identity, tools: runtime)
@@ -127,6 +150,29 @@ class WorkerTests(unittest.TestCase):
         self.created[1][0].close.assert_called_once()
         with self.assertRaisesRegex(BackendError, "已关闭"):
             self.workers.get(task("c"))
+
+    def test_acp_available_when_codex_missing_but_cannot_share_codex_or_siwc_login(self) -> None:
+        from sa.app import Application
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        binary = root / "agent.exe"
+        binary.touch()
+        protected = root / "custom-codex"
+        config = root / ".sa" / "workers.toml"
+        config.parent.mkdir()
+        entry = ('[types.other]\nname="Other"\nruntime="acp"\nisolation_verified=true\n'
+                 f"command='{binary}'\n")
+        config.write_text(entry, encoding="utf-8")
+        env = {"SA_CODEX_HOME": str(protected), "DEEPSEEK_API_KEY": "test"}
+        with patch("sa.app.probe_acp") as probe, patch("sa.app.state_root", return_value=root / "app"):
+            app = Application("live", root / "state", env, project_root=root)
+            self.addCleanup(app.close)
+            codex, other = app.snapshot()["workerTypes"]
+            self.assertFalse(codex["available"])
+            self.assertTrue(other["available"])
+            for home in (protected / ".config", root / "app" / "auth-siwc", root / "state" / "worker"):
+                config.write_text(entry + f"home='{home}'\n", encoding="utf-8")
+                self.assertIn("重叠", app.reload_worker_types()["workerTypes"][1]["reason"])
+            probe.assert_called_once()
 
     def test_application_factory_creates_distinct_codex_runtimes_lazily(self):
         from sa.app import Application

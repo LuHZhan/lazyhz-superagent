@@ -46,6 +46,26 @@ def required(data: dict, field: str, limit: int = 12_000) -> str:
     return value.strip()
 
 
+def _creation_worker_type(data: dict[str, object], fields: set[str]) -> str | None:
+    """限定创建请求字段，客户端只能指定本机登记的类型 ID。
+
+    Args:
+        data: 已解析的 JSON 请求。
+        fields: 该入口专用的创建字段。
+
+    Returns:
+        原始类型 ID，只有省略字段时返回 None。
+    """
+    if data.keys() - fields - {"instruction", "criteria", "workerTypeId"}:
+        raise ValueError("创建请求包含不支持的字段，Worker 配置只允许提交 workerTypeId")
+    if "workerTypeId" not in data:
+        return None
+    value = data["workerTypeId"]
+    if not isinstance(value, str) or not value or value != value.strip() or len(value) > 64:
+        raise ValueError("workerTypeId 需要 1 至 64 个字符，首尾不能有空白")
+    return value
+
+
 class Workbench(ThreadingHTTPServer):
     daemon_threads = False
     allow_reuse_address = False
@@ -191,6 +211,11 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if self.command == "GET" and path == "/api/state":
             self._json(200, app.snapshot())
             return
+        if self.command == "POST" and path == "/api/worker-types/reload" and app.mode in ("worker", "live"):
+            if self._body():
+                raise ValueError("重载 Worker 类型不接受参数")
+            self._json(200, app.reload_worker_types())
+            return
         if self.command == "POST" and path == "/api/settings/router" and app.mode == "live":
             thinking = self._body().get("thinking")
             if thinking is not True and thinking is not False:
@@ -201,6 +226,7 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         approval = re.fullmatch(r"/api/coding/defects/([0-9]{1,18})/approve", path)
         if self.command == "POST" and approval and app.source and app.source.inbox:
             data = self._body()
+            worker_type_id = _creation_worker_type(data, {"draftId", "workspaceKind", "mergeMode"})
             draft_id = required(data, "draftId", 128) if data.get("draftId") is not None else None
             workspace = data.get("workspaceKind", "clone")
             merge = data.get("mergeMode", "review")
@@ -211,8 +237,8 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             if merge == "auto":
                 raise ValueError("当前 CODING 接入尚未核验自动合并条件，请选择人工 Review")
             task_id = app.source.approve(approval[1], draft_id, required(data, "instruction"),
-                                         workspace_kind=workspace, merge_mode=merge,
-                                         **({"criteria_draft": required(data, "criteria")} if data.get("criteria") else {}))
+                                         workspace_kind=workspace, merge_mode=merge, worker_type_id=worker_type_id,
+                                         criteria_draft=required(data, "criteria") if data.get("criteria") else "")
             app.scheduler.wake()
             self._json(200, {"taskId": task_id})
             return
@@ -248,17 +274,20 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             return
         if self.command == "POST" and path == "/api/tasks" and app.mode in ("worker", "live"):
             data = self._body()
+            worker_type_id = _creation_worker_type(data, {"eventId", "project", "title", "description"})
             description = data.get("description", "")
             if not isinstance(description, str) or len(description) > 12_000:
                 raise ValueError("任务描述最多 12000 个字符")
             task_id = app.create_local_task(
                 event_id=required(data, "eventId", 100), project=required(data, "project", 200),
                 title=required(data, "title", 200), instruction=required(data, "instruction"),
-                description=description, criteria_draft=data.get("criteria", ""))
+                description=description, criteria_draft=data.get("criteria", ""), worker_type_id=worker_type_id)
             self._json(200, {"taskId": task_id})
             return
         if self.command == "POST" and path == "/api/demo" and app.mode == "demo":
             data = self._body()
+            if "workerTypeId" in data:
+                raise ValueError("演示任务固定使用 Demo")
             description = data.get("description", "")
             if not isinstance(description, str) or len(description) > 12_000:
                 raise ValueError("BUG 描述最多 12000 个字符")
@@ -276,6 +305,8 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if self.command == "POST" and match:
             task_id, action = match.groups()
             data = self._body(MAX_UPLOAD_BODY) if action in ("reply", "follow-up") else self._body()
+            if "workerTypeId" in data:
+                raise ValueError("已有任务不能更换 Worker 类型")
             if action == "workspace-stop":
                 if not app.workspace_tools:
                     raise ValueError("此后台未启用 Docker 工作区")

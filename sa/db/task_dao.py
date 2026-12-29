@@ -32,11 +32,14 @@ class TaskDAO:
 
     @staticmethod
     def create(db: sqlite3.Connection, task_id: str, trigger: Trigger, *,
+               worker_type_id: str, worker_type_name: str, worker_config_id: str,
                stage: str, status: str, error: str | None) -> None:
         db.execute("""INSERT INTO tasks(id,source,source_instance,issue,title,instruction,description,
-                   stage,status,error,workspace_kind,merge_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   stage,status,error,workspace_kind,merge_mode,worker_type_id,worker_type_name,worker_config_id)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (task_id, trigger.source, trigger.source_instance, trigger.issue, trigger.title,
-                    trigger.content, trigger.description, stage, status, error, trigger.workspace_kind, trigger.merge_mode))
+                    trigger.content, trigger.description, stage, status, error, trigger.workspace_kind,
+                    trigger.merge_mode, worker_type_id, worker_type_name, worker_config_id))
 
     @staticmethod
     def requeue(db: sqlite3.Connection, task_id: str) -> None:

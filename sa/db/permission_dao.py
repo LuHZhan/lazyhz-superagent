@@ -3,6 +3,8 @@
 import json
 import sqlite3
 
+from .delivery_dao import DeliveryDAO
+
 
 class PermissionDAO:
     @staticmethod
@@ -18,9 +20,13 @@ class PermissionDAO:
 
     @staticmethod
     def has_recoverable_batch(db: sqlite3.Connection, task_id: str) -> bool:
-        row = db.execute("""SELECT 1 FROM permission_batches WHERE task_id=? AND state='uncertain'
-                          AND native_session IS NOT NULL AND native_turn IS NOT NULL LIMIT 1""", (task_id,)).fetchone()
-        return row is not None
+        batch = PermissionDAO.get_uncertain_batch(db, task_id)
+        if not batch or not batch["native_session"]:
+            return False
+        if batch["native_turn"]:
+            return True
+        return DeliveryDAO.get_completed(db, task_id, batch["run_id"], batch["native_session"],
+                                         None, batch["id"]) is not None
 
     @staticmethod
     def get_applied_question(db: sqlite3.Connection, task_id: str, question_id: str | None) -> sqlite3.Row | None:

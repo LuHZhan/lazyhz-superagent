@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>动态 Worker · LazyHz SuperAgent</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-soft: #f1f4f8;
+      --code-bg: #f8fafc;
+      --text: #1b2430;
+      --text-muted: #5a6778;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #15803d;
+      --ok-soft: #ecfdf5;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --warn-border: #fde68a;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+      --radius: 14px;
+      --tok-kw: #7c3aed;
+      --tok-fn: #1d4ed8;
+      --tok-key: #0369a1;
+      --tok-str: #15803d;
+      --tok-num: #c2410c;
+      --tok-com: #64748b;
+      --tok-type: #0f766e;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0f141c;
+      --surface: #171e29;
+      --surface-soft: #1f2937;
+      --code-bg: #111824;
+      --text: #e6edf6;
+      --text-muted: #9aa7ba;
+      --border: #2a3547;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --accent-border: rgba(96, 165, 250, 0.3);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --ok-border: rgba(74, 222, 128, 0.3);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.3);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --tok-kw: #c084fc;
+      --tok-fn: #60a5fa;
+      --tok-key: #38bdf8;
+      --tok-str: #4ade80;
+      --tok-num: #fb923c;
+      --tok-com: #7f8ea3;
+      --tok-type: #2dd4bf;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .meta-tags {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+    .badge-ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-border); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-border); }
+    .badge-neutral { background: var(--surface); color: var(--text-muted); border: 1px solid var(--border); }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button, .top-link {
+      font: inherit;
+      cursor: pointer;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 12px;
+      font-size: 13px;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+
+    button:hover, .top-link:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 28px 18px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      line-height: 1.3;
+    }
+
+    .hero-desc {
+      margin: 0 0 18px;
+      color: var(--text-muted);
+      font-size: 14.5px;
+    }
+
+    /* 三层 Tab 导航 */
+    .tab-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      background: var(--surface-soft);
+      padding: 6px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+
+    .tab-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 10px 14px;
+      border-radius: 9px;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      color: var(--text-muted);
+    }
+
+    .tab-btn strong {
+      font-size: 14.5px;
+      color: var(--text);
+    }
+
+    .tab-btn span {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .tab-btn.is-active {
+      background: var(--surface);
+      border-color: var(--accent-border);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+    }
+
+    .tab-btn.is-active strong {
+      color: var(--accent);
+    }
+
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.is-active {
+      display: block;
+    }
+
+    .print-tab-title {
+      display: none;
+      margin: 20px 0 10px;
+      font-size: 20px;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 17.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .num {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    p { margin: 0 0 12px; font-size: 14.5px; }
+    p:last-child { margin-bottom: 0; }
+    .muted { color: var(--text-muted); }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .box {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 14px 16px;
+    }
+
+    .box h3 {
+      margin: 0 0 6px;
+      font-size: 14.5px;
+    }
+
+    .box p, .box ul {
+      margin: 0;
+      font-size: 13.8px;
+      color: var(--text-muted);
+    }
+
+    .box ul {
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .box strong { color: var(--text); }
+
+    .flow-strip {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      font-weight: 600;
+      font-size: 14px;
+      margin: 10px 0 14px;
+      text-align: center;
+      letter-spacing: 0.02em;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.8px;
+      margin: 10px 0 12px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-soft);
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    tr:last-child td { border-bottom: none; }
+
+    .callout {
+      background: var(--accent-soft);
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 13px 16px;
+      margin: 12px 0;
+      font-size: 14px;
+    }
+
+    .callout-warn {
+      background: var(--warn-soft);
+      border-left-color: var(--warn);
+    }
+
+    .link-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    .link-btn {
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+      transition: all 0.15s ease;
+    }
+
+    .link-btn:hover {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    pre {
+      margin: 10px 0;
+      padding: 14px 16px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace;
+      font-size: 12.8px;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.92em;
+      background: var(--surface-soft);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+    }
+
+    .tok-kw { color: var(--tok-kw); font-weight: 600; }
+    .tok-fn { color: var(--tok-fn); font-weight: 600; }
+    .tok-key { color: var(--tok-key); font-weight: 600; }
+    .tok-str { color: var(--tok-str); }
+    .tok-num { color: var(--tok-num); }
+    .tok-com { color: var(--tok-com); font-style: italic; }
+    .tok-type { color: var(--tok-type); font-weight: 600; }
+
+    .checklist {
+      margin: 0;
+      padding-left: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+    }
+
+    .diagram-wrap {
+      overflow-x: auto;
+      padding: 6px 2px 2px;
+    }
+
+    .diagram-wrap svg {
+      width: 100%;
+      min-width: 760px;
+      height: auto;
+      display: block;
+    }
+
+    .svg-label {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      fill: var(--text);
+    }
+
+    .svg-muted {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      fill: var(--text-muted);
+    }
+
+    .source-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      color: var(--text-muted);
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      margin-top: 14px;
+    }
+
+    .source-bar a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    .source-bar a:hover { text-decoration: underline; }
+
+    /* 架构问答折叠卡片 */
+    .qa-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    details.qa-item {
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 12px 16px;
+    }
+
+    details.qa-item[open] {
+      border-color: var(--accent-border);
+      background: var(--surface);
+    }
+
+    details.qa-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 14.5px;
+      list-style: none;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    details.qa-item summary::-webkit-details-marker { display: none; }
+
+    .qa-q {
+      color: var(--accent);
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+
+    .qa-answer {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 14px;
+      color: var(--text);
+      line-height: 1.72;
+    }
+
+    .qa-a {
+      color: var(--ok);
+      font-weight: 800;
+      margin-right: 6px;
+    }
+
+    @media (max-width: 760px) {
+      .tab-bar, .grid-2 { grid-template-columns: 1fr; }
+      section.card, .hero { padding: 18px 16px; }
+    }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .actions, .tab-bar { display: none; }
+      .tab-panel { display: block !important; }
+      .print-tab-title { display: block; }
+      section.card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+    .card, .hero, .source-bar { overflow-wrap: anywhere; }
+    pre code { overflow-wrap: normal; }
+    @media print {
+      pre, pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+      details.qa-item { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="topbar">
+      <div class="meta-tags">
+        <span class="badge badge-accent">LazyHz SuperAgent</span>
+        <span class="badge badge-ok">WorkerType · 默认 Codex</span>
+        <span class="badge badge-warn">设计方案 · 待实现</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-29</span>
+      </div>
+      <div class="actions">
+        <a class="top-link" href="../overview.human.html">项目总览</a>
+        <a class="top-link" href="../../../../GLOSSARY.md">术语表</a>
+        <button type="button" id="themeBtn">切换深色</button>
+        <button type="button" onclick="window.print()">打印 / 存为 PDF</button>
+      </div>
+    </div>
+    <header class="hero">
+      <h1>动态 Worker</h1>
+      <p class="hero-desc">创建任务时选择 Worker 类型。Codex 继续使用 App Server，其他 Agent 优先通过 ACP 接入。</p>
+      <div class="tab-bar" role="tablist" aria-label="文档层次切换">
+        <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="product" id="btn-product" aria-controls="tab-product">
+          <strong>1. 产品需求</strong><span>在哪里选择，续办时用哪个类型</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="architecture" id="btn-architecture" aria-controls="tab-architecture">
+          <strong>2. 架构设计</strong><span>实例、工具授权与中断恢复</span>
+        </button>
+        <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="implementation" id="btn-implementation" aria-controls="tab-implementation">
+          <strong>3. 技术实现</strong><span>类型配置、接口和验收场景</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="tab-product" class="tab-panel is-active" role="tabpanel" aria-labelledby="btn-product">
+      <h2 class="print-tab-title">第一部分 · 产品需求</h2>
+      <section class="card" id="sec-product-choice">
+        <h2><span class="num">1</span>创建时选一次</h2>
+        <p><strong>已确认</strong>　创建任务时选择「Worker 类型」（<code>WorkerType</code>），每次新建默认选中 <strong>Codex</strong>。Codex 继续通过 App Server 接入，其他 Agent 优先通过 ACP 接入。本期不增加角色。</p>
+<p>现在真实任务固定使用 Codex。下文描述目标行为，类型选择及 ACP 尚未上线。旧版 <a href="../specs/agent-routing/spec.md#requirement-ui-03-%E6%9C%AC%E5%9C%B0%E7%9C%9F%E5%AE%9E-worker-%E4%BA%A4%E4%BA%92">UI-03</a> 中直接分派给 Codex 的路径保留为默认路径。</p>
+<div class="callout">例如，任务 A 保持默认，任务 B 选择 Claude Code，任务 C 再次打开新建页时仍默认 Codex。三个任务各有自己的 Worker 和会话。回到 B 补充复现步骤时，继续由 B 原来的 Worker 处理。</div>
+      </section>
+      <section class="card" id="sec-product-entry">
+        <h2><span class="num">2</span>工作台如何选择</h2>
+        <p>以下为建议交互。用户只需要知道使用哪个 Agent、是否可用和将使用哪项授权。协议、启动命令和进程管理留在配置与诊断中。</p>
+<table>
+<thead>
+<tr>
+<th>入口</th>
+<th>交互</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>本地快速创建和详情弹窗</td>
+<td>项目旁显示「Worker 类型」。从快速创建切到详情保留选择。提交成功后，下一张新建表单回到 Codex。</td>
+</tr>
+<tr>
+<td>CODING 单项审批</td>
+<td>批准创建前可选类型。扫描缺陷、预填指令和查看草稿都不启动 Worker。</td>
+</tr>
+<tr>
+<td>CODING 批量审批</td>
+<td>建议一次选择应用于本批新任务。不同类型分批受理。部分失败时保留原选择，仅重试失败项。</td>
+</tr>
+<tr>
+<td>任务列表和详情</td>
+<td>显示已保存的类型。等待分派、正在执行、需要处理分别显示。详情可查看本次实际模型和授权来源，未知信息不推断。</td>
+</tr>
+<tr>
+<td>答复、补充、续办</td>
+<td>沿用原任务的类型，不再要求选择。首版不提供执行中切换类型的入口。</td>
+</tr>
+</tbody>
+</table>
+      </section>
+      <section class="card" id="sec-product-continuity">
+        <h2><span class="num">3</span>不可用与重复提交</h2>
+        <ul class="checklist">
+<li><strong>默认 Codex 不可用</strong>时保留默认标记，显示原因和处理方式，例如「Codex 未登录，请先登录或选择其他可用类型」。用户显式选择其他类型后可以提交。</li>
+<li><strong>指定类型不可用</strong>时保留表单和选择。若任务已受理，在原任务提示如何恢复。SA 不代替用户切换 Agent 或计费方式。</li>
+<li><strong>重复提交</strong>返回已创建的任务。本地同一提交标识改选类型视为内容冲突。已受理的 CODING 缺陷直接打开原任务，展示实际类型。</li>
+<li><strong>归入已有任务</strong>时沿用目标任务的选择。若用户明确选择的类型与目标不同，建议先提示冲突并澄清，再决定是否合入。澄清前不把材料发给其他类型的 Worker。</li>
+<li><strong>执行结果待核对</strong>时显示本轮是否可能已送达、已知操作与当前可用的核对入口。没有可靠证据时，禁止自动重发。</li>
+</ul>
+      </section>
+      <section class="card" id="sec-product-scope">
+        <h2><span class="num">4</span>首版范围与待确定项</h2>
+        <div class="grid-2">
+          <div class="box"><h3>首版建议</h3><p>从本机配置加载类型，允许 Codex 和已验证的 ACP Agent 并发处理不同任务。保留现有验证步骤及其独立会话。暂不引入自动选型、执行中改派、角色管理、直接调用 LLM API 或在线安装 Agent。</p></div>
+          <div class="box"><h3>待确定</h3><p>首批联调的 ACP Agent 及版本、批量审批是否需要逐项选择、现有验证步骤是否统一继承任务类型。建议先验证 Claude Code，再用 OpenCode 验证配置复用。示例名称不表示已经支持。</p></div>
+        </div>
+        <div class="source-bar"><span>第一部分 · 产品需求 · 设计原文</span><a href="product.ai.md">product.ai.md</a></div>
+      </section>
+    </div>
+
+    <div id="tab-architecture" class="tab-panel" role="tabpanel" aria-labelledby="btn-architecture">
+      <h2 class="print-tab-title">第二部分 · 架构设计</h2>
+      <section class="card" id="sec-architecture-model">
+        <h2><span class="num">1</span>类型、实例与运行时</h2>
+        <p><strong>已确认</strong>　用 <code>WorkerType</code> 表示可选类型。用户创建任务时选择，默认 Codex。保留 Codex App Server，其他 Agent 优先走 ACP。下面是建议实现。</p>
+<table>
+<thead>
+<tr>
+<th>概念</th>
+<th>谁决定</th>
+<th>生命周期</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>WorkerType</td>
+<td>SA 从可信配置加载。每个类型有稳定 ID，例如 <code>codex</code>、<code>claude</code></td>
+<td>多个任务可选同一类型。类型决定使用哪种 Runtime 和启动配置。</td>
+</tr>
+<tr>
+<td>Worker</td>
+<td>SA 在新委派时分配身份</td>
+<td>每个实例绑定 Task 和 Assignment，首次执行时按需创建，续办时复用身份。</td>
+</tr>
+<tr>
+<td>WorkerRuntime</td>
+<td>应用工厂按已保存的类型创建</td>
+<td>每个 Worker 独占一个实例。不同 Worker 可以复用同一实现，不能共享活动会话或进程控制权。</td>
+</tr>
+</tbody>
+</table>
+<div class="callout">两个任务都选 Claude Code，得到两个 Worker 和两个独立会话。Claude Code 和 OpenCode 可以共用 ACP 的实现。Codex 沿用独立的原生实现。</div>
+      </section>
+      <section class="card" id="sec-architecture-assignment">
+        <h2><span class="num">2</span>先保存选择，再创建实例</h2>
+        <p class="flow-strip">创建任务 → 保存类型 → Router 判断归属 → 新委派绑定 Worker → 按需创建 Runtime → 执行回合</p>
+<ol class="checklist">
+<li><strong>受理。</strong> SA 校验可信入口提供的类型，在保存首次输入的事务内记录选择。缺省值只在新建真实任务时生效。外部评论、模型回复和仓库内容无权指定启动程序。</li>
+<li><strong>归属。</strong> Router 保持新建、合入、澄清三个决定。澄清和排队保留选择。合入前检查目标已有的选择，即使它还没有 Worker。显式选择冲突时先请用户确认，不覆盖原委派，也不悄悄另建重复任务。</li>
+<li><strong>委派。</strong> 只有新建才分配 Worker 和 Assignment 身份。把选定类型和非敏感配置版本关联到委派。重启先恢复记录，再按原绑定构造实例。缺少匹配配置时暂停并说明原因。</li>
+<li><strong>执行。</strong> 同一任务主执行回合串行，不同任务可以并发。不得在数据库事务或全局实例锁中等待 Agent 启动、认证或握手。回合结束可以释放进程，保留会话引用。只有 SA 校验并采纳业务结果后才能更新任务。</li>
+<li><strong>已有验证流程。</strong> 建议从所属任务读取类型，每次验证仍建立独立身份、工具范围和会话。若类型达不到该步骤要求，在开始前说明所缺能力，禁止隐式改用 Codex。验证重启仍按验证流程原有规则处理。</li>
+</ol>
+      </section>
+      <section class="card" id="sec-architecture-tools">
+        <h2><span class="num">3</span>两条协议路径，一套授权规则</h2>
+        <table>
+<thead>
+<tr>
+<th>路径</th>
+<th>会话与结果</th>
+<th>工具入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Codex</td>
+<td>沿用 App Server、独立登录目录、原生 Turn、<code>outputSchema</code> 和只读历史核验</td>
+<td>沿用 <code>dynamicTools</code>，保留对额外 MCP 连接的限制</td>
+</tr>
+<tr>
+<td>ACP</td>
+<td>建立或恢复 Agent 原生会话，按能力启用图片等输入。建议通过受控工具提交结构化结果</td>
+<td>为当前 Worker 提供绑定身份的 SA MCP 工具，复用现有 WorkerTools 和 Docker 执行层</td>
+</tr>
+</tbody>
+</table>
+<ul class="checklist">
+<li>认证与费用按类型隔离。启动时按需校验各类型，单个类型的登录失效只影响相关执行。账户授权决定能否调用 Agent，Task 的实时授权决定可以操作什么。</li>
+<li>权限意图解析继续使用独立、无工作区工具的上下文。ACP 的操作批准请求不能代替用户对仓库的授权。工具调用绑定当前任务、委派、Worker 和执行回合，逐次检查权限并去重。回合取消、授权变化或收到新的权限指令时，阻止失效调用。</li>
+<li>MCP 只约束经过它的操作。接入真实仓库前要验证 Agent 自带的文件、Shell、网络和子进程无法绕过授权边界。做不到的类型仅允许隔离联调。Codex 保留现有限制及尚待验证的隔离项。</li>
+<li><strong>已配置、已连接、可执行要分开。</strong> 协议握手只能说明能够通信。必须核对认证、所需工具、输入形式、会话续办、结果提交和隔离验证。以实际任务需要判断可用性。</li>
+</ul>
+      </section>
+      <section class="card" id="sec-architecture-recovery">
+        <h2><span class="num">4</span>恢复和停止</h2>
+        <table>
+<thead>
+<tr>
+<th>情形</th>
+<th>SA 的处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>已完成一轮，收到新输入</td>
+<td>按原类型、账户和会话继续。能力或配置不匹配时停止，不用空白会话冒充恢复。</td>
+</tr>
+<tr>
+<td>能证明本次尚未投递</td>
+<td>保留原选择，允许原任务重新排队。</td>
+</tr>
+<tr>
+<td>可能已投递，进程退出或取消未确认</td>
+<td>保留本次投递与工具记录，进入待核对。只读核对，禁止自动重发。</td>
+</tr>
+<tr>
+<td>可核对到原回合的终态和结果</td>
+<td>按原委派及本次投递核对并只采纳一次。继续原中断回合仍须满足现有用户确认及无执行副作用条件。</td>
+</tr>
+</tbody>
+</table>
+<p>ACP 的历史回放可帮助恢复对话。只有能把完整记录对应到本次投递，才能据此判断是否执行过工具。Trace 用于排查，业务恢复只依赖持久化记录和可核验的执行证据。</p>
+      </section>
+      <section class="card" id="sec-architecture-qa">
+        <h2><span class="num">5</span>架构问答（Q&amp;A）</h2>
+        <div class="qa-list">
+          <details class="qa-item" open>
+            <summary><span class="qa-q">Q1</span><span>这套设计的核心是什么？</span></summary>
+            <div class="qa-answer"><p>选一次类型，按委派创建实例，在 Runtime 内适配协议。SA 始终掌握任务状态、授权与恢复决定。</p></div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q2</span><span>为什么保留 Codex 直连？</span></summary>
+            <div class="qa-answer"><p>现有接入已支持动态工具、受约束输出和按原生回合核验。保留这条路径，可以独立验证 ACP，不影响已验收的 Codex 工作流。</p></div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q3</span><span>新增一个 Agent 要改代码吗？</span></summary>
+            <div class="qa-answer"><p>如果它兼容现有 ACP 接入、能使用受控工具并通过隔离验证，登记类型即可。协议或授权机制有差异时，在 Runtime 内适配，不给每一种类型都增加专用 Worker 类。</p></div>
+          </details>
+          <details class="qa-item">
+            <summary><span class="qa-q">Q4</span><span>为什么不让 Router 每轮选择？</span></summary>
+            <div class="qa-answer"><p>委派决定接收任务材料的 Agent、账户和会话。每轮重选可能改变数据去向和费用来源。首版把选择权留给创建人。</p></div>
+          </details>
+        </div>
+        <div class="source-bar"><span>第二部分 · 架构设计 · 设计原文</span><a href="architecture.ai.md">architecture.ai.md</a></div>
+      </section>
+    </div>
+
+    <div id="tab-implementation" class="tab-panel" role="tabpanel" aria-labelledby="btn-implementation">
+      <h2 class="print-tab-title">第三部分 · 技术实现</h2>
+      <section class="card" id="sec-implementation-config">
+        <h2><span class="num">1</span>配置与类型目录</h2>
+        <p><strong>实现提案，尚未编码。</strong> 建议由 <code>sa/app.py</code> 装配 <code>sa/workers/</code> 中的类型目录。内置 <code>codex</code> 继续使用现有配置和授权。没有新增配置文件时，真实模式仍只有 Codex。Demo 继续独立运行。</p>
+<p>建议用 <code>.sa/workers.toml</code> 登记额外类型。示例分别采用 <a href="https://github.com/agentclientprotocol/claude-agent-acp">Claude Agent SDK 的 ACP 适配器</a> 和 <a href="https://opencode.ai/docs/cli/acp/">OpenCode 原生 ACP 入口</a>。路径仅说明格式，实际安装位置和版本待确认。</p>
+<pre><code data-lang="toml">[types.claude]
+name = &quot;Claude Code&quot;
+runtime = &quot;acp&quot;
+command = 'C:\Tools\Claude\claude-agent-acp.exe'
+args = []
+enabled = true
+
+[types.opencode]
+name = &quot;OpenCode&quot;
+runtime = &quot;acp&quot;
+command = 'C:\Tools\OpenCode\opencode.exe'
+args = [&quot;acp&quot;]
+enabled = true
+</code></pre>
+<ul class="checklist">
+<li><code>WorkerType</code> 为只读配置对象。表名末段是稳定的 <code>id</code>，<code>name</code> 只用于展示。类型可增加，运行时实现限定为应用已接入的协议。保留 <code>codex</code> 与 <code>demo</code>，拒绝重复、空值和未知协议。首版固定新建默认值 <code>codex</code>，不设第二个可改默认值。</li>
+<li>只从本机可信配置读取程序和参数。使用绝对路径、参数数组和独立环境启动，禁止拼接 Shell 命令。凭据按类型单独获取，禁止将密钥放入参数、快照、页面或 Trace。各类型单独报告就绪情况。</li>
+<li>建议先支持启动加载和手动重载。校验通过后整体替换目录，失败保留上次有效配置并提示具体字段。禁用时停止新委派，阻止尚未开始的新回合，保留原绑定供核对。撤销授权按现有紧急停止规则处理。</li>
+</ul>
+      </section>
+      <section class="card" id="sec-implementation-api">
+        <h2><span class="num">2</span>工作台与 HTTP 契约</h2>
+        <p><a href="../../../../sa/web.py">现有 HTTP 入口</a> 保留返回格式。以下均为建议增量。</p>
+<table>
+<thead>
+<tr>
+<th>接口</th>
+<th>增量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/state</code></td>
+<td>增加 <code>defaultWorkerTypeId</code>、<code>workerTypes</code>。任务视图增加 <code>workerTypeId</code>、<code>workerTypeName</code>，按任务区分尚待委派与已有实例。</td>
+</tr>
+<tr>
+<td><code>POST /api/tasks</code></td>
+<td>保留 <code>eventId</code>、<code>project</code>、<code>title</code>、<code>instruction</code> 等原字段，增加可选字符串 <code>workerTypeId</code>。</td>
+</tr>
+<tr>
+<td><code>POST /api/coding/defects/{issue}/approve</code></td>
+<td>保留 <code>draftId</code>、<code>instruction</code>、工作区和交付方式等原字段，逐项传 <code>workerTypeId</code>。两种创建入口仍返回 <code>taskId</code>。</td>
+</tr>
+</tbody>
+</table>
+<p>状态响应示例（节选）</p>
+<pre><code data-lang="jsonc">{
+  &quot;defaultWorkerTypeId&quot;: &quot;codex&quot;,
+  &quot;workerTypes&quot;: [
+    {&quot;id&quot;: &quot;codex&quot;, &quot;name&quot;: &quot;Codex&quot;, &quot;available&quot;: true},
+    {&quot;id&quot;: &quot;claude&quot;, &quot;name&quot;: &quot;Claude Code&quot;, &quot;available&quot;: false, &quot;reason&quot;: &quot;尚未登录&quot;}
+  ]
+}
+</code></pre>
+<p>本地创建示例（假设 Claude Code 已通过检测）</p>
+<pre><code data-lang="jsonc">{
+  &quot;eventId&quot;: &quot;create-42&quot;,
+  &quot;project&quot;: &quot;example&quot;,
+  &quot;title&quot;: &quot;登录后页面空白&quot;,
+  &quot;instruction&quot;: &quot;排查登录后的页面渲染&quot;,
+  &quot;workerTypeId&quot;: &quot;claude&quot;
+}
+</code></pre>
+<ul class="checklist">
+<li><code>public/app.js</code> 两种本地表单共享选择，类型纳入提交内容签名。新请求缺省字段才取 Codex。空串、null、未知类型、已禁用或不满足条件的类型应明确拒绝。客户端只提交类型 ID，不接受程序、凭据或运行时覆盖。</li>
+<li><a href="../../../../sa/tasks/service.py">统一受理</a> 先识别重复请求，再对新请求复核可用性。同一来源实例与 <code>eventId</code> 的本地重试按归一化后的内容比较，缺省与显式 <code>codex</code> 等价。不同类型返回冲突，原记录不变。已受理的 CODING 审批沿用原任务 ID，批量重试不再派发成功项。</li>
+</ul>
+      </section>
+      <section class="card" id="sec-implementation-binding">
+        <h2><span class="num">3</span>委派、执行与数据迁移</h2>
+        <ol class="checklist">
+<li><strong>受理。</strong> <a href="../../../../sa/sources/trigger.py">Trigger</a> 可带 <code>worker_type_id</code>。保留用户是否指定的原始事实，兼容旧事件缺字段。首次受理时把解析后的类型与任务、输入同事务保存。回复和续办不重新解析默认值。</li>
+<li><strong>绑定。</strong> 在任务记录保存 <code>worker_type_id</code> 与必要的非敏感配置标识。首次委派与 <code>worker_id</code>、<code>assignment_id</code> 原子绑定。重载改变实际程序、账户引用、模型或协议时，不用新配置替代旧绑定。历史配置只用来核对，启动前仍需复核当前可信目录和授权。</li>
+<li><strong>构造。</strong> <a href="../../../../sa/workers/worker.py">Workers.get</a> 接收已绑定的类型和原身份。命中缓存时一并核验，未命中按协议选择 <code>CodexWorkerRuntime</code> 或建议新增的 <code>ACPWorkerRuntime</code>。工厂只构造对象，首次使用时再启动通信。若采用验证继承方案，验证步骤从所属 Task 显式传入类型，独立建立会话。</li>
+<li><strong>迁移。</strong> 在 <a href="../../../../sa/db/recovery.py">启动恢复</a> 之前升级 SQLite。旧真实任务按原实现归为 <code>codex</code>，演示数据归为 <code>demo</code>。保留既有 Worker、委派、会话、权限批次和事件。旧记录未知的模型、账户和配置版本保持未知，按既有 Codex 账户及工具绑定核验继续。</li>
+</ol>
+      </section>
+      <section class="card" id="sec-implementation-turn">
+        <h2><span class="num">4</span>ACP 回合与恢复</h2>
+        <ul class="checklist">
+<li>建议先用 ACP v1 和 stdio。按 <a href="https://agentclientprotocol.com/protocol/v1/initialization">初始化规范</a> 协商能力。首次使用 <code>session/new</code>，续办根据声明选择 <a href="https://agentclientprotocol.com/protocol/v1/session-setup">加载或恢复会话</a>。收到重放事件时不重复执行工具或发布结果。</li>
+<li><code>session/prompt</code> 之前保存本次投递意图和会话标识。以 SA 的 <code>runId</code> 关联执行尝试，权限解析另加批次 ID。若 Agent 返回原生 Turn ID 则照实保存。RPC 请求 ID 与 <code>runId</code> 都不能充当原生 Turn ID。</li>
+<li>工作会话通过绑定的 MCP 工具调用 <a href="../../../../sa/workers/tools.py">WorkerTools</a>，建议增加结构化结果提交工具，映射到现有 <a href="../../../../sa/workers/runtime.py">WorkerOutput</a> 的 <code>question</code>、<code>result</code>、<code>repository_request</code>。先登记拟提交结果，再收束当前回合，核对委派、授权和终态后只发布一次。仓库申请复用现有暂停与审批流程。仅收到 <code>end_turn</code> 不算业务成功。</li>
+<li>独立权限解析会话不开放工作区工具。返回值按现有权限契约校验，无法确认时暂停。ACP 权限回调默认拒绝未授权的原生操作。取消先停用本轮工具，再发 <code>session/cancel</code> 并等待终态，必要时回收所属进程。</li>
+<li><a href="../../../../sa/db/event_dao.py">事件查询</a> 目前要求 <code>native_turn IS NOT NULL</code>。保留 Codex 原生核验分支。对无原生 ID 的 ACP 记录按委派、会话与本次投递定位，结合持久化结果、工具记录和可核验终态处理。没有工具记录不能证明模型没执行。无法确认时保留 <code>uncertain</code>，权限批次执行同样规则。</li>
+</ul>
+      </section>
+      <section class="card" id="sec-implementation-acceptance">
+        <h2><span class="num">5</span>分阶段验收</h2>
+        <table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>最小通过条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 · 类型与创建</td>
+<td>无新配置仍可运行 Codex。两个入口默认一致。改选后快速创建转详情不丢失选择。重复提交、批量部分失败、失效类型和归并冲突均不串任务。</td>
+</tr>
+<tr>
+<td>2 · 绑定与恢复</td>
+<td>路由澄清期间重启仍保留选择。新建与续办分别使用正确类型。旧 Codex 任务、历史事件与 Demo 可恢复。禁用类型不影响其他类型。</td>
+</tr>
+<tr>
+<td>3 · 单个 ACP Agent</td>
+<td>分别记录握手、真实模型调用、多轮答复与进程重启续办的结果。覆盖缺少能力、取消、发送后断线、无原生回合标识及权限解析中断。未知投递不重发。</td>
+</tr>
+<tr>
+<td>4 · 工具与多类型</td>
+<td>复验 <a href="../../../../README.md">Codex 现有验收基线</a>。Codex 与 ACP 并发，两个同类型 Worker 也彼此隔离。验证 Docker 拒写、审批后继续、工具去重和迟到回调拒绝。第二个兼容 Agent 仅增加可信配置，走通同一套检验。</td>
+</tr>
+</tbody>
+</table>
+        <div class="source-bar"><span>第三部分 · 技术实现 · 设计原文</span><a href="implementation.ai.md">implementation.ai.md</a></div>
+      </section>
+    </div>
+  </div>
+  <script>
+    const tabs = ["product", "architecture", "implementation"];
+
+    function activateTab(name, updateHash) {
+      if (!tabs.includes(name)) name = "product";
+      tabs.forEach(t => {
+        const btn = document.getElementById("btn-" + t);
+        const panel = document.getElementById("tab-" + t);
+        const active = t === name;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        panel.classList.toggle("is-active", active);
+      });
+      if (updateHash) {
+        history.replaceState(null, "", "#" + name);
+      }
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.addEventListener("click", () => activateTab(btn.dataset.tab, true));
+    });
+
+    function openAnchor() {
+      const hash = location.hash.slice(1);
+      const section = document.getElementById(hash);
+      const panel = section?.closest(".tab-panel");
+      if (panel) {
+        activateTab(panel.id.slice(4), false);
+        section.scrollIntoView();
+      } else {
+        activateTab(hash, false);
+      }
+    }
+    openAnchor();
+    window.addEventListener("hashchange", openAnchor);
+
+    let collapsed = [];
+    window.addEventListener("beforeprint", () => {
+      collapsed = Array.from(document.querySelectorAll("details:not([open])"));
+      collapsed.forEach(item => { item.open = true; });
+    });
+    window.addEventListener("afterprint", () => {
+      collapsed.forEach(item => { item.open = false; });
+    });
+
+    const themeBtn = document.getElementById("themeBtn");
+    themeBtn.addEventListener("click", () => {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      document.documentElement.setAttribute("data-theme", isDark ? "light" : "dark");
+      themeBtn.textContent = isDark ? "切换深色" : "切换浅色";
+    });
+
+    // 轻量离线语法高亮（单趟分词，零外部依赖，自适应浅/深色）
+    function escHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function highlightCode(text, lang) {
+      const pattern = lang === "jsonc"
+        ? /(\/\/[^\n]*)|("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|\b(\d+(?:\.\d+)?)\b/g
+        : lang === "toml" || lang === "yaml"
+        ? /(#[^\n]*)|("(?:\\.|[^"\\])*")|(\[[^\]]+\])|^([a-zA-Z_][\w-]*)(\s*[=:])|\b(true|false)\b/gm
+        : /(#[^\n]*)|("(?:\\.|[^"\\])*")|\b(def|for|in|if|elif|else|with|as|return|raise|assert|continue|break|and|or|not|is|None|True|False)\b|\b(TestPlan|StepState|StepConfig|ExecutionError|RejectOutput|bool|list|set)\b|\b([a-zA-Z_]\w*)(?=\s*\()|\b(\d+(?:\.\d+)?)\b/g;
+
+      let out = "";
+      let lastIndex = 0;
+      for (const m of text.matchAll(pattern)) {
+        if (m.index > lastIndex) {
+          out += escHtml(text.slice(lastIndex, m.index));
+        }
+        if (lang === "jsonc") {
+          const [, com, str, colon, kw, num] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str && colon) out += `<span class="tok-key">${escHtml(str)}</span>${escHtml(colon)}`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+          else if (num) out += `<span class="tok-num">${escHtml(num)}</span>`;
+        } else if (lang === "toml" || lang === "yaml") {
+          const [, com, str, section, key, sep, kw] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (section) out += `<span class="tok-type">${escHtml(section)}</span>`;
+          else if (key) out += `<span class="tok-key">${escHtml(key)}</span>${escHtml(sep)}`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+        } else {
+          const [, com, str, kw, typ, fn, num] = m;
+          if (com) out += `<span class="tok-com">${escHtml(com)}</span>`;
+          else if (str) out += `<span class="tok-str">${escHtml(str)}</span>`;
+          else if (kw) out += `<span class="tok-kw">${escHtml(kw)}</span>`;
+          else if (typ) out += `<span class="tok-type">${escHtml(typ)}</span>`;
+          else if (fn) out += `<span class="tok-fn">${escHtml(fn)}</span>`;
+          else if (num) out += `<span class="tok-num">${escHtml(num)}</span>`;
+        }
+        lastIndex = m.index + m[0].length;
+      }
+      if (lastIndex < text.length) {
+        out += escHtml(text.slice(lastIndex));
+      }
+      return out;
+    }
+
+    document.querySelectorAll("pre code[data-lang]").forEach(el => {
+      el.innerHTML = highlightCode(el.textContent, el.dataset.lang);
+    });
+  </script>
+</body>
+</html>

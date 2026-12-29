@@ -97,6 +97,9 @@ def build_task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
         status = IssueDAO.get_status(db, row["source_instance"], row["issue"])
         can_continue = status is None or check_block_reason(status.in_scope, status.closed) is None
     return {
+        "workerTypeId": row["worker_type_id"],
+        "workerTypeName": row["worker_type_name"],
+        "workerConfigId": row["worker_config_id"],
         "workspaceKind": row["workspace_kind"],
         "verificationActive": verifying,
         "verification": _verification_progress(db, task_id),

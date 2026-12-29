@@ -40,6 +40,30 @@ python -m sa --mode worker --port 4311 --open
 
 任务与工作台使用同一业务数据库：页面约每 2 秒刷新任务对话、状态、仓库权限及最近 30 条工作区工具的状态和结果。Worker 提问后，在原任务回答；申请仓库权限时选择允许或拒绝，SA 校验并保存后继续原任务及会话。关闭网页不停止后台。独立 Trace 页可按下文启用；任务对话暂不支持给已完成任务自由追加消息。
 
+### 创建任务时选择 Worker 类型
+
+本地快速创建、详情弹窗和 CODING 审批默认使用 Codex。批量审批共用一次选择，部分失败时只重试失败项。任务列表与详情显示已保存的类型，回复和续办沿用原任务。Demo 独立运行。
+
+首次启动会自动将任务数据库升级到 SQLite schema v10，保留旧任务的类型、委派和会话。需要回滚到旧版时，请在升级前关闭后台并备份 `--data-dir`。新任务会保存类型和执行配置指纹，回复、重启和重试都复核原绑定。更换命令、启动参数、登录目录、账户引用或模型后，原任务会提示恢复原配置，不会自动换 Agent。
+
+Codex 继续使用 App Server，无需额外配置。其他类型通过 ACP v1 stdio 接入。在 `--project-dir` 指定的可信项目目录下创建 `.sa/workers.toml`。例如，在 Windows 上登记 OpenCode 时，把程序路径换成本机安装位置。
+
+```toml
+[types.opencode]
+name = "OpenCode"
+runtime = "acp"
+command = 'C:\Tools\OpenCode\opencode.exe'
+args = ["acp"]
+enabled = true
+isolation_verified = false
+```
+
+**先核实原生工具隔离。** 默认不启动新增的 Agent。MCP 只能控制经过 SA 的操作，Docker 只约束经工作区工具执行的命令。请在独立环境验证 Agent 自带的文件、终端、网络和子进程无法绕过授权，再由管理员设置 `isolation_verified = true`。这个开关仅记录人工确认，不会安装沙箱。不要信任业务仓库提供的启动配置。
+
+启动或在侧栏「Worker 设置」中重新加载后，SA 对已启用且确认隔离的类型探测协议和恢复能力。配置解析失败会保留上次有效目录。单个类型探测失败只禁用该类型。握手成功不保证模型授权或 MCP 工具可用。登录配置可用独立的 `home`，密钥通过明确声明的环境变量传递，不要在配置或参数中填写密钥。详见[配置和 HTTP 接口](openspec/changes/establish-codex-superagent/worker-types/implementation.ai.md)。
+
+遇到「待核对」时，在原任务执行核对。ACP 回合只有在 SA 已保存本轮结构化结果及匹配的协议终态后才能恢复发布。仅有会话、单次工具记录或断线前的文本时，SA 保留现场，不自动重发。
+
 ### 本地执行 Trace
 
 Trace 是单独安装和卸载的扩展包，SA 本体不声明它为依赖。先在运行 SA 的 Python 环境安装：

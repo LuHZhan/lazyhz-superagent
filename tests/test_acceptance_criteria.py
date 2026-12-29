@@ -88,7 +88,7 @@ class AcceptanceTests(unittest.TestCase):
         ])
         for _ in range(2):
             with closing(Store(self.root)) as store, store.transaction() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 items, revision, confirmed = records.get_criteria(db, "task")
                 self.assertEqual([item["id"] for item in items], ["AC-2", "AC-1"])

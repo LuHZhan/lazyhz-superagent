@@ -23,3 +23,5 @@ class Trigger:
     workspace_kind: str | None = None
     merge_mode: str = "review"
     criteria_draft: str = ""
+    # 仅记录创建时的显式选择，缺省与回复都不指定类型。
+    worker_type_id: str | None = None

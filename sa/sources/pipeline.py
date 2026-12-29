@@ -9,6 +9,10 @@ class SourcePipeline:
     def __init__(self, service: TaskService):
         self.service = service
 
+    def ensure_worker_type_available(self, worker_type_id: str | None) -> None:
+        """信源访问远端前预检类型，受理时仍需复核。"""
+        self.service.get_worker_types().ensure_available(worker_type_id)
+
     def accept(self, trigger: Trigger, *, editing: object = None, uploads: list[LocalImage] | None = None) -> str:
         if not all((trigger.source, trigger.source_instance, trigger.thread_id,
                     trigger.event_id, trigger.actor_id, trigger.content.strip())):

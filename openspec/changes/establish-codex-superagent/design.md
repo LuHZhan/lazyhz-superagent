@@ -1,5 +1,12 @@
 # LazyHz SuperAgent 接入腾讯 CODING BUG 单
 
+<a id="worker-types"></a>
+## 动态 Worker
+
+2026-12-29 · P1–P4 已实现 Worker 类型（`WorkerType`）登记、选择、委派绑定、重启恢复和工具接入。默认 Codex 沿用 App Server。其他 Agent 通过 ACP 接入，按回合提供 MCP 工具。真实模型和 Agent 自带工具的隔离验收单独记录在[任务进度](tasks.md)。
+
+[产品需求](worker-types/product.ai.md) · [架构设计](worker-types/architecture.ai.md) · [技术实现](worker-types/implementation.ai.md) · [离线总览](worker-types/overview.human.html)
+
 <a id="repository-verification-plans"></a>
 ## 仓库测试方案与资源管理
 

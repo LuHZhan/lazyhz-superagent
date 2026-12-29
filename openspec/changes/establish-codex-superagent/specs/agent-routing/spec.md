@@ -19,9 +19,9 @@ SA SHALL 允许不同 Task 的就绪回合并行执行，调度器不得因运�
 
 ### Requirement: UI-03 本地真实 Worker 交互
 
-实现与验证状态（2026-12-03）：本地入口和下述业务行为已实现，HTTP/Git 程序回归通过。真实 4311 页面已完成创建、web 修复与工具展示，答复已进入原任务；续办遇到 `rate_limited` 后按本人选择保持暂停，正式批准后的真实执行仍待完成。此状态不修改下述要求，也不表示完整真实闭环已通过。[证据](../../design.md#local-worker-workbench)
+SA SHALL 在 `worker` 和 `live` 工作台提供本地真实 Worker 入口。本人明确新建任务时，SA SHALL 核对仓库项目和 Worker 类型，持久化统一输入，由 LocalRouter 直接分派。默认 Codex Worker 复用 SA 独立授权、工作区权限与 Docker 执行，不读取桌面 Codex 登录缓存。独立 `worker` 模式不启动 CODING 或 DeepSeek。
 
-SA SHALL 在 `worker` 和 `live` 工作台提供本地真实 Worker 入口。本人明确新建任务时，SA SHALL 核对仓库项目，持久化统一输入，由 LocalRouter 直接分派给 Codex Worker。此入口 SHALL 复用 SA 独立授权、工作区权限与 Docker 执行，不读取桌面 Codex 登录缓存。独立 `worker` 模式不启动 CODING 或 DeepSeek。
+实现与验证状态（2026-12-03）：本地入口和下述业务行为已实现，HTTP/Git 程序回归通过。真实 4311 页面已完成创建、web 修复与工具展示，答复已进入原任务；续办遇到 `rate_limited` 后按本人选择保持暂停，正式批准后的真实执行仍待完成。此状态不修改下述要求，也不表示完整真实闭环已通过。[证据](../../design.md#local-worker-workbench)
 
 2026-12-04 本地访问修订：工作台与 Trace SHALL 支持不带随机访问密钥的本地 URL，SHALL NOT 生成或要求工作台 Bearer 凭据。服务 SHALL 保留 loopback 监听和 Host/Origin 检查。当前不提供本地用户认证；本地输入的 owner 是部署约定，不是操作人身份验证。任务授权、仓库权限、CODING 作者验证和 SIWC 授权 SHALL 保持原规则。
 
@@ -90,6 +90,56 @@ SA SHALL 在 `worker` 和 `live` 工作台提供本地真实 Worker 入口。本
 #### Scenario: 保留现有授权停止规则
 - WHEN 真实 Worker 遇到授权或额度限制
 - THEN SA 保存任务并显示实际阻塞；本地页面轮询不得触发自动重试、重新注册、切换账号或计费路径。已完成任务的自由追加消息和完整 Trace 不属于本次交付范围。
+
+### Requirement: WORKER-TYPE-01 创建任务时选择 Worker 类型
+
+SA SHALL 从本机可信目录读取 Worker 类型。真实模式下本地创建和 CODING 审批默认选择 Codex，演示模式独立运行。SA SHALL 保存已受理任务的类型，禁止对不可用的选择静默切换类型或认证方式。Codex 继续使用 App Server，其他类型通过 ACP 接入。
+
+#### Scenario: 加载和刷新可选类型
+- GIVEN 项目未提供 `.sa/workers.toml`
+- WHEN 打开真实工作台
+- THEN 目录只有默认类型 Codex。手动重载生效后显示新增类型及不可用原因，页面不接收启动配置。
+- AND 重载失败时保留原目录。已选类型失效时保留表单和选择，阻止提交。
+
+#### Scenario: 创建和重试本地任务
+- GIVEN 已在快速创建中选定 Worker 类型
+- WHEN 切到详细任务并创建
+- THEN 表单保留选择，工作台在列表和详情显示已保存的类型，下次新建默认 Codex。
+- AND 同一提交标识省略类型与显式选择 Codex 等价。改选其他类型的重试被拒绝，不会再创建任务。
+
+#### Scenario: 批量审批与任务归属
+- GIVEN 用户在 CODING 批量审批中选择一种 Worker 类型
+- WHEN 部分缺陷受理成功
+- THEN 已受理项沿用原任务，失败项保留选择并可单独重试。
+- AND 归入已有任务时沿用目标类型。若显式选择发生冲突，先澄清，不转移对话和材料。
+
+### Requirement: WORKER-TYPE-02 Worker 委派绑定及恢复
+
+SA SHALL 按已受理的 Worker 类型与非敏感配置指纹绑定委派。恢复、缓存复用和执行工具前均须核对绑定。验证步骤 SHALL 继承所属任务的类型并建立独立身份及会话。
+
+#### Scenario: 类型被替换或禁用
+- GIVEN 已有任务正在等待答复或路由澄清
+- WHEN 重启或重载后该类型已停用、缺失或执行配置变化
+- THEN SA 阻止新投递，保留原绑定。恢复原配置后允许在原任务重试，其他类型不受影响。
+- AND 若用户显式选择同名类型的新配置，合入旧配置的委派之前须先澄清。
+
+#### Scenario: 旧数据升级
+- WHEN 从 v8 或 v9 升级
+- THEN 原 Worker、委派、会话和权限批次保持有效。旧内置类型允许缺少历史指纹，不从当前配置补造历史数据。
+
+### Requirement: WORKER-TYPE-03 ACP 投递和 MCP 权限
+
+SA SHALL 仅对已启用且确认隔离的 ACP 类型探测协议和恢复能力。SA SHALL 复用现有任务授权边界，并在发送前保存会话与投递身份。无法确认已发送回合的终态时 SHALL NOT 自动重发。
+
+#### Scenario: 重启后核对无原生回合 ID 的结果
+- GIVEN Agent 已通过本轮 MCP 提交结果
+- WHEN 业务发布前服务中断
+- THEN 仅当保存的终态、委派、会话和执行记录相符才允许核对发布一次。权限批次还须匹配原批次 ID，缺少证据时继续待核对。
+
+#### Scenario: 会话和工具隔离
+- WHEN 不同任务、验证步骤或权限解析新建 ACP 会话
+- THEN 同一类型下禁止复用已占用的会话 ID。权限解析只开放提交工具。工作区操作复用已有审批与 Docker 权限。
+- AND 相同请求不得重复产生副作用，拒绝取消后的调用和未获授权的原生操作请求。
 
 ### Requirement: ARCH-01 统一信源入口
 

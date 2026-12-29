@@ -117,6 +117,12 @@ summary { cursor: pointer; }
 .start-notice button { flex: none; border-radius: 999px; font-size: 14px; }
 .input-box, #reply-form { padding: 14px; border: 1px solid var(--edge); border-radius: 20px; background: var(--surface); box-shadow: 0 2px 5px #1212120a; }
 .input-box:focus-within, #reply-form:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--tint); }
+.creation-pickers { display: flex; flex-wrap: wrap; column-gap: 10px; }
+.creation-pickers label { flex: 1 1 14rem; min-width: 0; }
+dialog .creation-pickers label { flex-basis: 11rem; margin-block: 8px; }
+dialog [id$="-worker-field"] select { display: block; width: 100%; margin-top: 4px; }
+#reload-worker-types { padding: 4px 8px; font-size: 12px; }
+#worker-settings-status { display: block; overflow-wrap: anywhere; }
 .project-picker { display: flex; align-items: center; gap: 10px; padding: 4px 5px; color: var(--soft); font-size: 13px; }
 .project-picker select { flex: 1; min-width: 0; }
 .project-picker select, #create-project, #coding-filter { padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); }
@@ -651,7 +657,7 @@ dialog input, dialog textarea { margin-top: 4px; }
 .rail .task[aria-describedby="task-tooltip"] { background: var(--selected); }
 .rail .task[aria-current] { border-color: light-dark(#dde5ff,#3a4c79); background: var(--selected); }
 .rail .task b { grid-column: 1; font-size: 12px; font-weight: 650; line-height: 1.42; }
-.rail .task > .badge { justify-self: start; padding-inline: 4px; border-radius: 20px; background: color-mix(in srgb, currentColor 8%, transparent); }
+.rail .task .badge { justify-self: start; padding-inline: 4px; border-radius: 20px; background: color-mix(in srgb, currentColor 8%, transparent); }
 .rail .task-meta { grid-column: 1; justify-content: flex-start; flex-wrap: wrap; gap: 3px 7px; }
 .rail .task-meta small, .rail-foot { font-size: 11px; }
 .rail .task-meta small { min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

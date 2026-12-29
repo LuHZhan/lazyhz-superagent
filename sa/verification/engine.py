@@ -265,13 +265,18 @@ class Verification:
         Yields:
             新建的 Worker 以及与其身份匹配的任务上下文。
         """
-        registry = Workers(self.service.workers.factory, tools)
+        with self.store.transaction() as db:
+            owner = dbs.get_task_row(db, task_id)
+            type_id, config_id = owner["worker_type_id"], owner["worker_config_id"]
+        parent = self.service.workers
+        registry = Workers(parent.factory, tools, ensure_active=parent.ensure_active)
         with self.guard:
             check(not self.closed, "后台已停止")
             self.active[attempt] = registry
         try:
             task = {
                 "id": task_id, "workerId": identifier(), "assignmentId": attempt, "runId": attempt,
+                "workerTypeId": type_id, "workerConfigId": config_id,
                 "issue": task_id, "title": "任务验证", "verificationPrompt": prompt,
             }
             yield registry.get(task), task

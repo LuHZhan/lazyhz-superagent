@@ -95,7 +95,7 @@ class ChannelRoundtrip(unittest.TestCase):
             local = {"eventId": "same", "project": "admin", "title": "BUG 21", "instruction": "检查本地列表"}
             with (
                 patch("sa.sources.coding.source.CodingSource.poll"),
-                patch("sa.sources.coding.source.CodingSource._issue_details", return_value=issue(21)),
+                patch("sa.sources.coding.source.CodingSource._issue_details", return_value=issue(21)) as issue_details,
                 patch("sa.execution.docker.DockerExecutor"),
                 patch("sa.app.CodexWorkerRuntime", side_effect=lambda *args, **kwargs: RecordingWorker()),
                 patch("sa.app.DeepSeekRouter.route_observed", side_effect=[
@@ -121,9 +121,19 @@ class ChannelRoundtrip(unittest.TestCase):
                     self.assertEqual((first["source"], first["projectId"], first["issue"]), ("local", "admin", "LOCAL-same"))
                     self.assertEqual([r["id"] for r in first["repositoryCatalog"]], ["web"])
                     deepseek.assert_not_called()
-                    code, approved = request(server, "/api/coding/defects/21/approve", {"instruction": "检查读档"})
+                    path = "/api/coding/defects/21/approve"
+                    approval = {"instruction": "检查读档", "workerTypeId": "codex"}
+                    for invalid in ({"workerTypeId": "missing"}, {"workerTypeId": None}, {"command": "override"}):
+                        self.assertEqual(request(server, path, approval | invalid)[0], 400)
+                    issue_details.assert_not_called()
+                    self.assertEqual(len(server.app.store.tasks()), 1)
+                    code, approved = request(server, path, approval)
                     self.assertEqual(code, 200, approved)
+                    self.assertEqual(request(server, path, approval | {"workerTypeId": "missing"}), (200, approved))
+                    issue_details.assert_called_once_with("21")
                     question = await_task(server, "waiting", approved["taskId"])
+                    self.assertEqual((question["workerTypeId"], question["workerTypeName"]), ("codex", "Codex"))
+                    self.assertEqual(first["workerTypeId"], question["workerTypeId"])
                     self.assertEqual((question["source"], question["projectId"]), ("coding", "novel"))
                     self.assertEqual([r["id"] for r in question["repositoryCatalog"]], ["app"])
                     self.assertNotEqual(first["id"], question["id"])

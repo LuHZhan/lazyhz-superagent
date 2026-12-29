@@ -14,6 +14,10 @@ SA 能识别、能按职责与之协作的实体。Router 和 Worker 是 Agent �
 负责理解事件归属、任务分发和必要重新分派的 Agent 角色，不参与单个 Task 的具体事务。
 _Avoid_：将 Router 与保存状态、执行调度的全部基础设施混为一谈，或默认每个执行回合都必须由 Router 决定下一步。
 
+**WorkerType（Worker 类型）**：
+创建任务时可选择的执行类型，默认 Codex。一个类型可以创建多个独立的 Worker，不同类型可以复用同一种运行时实现。
+_Avoid_：把类型等同于具体的 Worker 实例、模型名称或通信协议。ACP 是接入协议。
+
 **Worker**：
 承担执行角色的 Agent 实体。SA 通过 Assignment 将 Task 委派给具体的 Worker。它负责该任务的提问、结果和交付请求，保有自己的执行身份和会话关联。修复任务中，编码 Worker 负责开发和交接，测试 Worker 使用独立会话验证改动。
 _Avoid_：将 Worker 的一次执行等同于任务的完整生命周期。

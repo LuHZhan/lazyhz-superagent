@@ -78,6 +78,10 @@
         <div class="preview-bar" id="preview-bar" hidden><b>Mock 预览</b><a href="/">退出预览 ↗</a></div>
         <details><summary id="mode">正在连接</summary>
           <p>接入状态 · <span id="source">—</span></p><p id="scan"></p>
+          <p id="worker-settings" hidden>
+            <button type="button" id="reload-worker-types" class="secondary">重新加载 Worker 类型</button>
+            <span id="worker-settings-status" role="status"></span>
+          </p>
           <p id="router-settings" hidden>
             <label><input id="router-thinking" type="checkbox" checked> DeepSeek Router 深度思考</label>
             <span id="router-settings-status" role="status"></span>
@@ -108,7 +112,11 @@
         </div>
         <div class="start-notice" id="start-notice"><span id="start-hint">正在读取工作区…</span><button id="hint-action" type="button">查看任务</button></div>
         <form id="start-form" class="input-box" hidden>
-          <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-controls="start-repositories" disabled></select></label>
+          <div class="creation-pickers">
+            <label id="start-project-field" class="project-picker" hidden>仓库项目<select id="start-project" aria-controls="start-repositories" disabled></select></label>
+            <label id="start-worker-field" class="project-picker" hidden>Worker 类型<select id="start-worker" aria-describedby="start-worker-error"></select></label>
+          </div>
+          <p id="start-worker-error" class="error" role="status" hidden></p>
           <div id="start-repositories" class="project-repositories" aria-live="polite" hidden></div>
           <textarea id="start-text" aria-label="新任务指令" maxlength="12000" rows="2" placeholder="描述任务、复现步骤或预期结果…" required disabled></textarea>
           <textarea id="start-criteria" aria-label="验收条件" maxlength="12000" rows="2" placeholder="每行一条验收条件，测试前再确认" hidden></textarea>
@@ -277,14 +285,18 @@
       <h2 id="create-title">创建演示任务</h2>
       <p id="create-error" class="error" role="alert"></p>
       <p id="create-hint" class="muted">使用本地模拟数据验证问答流程。</p>
-      <label id="create-project-field" hidden>仓库项目<select id="create-project" name="project" aria-controls="create-repositories" disabled></select></label>
+      <div class="creation-pickers">
+        <label id="create-project-field" hidden>仓库项目<select id="create-project" name="project" aria-controls="create-repositories" disabled></select></label>
+        <label id="create-worker-field" hidden>Worker 类型<select id="create-worker" aria-describedby="create-worker-error"></select></label>
+      </div>
+      <p id="create-worker-error" class="error" role="status" hidden></p>
       <div id="create-repositories" class="project-repositories" aria-live="polite" hidden></div>
       <label>标题<input name="title" required value="读取存档后角色位置错误" maxlength="200"></label>
       <label>任务描述（选填）<textarea name="description" rows="2" maxlength="12000"></textarea></label>
       <label for="task-instruction">指令</label>
       <textarea id="task-instruction" name="instruction" required>排查读档后角色位置错误，先确认复现步骤。</textarea>
       <details id="task-criteria-details"><summary>验收条件（可选）</summary><textarea id="task-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
-      <div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit">创建任务</button></div>
+      <div class="actions"><button type="button" id="cancel" class="secondary">取消</button><button type="submit" id="create-submit">创建任务</button></div>
     </form>
   </dialog>
   <dialog id="coding-review" aria-labelledby="coding-review-title">
@@ -295,6 +307,8 @@
       <a id="coding-review-link" target="_blank" rel="noopener noreferrer">在 CODING 查看原单 ↗</a>
       <div id="coding-review-input">
         <div id="coding-repositories" class="project-repositories" hidden></div>
+        <label id="coding-worker-field" hidden>Worker 类型<select id="coding-worker" aria-describedby="coding-worker-error"></select></label>
+        <p id="coding-worker-error" class="error" role="status" hidden></p>
         <label>任务指令<textarea id="coding-instruction" maxlength="12000" rows="4" required></textarea></label>
         <details><summary>验收条件（可选）</summary><textarea id="coding-criteria" maxlength="12000" placeholder="每行一条，测试前再确认"></textarea></details>
         <label>工作区模式
@@ -325,6 +339,8 @@
       <h2 id="coding-batch-title">批量审批 CODING 缺陷</h2>
       <p class="muted">每项缺陷独立启动任务。MR 交付方式为人工 Review。</p>
       <div id="coding-batch-repositories" class="project-repositories" hidden></div>
+      <label id="coding-batch-worker-field" hidden>本批 Worker 类型<select id="coding-batch-worker" aria-describedby="coding-batch-worker-error"></select></label>
+      <p id="coding-batch-worker-error" class="error" role="status" hidden></p>
       <label>工作区模式
         <select id="coding-batch-workspace">
           <option id="coding-batch-worktree-option" value="worktree">基础仓库 worktree</option>

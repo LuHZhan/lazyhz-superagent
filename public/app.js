@@ -56,7 +56,7 @@ let canCreate = false;
 let traceAvailable = false;
 let creating = false;
 let runtimeMode;
-const usesCodexWorker = () => runtimeMode === 'worker' || runtimeMode === 'live';
+const usesRealWorker = () => runtimeMode === 'worker' || runtimeMode === 'live';
 let localProjects = [];
 let codingProject = null;
 let projectsSnapshot;
@@ -439,27 +439,131 @@ function renderLocalProjects(projects) {
   }
 }
 
+const workerForms = ['start', 'create', 'coding', 'coding-batch'];
+let workerTypes = null;
+let defaultWorkerTypeId;
+let workerTypesSnapshot;
+
+function workerIssue(prefix) {
+  if (!workerTypes) return '';
+  const id = $(prefix + '-worker').value;
+  const type = workerTypes.find(item => item.id === id);
+  if (type?.available) return '';
+  const reason = type ? type.reason || `${type.name} 当前不可用，请检查配置` : `Worker 类型 ${id} 已从配置中移除`;
+  return reason + (workerTypes.some(item => item.available) ? '。可选择其他可用类型。' : '。');
+}
+
+function renderWorkerPicker(prefix, id = defaultWorkerTypeId) {
+  const select = $(prefix + '-worker');
+  $(prefix + '-worker-field').hidden = !workerTypes;
+  if (!workerTypes) {
+    select.replaceChildren();
+    return;
+  }
+  // 轮询或重载时保留失效的选择，避免浏览器默认选中另一项。
+  const options = workerTypes.map(type => {
+    const label = type.name + (type.id === defaultWorkerTypeId ? '（默认）' : '');
+    const option = node('option', type.available ? label : label + ' · ' + (type.reason || '不可用'));
+    option.value = type.id;
+    option.disabled = !type.available;
+    return option;
+  });
+  if (!workerTypes.some(type => type.id === id)) {
+    const missing = node('option', id + '（已移除）');
+    missing.value = id;
+    missing.disabled = true;
+    options.push(missing);
+  }
+  select.replaceChildren(...options);
+  select.value = id;
+  select.onchange = () => {
+    if (prefix === 'start') $('create-worker').value = select.value;
+    if (prefix === 'create') $('start-worker').value = select.value;
+    updateWorkerControls();
+  };
+}
+
+function updateWorkerControls() {
+  for (const prefix of workerForms) {
+    const hint = $(prefix + '-worker-error');
+    const issue = workerIssue(prefix);
+    if (hint.textContent !== issue) hint.textContent = issue;
+    hint.hidden = !issue;
+  }
+  $('coding-worker').disabled = approvingDefect;
+  $('coding-batch-worker').disabled = approvingBatch;
+  $('coding-approve').disabled = approvingDefect || !!workerIssue('coding');
+  $('coding-batch-approve').disabled = approvingBatch || !!workerIssue('coding-batch');
+  if (usesRealWorker()) {
+    const codex = !workerTypes || $('start-worker').value === 'codex';
+    $('start-mode').textContent = codex ? '本地任务 · Codex 使用订阅额度' : '本地任务';
+    $('create-hint').textContent = (codex ? 'Codex 使用订阅额度。' : '') + '此任务不会关联 CODING 缺陷。';
+  }
+  updateStartSend();
+}
+
+function renderWorkerTypes(data) {
+  // 旧版状态没有目录。已加载过目录后，缺失的目录不能让草稿改用默认类型提交。
+  let types = null;
+  if (usesRealWorker()) types = data.workerTypes ?? (workerTypes ? [] : null);
+  const signature = JSON.stringify([types, data.defaultWorkerTypeId]);
+  if (signature !== workerTypesSnapshot) {
+    workerTypesSnapshot = signature;
+    workerTypes = types;
+    defaultWorkerTypeId = data.defaultWorkerTypeId ?? 'codex';
+    $('worker-settings').hidden = !workerTypes;
+    for (const prefix of workerForms) {
+      renderWorkerPicker(prefix, $(prefix + '-worker').value || defaultWorkerTypeId);
+    }
+  }
+  updateWorkerControls();
+}
+
+$('reload-worker-types').onclick = async () => {
+  const button = $('reload-worker-types');
+  const status = $('worker-settings-status');
+  button.disabled = true;
+  status.textContent = '正在加载…';
+  try {
+    const data = await api('/api/worker-types/reload', {});
+    renderWorkerTypes(data);
+    status.textContent = `已加载 ${data.workerTypes.length} 种 Worker 类型。`;
+    await refresh();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
 async function createTask(input, formKey) {
-  const realWorker = usesCodexWorker();
+  const realWorker = usesRealWorker();
   if (realWorker && !localProjects.some(project => project.id === input.project)) {
     throw new Error('请先选择已配置的仓库项目。');
   }
   const body = { title: input.title, instruction: input.instruction, description: input.description ?? '' };
   if (realWorker) body.project = input.project;
+  if (realWorker && workerTypes) {
+    const prefix = formKey === 'detail' ? 'create' : 'start';
+    const issue = workerIssue(prefix);
+    if (issue) throw new Error(issue);
+    body.workerTypeId = $(prefix + '-worker').value;
+  }
   const criteriaBox = $(formKey === 'detail' ? 'task-criteria' : 'start-criteria');
   if (criteriaBox?.value?.trim()) body.criteria = criteriaBox.value.trim();
   const path = realWorker ? '/api/tasks' : '/api/demo';
   const signature = JSON.stringify([path, body]);
-  let attempt = creationAttempts.get(formKey);
+  const attemptKey = realWorker ? 'local' : formKey;
+  let attempt = creationAttempts.get(attemptKey);
   if (attempt?.signature !== signature) {
     const eventId = crypto.randomUUID();
     attempt = { signature, body: { ...body, eventId } };
     if (!realWorker) attempt.body.issue = 'DEMO-' + eventId.slice(0, 8);
-    creationAttempts.set(formKey, attempt);
+    creationAttempts.set(attemptKey, attempt);
   }
   // A connection error does not prove that task creation failed. Reuse its event ID on retry.
   const result = await api(path, attempt.body);
-  creationAttempts.delete(formKey);
+  creationAttempts.delete(attemptKey);
   return result;
 }
 
@@ -492,9 +596,9 @@ function defectInstruction(defect) {
   return defect.suggestedInstruction || '排查此缺陷，核对复现步骤和预期结果。';
 }
 
-async function approveCodingDefect(defect, instruction, workspaceKind, mergeMode, criteria = '') {
+async function approveCodingDefect(defect, { instruction, workspaceKind, mergeMode, criteria, workerTypeId }) {
   return api(`/api/coding/defects/${encodeURIComponent(defect.issue)}/approve`,
-    { draftId: defect.draftId, instruction, workspaceKind, mergeMode, ...(criteria ? {criteria} : {}) });
+    { draftId: defect.draftId, instruction, workspaceKind, mergeMode, workerTypeId, ...(criteria ? {criteria} : {}) });
 }
 
 function batchSelectionStatus() {
@@ -513,6 +617,8 @@ function reviewDefect(defect) {
   $('coding-review-title').textContent = `#${defect.issue} ${defect.title}`;
   const meta = [`处理人 ID ${defect.assigneeId}`, ...defect.labels.map(label => label.name)];
   if (defect.closed) meta.unshift('CODING 已关闭');
+  const worker = defect.taskId && taskWorkerName(tasks.find(task => task.id === defect.taskId));
+  if (worker) meta.push(worker);
   $('coding-review-meta').textContent = meta.join(' · ');
   $('coding-review-close').textContent = actionable ? '取消' : '返回';
   $('coding-review-description').textContent = defect.description || '暂无描述';
@@ -527,7 +633,11 @@ function reviewDefect(defect) {
     : '此后台尚未启用 Docker worktree，当前可选独立 clone。';
   $('coding-merge-mode').value = 'review';
   $('coding-review-input').hidden = !actionable;
-  if (actionable) renderRepositoryList($('coding-repositories'), codingProject, true);
+  if (actionable) {
+    renderRepositoryList($('coding-repositories'), codingProject, true);
+    renderWorkerPicker('coding');
+    updateWorkerControls();
+  }
   $('coding-instruction').disabled = !actionable;
   $('coding-approve').hidden = !actionable;
   $('coding-open-task').hidden = !defect.taskId;
@@ -689,6 +799,8 @@ $('coding-batch-review-open').onclick = () => {
     return { defect, item, instruction, criteria, error };
   });
   $('coding-batch-title').textContent = `批量审批 ${defects.length} 项 CODING 缺陷`;
+  renderWorkerPicker('coding-batch');
+  updateWorkerControls();
   renderRepositoryList($('coding-batch-repositories'), codingProject, true);
   $('coding-batch-items').replaceChildren(...batchReviews.map(review => review.item));
   $('coding-batch-worktree-option').disabled = !worktreeAvailable;
@@ -704,22 +816,26 @@ $('coding-batch-review').addEventListener('cancel', event => {
 });
 $('coding-batch-form').onsubmit = async event => {
   event.preventDefault();
-  if (approvingBatch || !batchReviews.length) return;
+  if (approvingBatch || !batchReviews.length || workerIssue('coding-batch')) return;
   const blank = batchReviews.find(review => !review.instruction.value.trim());
   if (blank) {
     $('coding-batch-dialog-status').textContent = `请填写 #${blank.defect.issue} 的任务指令。`;
     blank.instruction.focus();
     return;
   }
-  const controls = [$('coding-batch-approve'), $('coding-batch-close'), $('coding-batch-workspace'),
+  const controls = [$('coding-batch-close'), $('coding-batch-workspace'),
     ...batchReviews.flatMap(review => [review.instruction, review.criteria])];
   approvingBatch = true;
+  updateWorkerControls();
   for (const control of controls) control.disabled = true;
   $('coding-batch-dialog-status').textContent = `正在提交 ${batchReviews.length} 项审批…`;
   const workspaceKind = $('coding-batch-workspace').value;
+  const workerTypeId = workerTypes ? $('coding-batch-worker').value : undefined;
   const results = await Promise.allSettled(batchReviews.map(({ defect, instruction, criteria, error }) => {
     error.textContent = '';
-    return approveCodingDefect(defect, instruction.value.trim(), workspaceKind, 'review', criteria.value.trim());
+    return approveCodingDefect(defect, {
+      instruction: instruction.value.trim(), workspaceKind, mergeMode: 'review', criteria: criteria.value.trim(), workerTypeId,
+    });
   }));
   batchReviews = batchReviews.filter(({ defect, error }, index) => {
     const result = results[index];
@@ -745,6 +861,7 @@ $('coding-batch-form').onsubmit = async event => {
   await refresh();
   renderCodingDefects(...codingState);
   approvingBatch = false;
+  updateWorkerControls();
   for (const control of controls) control.disabled = false;
 };
 $('coding-review-close').onclick = () => $('coding-review').close();
@@ -759,13 +876,16 @@ $('coding-review-form').onsubmit = async event => {
   event.preventDefault();
   const defect = reviewedDefect;
   const instruction = $('coding-instruction').value.trim();
-  if (!defect || defect.closed || defect.taskId || approvingDefect || !instruction) return;
+  if (!defect || defect.closed || defect.taskId || approvingDefect || !instruction || workerIssue('coding')) return;
   approvingDefect = true;
-  $('coding-approve').disabled = $('coding-review-close').disabled = $('coding-instruction').disabled = true;
+  updateWorkerControls();
+  $('coding-review-close').disabled = $('coding-instruction').disabled = true;
   $('coding-review-error').textContent = '';
   try {
-    const result = await approveCodingDefect(defect, instruction, $('coding-workspace-mode').value, $('coding-merge-mode').value,
-      $('coding-criteria').value.trim());
+    const result = await approveCodingDefect(defect, {
+      instruction, workspaceKind: $('coding-workspace-mode').value, mergeMode: $('coding-merge-mode').value,
+      criteria: $('coding-criteria').value.trim(), workerTypeId: workerTypes ? $('coding-worker').value : undefined,
+    });
     $('coding-review').close();
     await refresh();
     openTask(result.taskId);
@@ -773,11 +893,17 @@ $('coding-review-form').onsubmit = async event => {
     $('coding-review-error').textContent = error.message;
   } finally {
     approvingDefect = false;
-    $('coding-approve').disabled = $('coding-review-close').disabled = $('coding-instruction').disabled = false;
+    updateWorkerControls();
+    $('coding-review-close').disabled = $('coding-instruction').disabled = false;
   }
 };
 
 let recentSnapshot, recentView = '';
+function taskWorkerName(task) {
+  if (!task || task.workerTypeId === 'demo') return '';
+  return task.workerTypeName || task.workerTypeId || '';
+}
+
 function taskSummary(task) {
   const status=task.status;
   const base={status, label:labels[status] ?? status, group:status};
@@ -835,7 +961,7 @@ function renderRecent() {
     }
     return {
       id: task.id, source: sourceKey(task.source), title: task.title, issue: task.issue, ...taskSummary(task),
-      at: lastActivity(task),
+      at: lastActivity(task), worker: taskWorkerName(task),
       excerpt: summary || last?.text?.slice(0, 160).replace(/\s+/g, ' ').trim() || '',
     };
   }).reverse().sort((a, b) => b.at - a.at);
@@ -857,6 +983,7 @@ function renderRecent() {
     copy.append(node('span', task.title, 'recent-title'));
     const meta = node('span', '', 'inbox-row-meta');
     if (task.source) meta.append(node('span', sourceName(task.source), 'channel-label'));
+    if (task.worker) meta.append(node('span', task.worker, 'inbox-ref'));
     if (task.issue) meta.append(node('span', task.issue, 'inbox-ref'));
     if (task.excerpt && task.excerpt !== task.title) meta.append(node('span', task.excerpt, 'recent-excerpt'));
     copy.append(meta);
@@ -959,7 +1086,8 @@ function renderList() {
   const matching = [...tasks].reverse().filter(task =>
     [task.title, task.issue, sourceName(sourceKey(task.source))].some(value => String(value ?? '').toLowerCase().includes(query))
   ).sort((a,b)=>lastActivity(b)-lastActivity(a))
-    .map(task => ({ id:task.id, source: sourceKey(task.source), issue:task.issue, title:task.title, ...taskSummary(task) }));
+    .map(task => ({ id:task.id, source: sourceKey(task.source), issue:task.issue, title:task.title,
+      worker: taskWorkerName(task), ...taskSummary(task) }));
   const matches = (status, filter) => !filter || (filter === 'active'
     ? ['queued', 'running', 'waiting', 'active'].includes(status) : status === filter);
   const rows = matching.filter(task => matches(task.group, taskFilter));
@@ -985,7 +1113,13 @@ function renderList() {
     card.type = 'button';
     card.dataset.task = task.id;
     if (task.id === selected) card.setAttribute('aria-current', 'true');
-    card.append(node('b', task.title), node('span', task.label, 'badge ' + task.status));
+    const badge = node('span', task.label, 'badge ' + task.status);
+    card.append(node('b', task.title));
+    if (task.worker) {
+      const meta = node('span', '', 'task-meta');
+      meta.append(badge, node('small', task.worker));
+      card.append(meta);
+    } else card.append(badge);
     card.onpointerenter = event => {
       if (event.pointerType === 'touch') return;
       if (tooltipCard === card) return clearTimeout(tooltipTimer);
@@ -1498,11 +1632,14 @@ function renderSession(task) {
   $('thread-id').textContent = task.threadId ?? '';
   $('session-test').hidden = preview;
   const router = runtimeMode === 'live' && ({ local: '程序分派', coding: 'DeepSeek Router' })[task.source];
+  const worker = taskWorkerName(task);
+  const legacyMode = router ? router + ' · Codex Worker' : $('mode').textContent;
   const fields = [
     ['任务来源', [sourceName(sourceKey(task.source)),task.issue].filter(Boolean).join(' · ')],
     ['任务状态', $('status').textContent],
     ['对话轮数', task.messages.filter(m => m.role === 'user').length + ' 轮'],
-    ['执行方式', router ? router + ' · Codex Worker' : $('mode').textContent],
+    ['Worker 类型', worker],
+    ['执行方式', worker ? router : legacyMode],
     ['任务仓库', task.repositories?.map(r=>r.repoId).join('、')],
     ['测试进度', !preview && $('chat-test-status').textContent],
   ];
@@ -1537,8 +1674,8 @@ function render() {
   $('status').textContent = waitingWorkspace ? '等待工作区' : summary?.label ?? '';
   $('empty').hidden = Boolean(task?.messages.length);
   $('empty-title').textContent = task ? '等待第一条消息' : '还没有任务对话';
-  $('empty-description').textContent = task ? '' : !canCreate ? '接入的任务会显示在任务列表中。' : usesCodexWorker() ? '选择仓库项目，创建本地 Codex 任务。' : '创建一项演示任务，开始与 SA 对话。';
-  $('empty-create').textContent = usesCodexWorker() ? '＋ 创建本地任务' : '＋ 创建演示任务';
+  $('empty-description').textContent = task ? '' : !canCreate ? '接入的任务会显示在任务列表中。' : usesRealWorker() ? '选择仓库项目，创建本地任务。' : '创建一项演示任务，开始与 SA 对话。';
+  $('empty-create').textContent = usesRealWorker() ? '＋ 创建本地任务' : '＋ 创建演示任务';
   $('empty-create').hidden = Boolean(task) || !canCreate;
   const pausedQuestion = task?.status === 'paused' && task.questionId;
   const awaiting = task?.status === 'waiting' || pausedQuestion;
@@ -1612,14 +1749,14 @@ async function refresh() {
     traceAvailable = data.trace?.enabled === true && data.trace?.state !== 'unavailable';
     const modeChanged = runtimeMode !== data.mode;
     runtimeMode = data.mode;
-    const realWorker = usesCodexWorker();
+    const realWorker = usesRealWorker();
     for (const tab of ['plans', 'resources']) {
       $('rail-' + tab).hidden = $('home-' + tab).hidden = !realWorker;
     }
     renderLocalProjects(data.localProjects ?? []);
-    $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', worker: '真实 Codex Worker · 使用已授权订阅', live: 'live · 按来源分派 · Codex Worker', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
+    $('mode').textContent = { preview: '本地模拟 · 示例信源', demo: '演示模式 · 模拟 Agent', worker: '本地任务 · Worker 设置', live: 'live · 按来源分派 · Worker 设置', codex: 'Node.js 原型 · Codex' }[data.mode] ?? data.mode;
     canCreate = ['preview', 'demo'].includes(runtimeMode) || (realWorker && data.canCreateLocalTask === true && localProjects.length > 0);
-    $('start-mode').textContent = realWorker ? '本地任务 · 直接交给 Codex · 使用订阅额度' : canCreate ? '演示任务' : '信源任务';
+    if (!realWorker) $('start-mode').textContent = canCreate ? '演示任务' : '信源任务';
     $('start-form').hidden = !canCreate;
     $('new-task').hidden = $('create-shortcut').hidden = !canCreate;
     $('start-notice').hidden = canCreate || Array.isArray(data.codingDefects) || (!realWorker && tasks.length > 0);
@@ -1634,15 +1771,14 @@ async function refresh() {
     $('start-project').disabled = $('create-project').disabled = !realWorker || !canCreate || creating;
     $('create-project').required = realWorker;
     $('create-title').textContent = realWorker ? '创建本地任务' : '创建演示任务';
-    $('create-hint').textContent = realWorker ? '直接交给 Codex Worker，使用订阅额度。此任务不会关联 CODING 缺陷。' : '使用本地模拟数据验证问答流程。';
+    if (!realWorker) $('create-hint').textContent = '使用本地模拟数据验证问答流程。';
     if (modeChanged && realWorker) {
       $('create-form').elements.title.defaultValue = '';
       $('create-form').elements.title.placeholder = '简述本次任务目标';
       $('task-instruction').defaultValue = '';
       $('task-instruction').placeholder = '描述问题、预期结果和允许修改的范围';
     }
-    $('create-form').querySelector('[type=submit]').disabled = !canCreate || creating;
-    updateStartSend();
+    renderWorkerTypes(data);
     $('source').textContent = data.source;
     $('scan').textContent = data.lastScan ? `最近扫描 · ${new Date(data.lastScan).toLocaleString()}` : '';
     $('router-settings').hidden = typeof data.routerThinking !== 'boolean';
@@ -1832,9 +1968,11 @@ function openCreateForm() {
   }
   $('task-criteria').value = $('start-criteria').value;
   $('task-criteria-details').open = !!$('task-criteria').value.trim();
-  if (usesCodexWorker()) {
+  if (usesRealWorker()) {
     $('create-project').value = $('start-project').value;
     renderProjectRepositories('create');
+    renderWorkerPicker('create', $('start-worker').value);
+    updateWorkerControls();
   }
   $('create').showModal();
 }
@@ -1867,7 +2005,9 @@ function browseTasks() {
   ($('tasks').querySelector('button') ?? $('new-task')).focus({ preventScroll: true });
 }
 function updateStartSend() {
-  $('start-send').disabled = !canCreate || creating || !$('start-text').value.trim();
+  $('start-worker').disabled = $('create-worker').disabled = !canCreate || creating;
+  $('create-submit').disabled = !canCreate || creating || !!workerIssue('create');
+  $('start-send').disabled = !canCreate || creating || !$('start-text').value.trim() || !!workerIssue('start');
   $('start-criteria').disabled = !canCreate || creating;
 }
 $('go-home').onclick = $('thread-home').onclick = showHome;
@@ -1915,6 +2055,11 @@ function showStartCriteria(open) {
   if (open) $('start-criteria').focus();
 }
 function clearStartDraft() {
+  if (workerTypes) {
+    renderWorkerPicker('start');
+    renderWorkerPicker('create');
+    updateWorkerControls();
+  }
   $('start-text').value = '';
   $('start-criteria').value = '';
   $('ac-count').textContent = '';
@@ -1962,17 +2107,15 @@ $('create-form').onsubmit = async event => {
   event.preventDefault();
   if (!canCreate || creating) return;
   const form = event.target;
-  const submit = form.querySelector('[type=submit]');
   creating = true;
-  submit.disabled = true;
   updateStartSend();
   try {
     const input = Object.fromEntries(new FormData(form));
     input.project = $('create-project').value;
     const result = await createTask(input, 'detail');
-    clearStartDraft();
     $('create').close();
     form.reset();
+    clearStartDraft();
     $('workbench').classList.remove('list-open');
     await refresh();
     if (result.taskId) openTask(result.taskId);
@@ -1980,7 +2123,6 @@ $('create-form').onsubmit = async event => {
     $('create-error').textContent = error.message;
   } finally {
     creating = false;
-    submit.disabled = !canCreate;
     updateStartSend();
   }
 };

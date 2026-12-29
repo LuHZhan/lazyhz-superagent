@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict
 
 from ..sources.trigger import Trigger
+from .delivery_dao import DeliveryDAO
 
 
 class EventDAO:
@@ -36,9 +37,14 @@ class EventDAO:
 
     @staticmethod
     def get_uncertain_delivery(db: sqlite3.Connection, task_id: str, session_id: str | None) -> sqlite3.Row | None:
-        return db.execute("""SELECT run_id,native_session,native_turn FROM events
+        event = db.execute("""SELECT run_id,native_session,native_turn FROM events
                            WHERE task_id=? AND state='uncertain' AND run_id IS NOT NULL
-                           AND native_session=? AND native_turn IS NOT NULL LIMIT 1""", (task_id, session_id)).fetchone()
+                           AND native_session=? LIMIT 1""", (task_id, session_id)).fetchone()
+        if not event or event["native_turn"] is not None:
+            return event
+        if DeliveryDAO.get_completed(db, task_id, event["run_id"], event["native_session"], None):
+            return event
+        return None
 
     @staticmethod
     def has_ready_events(db: sqlite3.Connection, task_id: str) -> bool:
@@ -123,9 +129,11 @@ class EventDAO:
         db.execute("UPDATE events SET task_id=? WHERE task_id=?", (target, draft))
 
     @staticmethod
-    def confirm_delivery(db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str) -> bool:
+    def confirm_delivery(db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str | None) -> bool:
+        if turn_id is None and not DeliveryDAO.get_completed(db, task_id, run_id, session_id, None):
+            return False
         changed = db.execute("""UPDATE events SET state='done' WHERE task_id=? AND run_id=?
-                             AND native_session=? AND native_turn=? AND state='uncertain'""",
+                             AND native_session=? AND native_turn IS ? AND state='uncertain'""",
                              (task_id, run_id, session_id, turn_id))
         return changed.rowcount == 1
 

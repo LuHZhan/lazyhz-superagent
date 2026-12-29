@@ -7,12 +7,14 @@ import logging
 import sqlite3
 import threading
 import traceback
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from time import monotonic
 
 from ..db import verification_dao as verification_records
 from ..db.attachment_dao import AttachmentDAO
 from ..db.conversation_dao import ConversationDAO
+from ..db.delivery_dao import DeliveryDAO
 from ..db.event_dao import EventDAO
 from ..db.issue_dao import IssueDAO
 from ..db.permission_dao import PermissionDAO
@@ -24,10 +26,12 @@ from ..db.workspace_dao import WorkspaceDAO
 from ..errors import BackendError
 from ..observability import safe_emit
 from ..repositories import RepositoryCatalog
-from ..routing.router import Router
+from ..routing.router import Router, RoutingDecision
 from ..sources.coding.inbox import approval_event
 from ..sources.trigger import Trigger
+from ..workers.catalog import DEFAULT_WORKER_TYPE_ID, WorkerTypeCatalog
 from ..workers.runtime import DeliveryUncertain, WorkerOutput
+from ..workers.tools import WorkerIdentity
 from ..workers.worker import Workers
 from .materials import LocalImage, TaskMaterials
 from .rules import can_follow_up, check_block_reason
@@ -41,6 +45,27 @@ class Run:
     task: dict
     event: Trigger
     text: str
+
+
+def _normalize_local_request(trigger: Trigger) -> Trigger:
+    """本地创建重试时，旧请求的缺省值与显式选择 Codex 等价。"""
+    if trigger.worker_type_id is None:
+        return replace(trigger, worker_type_id=DEFAULT_WORKER_TYPE_ID)
+    return trigger
+
+
+def _get_accepted_task_id(db: sqlite3.Connection, trigger: Trigger) -> str | None:
+    """返回重复请求的任务 ID，拒绝复用本地提交标识改写内容。"""
+    old = EventDAO.get_by_key(db, trigger.source_instance, trigger.event_id)
+    if old is None:
+        return None
+    if trigger.source == "local":
+        previous = Trigger(**json.loads(old["data"]))
+        if _normalize_local_request(previous) != _normalize_local_request(trigger):
+            raise ValueError("此请求已提交其他任务内容，请刷新后重新创建")
+    elif trigger.source == "localhost" and Trigger(**json.loads(old["data"])) != trigger:
+        raise ValueError("原问题已收到其他答复" if trigger.reply_to else "此后续指令的请求标识已使用")
+    return old["task_id"]
 
 
 def _get_block_reason(db: sqlite3.Connection, instance: str, issue: str, initial: bool = False) -> str | None:
@@ -64,13 +89,15 @@ def _get_block_reason(db: sqlite3.Connection, instance: str, issue: str, initial
 
 class TaskService:
     def __init__(self, store: Store, router: Router, workers: Workers,
-                 repositories: RepositoryCatalog | None = None, *, trace=None):
+                 repositories: RepositoryCatalog | None = None, *, trace=None,
+                 get_worker_types: Callable[[], WorkerTypeCatalog] = WorkerTypeCatalog.codex):
         self.store = store
         self.trace = trace
         self.timing = TaskTiming()
         self.router = router
         self.routers_by_source: dict[str, Router] = {}
         self.workers = workers
+        self.get_worker_types = get_worker_types
         self.workspaces = TaskWorkspaces(store, repositories)
         self.verification = None
         self.materials = TaskMaterials(store)
@@ -135,6 +162,8 @@ class TaskService:
                     trigger.actor_id, trigger.content)):
             raise ValueError("事件缺少身份、来源或正文")
         is_local = trigger.source == "localhost"
+        if is_local and trigger.worker_type_id is not None:
+            raise ValueError("已有任务不能更换 Worker 类型")
         if uploads:
             if not is_local or trigger.attachments:
                 raise ValueError("图片上传只接受本地任务回复")
@@ -144,15 +173,19 @@ class TaskService:
         worker_input = trigger.content
         if trigger.workspace_kind not in (None, "clone", "worktree") or trigger.merge_mode not in ("review", "auto"):
             raise ValueError("工作区模式或 MR 交付方式无效")
+        # 读取本机授权可能需要文件锁。已受理请求直接返回，新请求在事务外读取授权。
+        if not is_local:
+            with self.store.transaction() as db:
+                previous_id = _get_accepted_task_id(db, trigger)
+            if previous_id is not None:
+                return previous_id
+            worker_types = self.get_worker_types()
         with self.store.transaction() as db:
-            old = EventDAO.get_by_key(db, trigger.source_instance, trigger.event_id)
-            if old:
-                if is_local and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
-                    raise ValueError("原问题已收到其他答复" if is_reply else "此后续指令的请求标识已使用")
-                if trigger.source == "local" and asdict(Trigger(**json.loads(old["data"]))) != asdict(trigger):
-                    raise ValueError("此请求已提交其他任务内容，请刷新后重新创建")
-                task_id = old["task_id"]
-            elif is_local:
+            # 授权读取期间可能有另一个请求先完成受理。
+            previous_id = _get_accepted_task_id(db, trigger)
+            if previous_id is not None:
+                return previous_id
+            if is_local:
                 task_id = self._reply(db, trigger) if is_reply else self._follow_up(db, trigger)
                 if is_reply:
                     worker_input = self._build_permission_reply_input(db, trigger, task_id)
@@ -160,13 +193,17 @@ class TaskService:
             else:
                 if trigger.task_id or trigger.reply_to:
                     raise ValueError("外部指令须由 Router 确定归属")
+                worker_type_id = worker_types.ensure_available(trigger.worker_type_id)
+                worker_type = worker_types.get(worker_type_id)
                 task_id = identifier()
                 blocked = _get_block_reason(db, trigger.source_instance, trigger.issue, initial=True)
                 if trigger.source == "coding" and trigger.event_id == approval_event(trigger.issue):
                     visible = IssueDAO.is_visible_in_inbox(db, trigger.source_instance, trigger.issue)
                     if blocked or not visible:
                         raise ValueError(blocked or "缺陷已离开当前监听范围，请刷新后查看")
-                TaskDAO.create(db, task_id, trigger, stage="skipped" if blocked else "route",
+                TaskDAO.create(db, task_id, trigger, worker_type_id=worker_type_id,
+                               worker_type_name=worker_type.name, worker_config_id=worker_type.config_id,
+                               stage="skipped" if blocked else "route",
                                status="paused" if blocked else "queued", error=blocked)
                 if trigger.criteria_draft:
                     if not isinstance(trigger.criteria_draft, str):
@@ -174,26 +211,24 @@ class TaskService:
                     items = [{"description": line.strip()} for line in trigger.criteria_draft.splitlines() if line.strip()]
                     verification_records.save_criteria_draft(db, task_id, items)
                 priority = 0
-            if not old:
-                if uploads:
-                    keys = self.materials.add_uploads(db, task_id, trigger.attachments, uploads)
-                else:
-                    keys = self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
-                message_id = self.store.add_message(db, task_id, "user", trigger.content)
-                if keys:
-                    ConversationDAO.link_attachments(db, message_id, keys)
-                ConversationDAO.link_thread(db, task_id, trigger.source_instance, trigger.thread_id)
-                EventDAO.append_ready(db, task_id, trigger, priority, worker_input)
-        if not old:
-            safe_emit(self.trace, f"task.{kind}", task_id=task_id,
-                      data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
-                            "sourceInstance": trigger.source_instance, "threadId": trigger.thread_id,
-                            "eventId": trigger.event_id, "questionId": trigger.reply_to, "receivedAt": received_at})
-            if is_reply:
-                self.timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
-            self.timing.observe(self.store, self.trace, task_id, reason=kind)
-            if not is_local or is_reply:
-                self.route_ready.set()
+            if uploads:
+                keys = self.materials.add_uploads(db, task_id, trigger.attachments, uploads)
+            else:
+                keys = self.materials.add(db, task_id, trigger.source_instance, trigger.attachments)
+            message_id = self.store.add_message(db, task_id, "user", trigger.content)
+            if keys:
+                ConversationDAO.link_attachments(db, message_id, keys)
+            ConversationDAO.link_thread(db, task_id, trigger.source_instance, trigger.thread_id)
+            EventDAO.append_ready(db, task_id, trigger, priority, worker_input)
+        safe_emit(self.trace, f"task.{kind}", task_id=task_id,
+                  data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
+                        "sourceInstance": trigger.source_instance, "threadId": trigger.thread_id,
+                        "eventId": trigger.event_id, "questionId": trigger.reply_to, "receivedAt": received_at})
+        if is_reply:
+            self.timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
+        self.timing.observe(self.store, self.trace, task_id, reason=kind)
+        if not is_local or is_reply:
+            self.route_ready.set()
         return task_id
 
     @staticmethod
@@ -257,6 +292,7 @@ class TaskService:
                 messages = ConversationDAO.list_messages(db, task_id)
                 request = replace(original, content="\n".join(m["role"] + "：" + m["text"] for m in messages))
             candidates = TaskDAO.list_routing_candidates(db, task_id, original)
+            draft = TaskDAO.get_by_id(db, task_id)
         router = self.routers_by_source.get(original.source, self.router)
         started = monotonic()
         routing_id = identifier()
@@ -276,6 +312,9 @@ class TaskService:
                 raise ValueError("Router 返回了不在候选范围内的任务")
             if decision.action == "clarify" and not decision.summary.strip():
                 raise ValueError("Router 缺少需要澄清的问题")
+            if decision.action == "new":
+                # Router 可能等待过澄清或配置重载，在事务外重新核对待委派的配置。
+                self.get_worker_types().get_bound(draft["worker_type_id"], draft["worker_config_id"])
         except Exception as error:  # noqa: BLE001 - Router failures become durable task failures.
             with self.store.transaction() as db:
                 TaskDAO.mark_routing_failed(db, task_id, str(error))
@@ -286,6 +325,20 @@ class TaskService:
         target = task_id
         with self.store.transaction() as db:
             row = TaskDAO.get_by_id(db, task_id)
+            if decision.action == "existing" and original.worker_type_id is not None:
+                existing = TaskDAO.get_by_id(db, decision.task_id)
+                different_type = existing["worker_type_id"] != row["worker_type_id"]
+                different_config = (existing["worker_config_id"] is not None and row["worker_config_id"] is not None
+                                    and existing["worker_config_id"] != row["worker_config_id"])
+                if different_type or different_config:
+                    difference = (f"与你选择的 {row['worker_type_id']} 不同" if different_type
+                                  else "与本次选择的执行配置不同")
+                    decision = RoutingDecision(
+                        "clarify", None,
+                        f"已有任务「{existing['title']}」使用 {existing['worker_type_id']}，"
+                        f"{difference}。是否独立新建任务？"
+                        "如需沿用原类型，请在已有任务中补充指令。",
+                    )
             if row["status"] != "queued":
                 applied = False
             elif decision.action == "clarify":
@@ -366,15 +419,25 @@ class TaskService:
             event = EventDAO.get_uncertain_delivery(db, task_id, task["session_id"])
             if not event:
                 return False
+            receipt = DeliveryDAO.get_completed(db, task_id, event["run_id"],
+                                                event["native_session"], event["native_turn"])
             snapshot = build_task_view(db, task)
             self.workspaces.worker_context(task, snapshot, db)
-        output = self.workers.get(snapshot).recover(snapshot, event["native_session"], event["native_turn"])
+        if receipt is not None:
+            output = WorkerOutput(**json.loads(receipt))
+        elif event["native_turn"]:
+            output = self.workers.get(snapshot).recover(snapshot, event["native_session"], event["native_turn"])
+        else:
+            return False
         if output is None:
             return False
         self._validate_output(output)
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
             if task["status"] != "uncertain" or task["session_id"] != event["native_session"]:
+                return False
+            if receipt is not None and receipt != DeliveryDAO.get_completed(
+                    db, task_id, event["run_id"], event["native_session"], event["native_turn"]):
                 return False
             if not EventDAO.confirm_delivery(
                 db, task_id, event["run_id"], event["native_session"], event["native_turn"]
@@ -453,17 +516,27 @@ class TaskService:
             batch = PermissionDAO.get_uncertain_batch(db, task_id)
             if batch is None:
                 return None
-            if not batch["native_session"] or not batch["native_turn"]:
+            if not batch["native_session"]:
                 return False
             batch = dict(batch)
+            receipt = DeliveryDAO.get_completed(db, task_id, batch["run_id"], batch["native_session"],
+                                                batch["native_turn"], batch["id"])
             snapshot = build_task_view(db, task)
-        value = self.workers.get(snapshot).read_permissions(snapshot, batch["native_session"], batch["native_turn"])
+        if receipt is not None:
+            value = json.loads(receipt)
+        elif batch["native_turn"]:
+            value = self.workers.get(snapshot).read_permissions(snapshot, batch["native_session"], batch["native_turn"])
+        else:
+            return False
         if value is None:
             return False
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
             latest = PermissionDAO.get_batch(db, batch["id"])
-            if task["status"] != "uncertain" or latest["state"] != "uncertain":
+            if task["status"] != "uncertain" or latest is None or dict(latest) != batch:
+                return False
+            if receipt is not None and receipt != DeliveryDAO.get_completed(
+                    db, task_id, batch["run_id"], batch["native_session"], batch["native_turn"], batch["id"]):
                 return False
             question = self.workspaces.permissions.apply(db, task, batch, value)
             EventDAO.set_run_state(db, task_id, batch["run_id"], "done" if question else "ready",
@@ -604,8 +677,11 @@ class TaskService:
                 TaskDAO.release_run(db, row["id"])
                 return False
             try:
+                # 已受理的任务可能在等待期间被禁用，准备工作区之前也要检查。
+                if self.workers.ensure_active:
+                    self.workers.ensure_active(WorkerIdentity.from_task(run.task))
                 batch = self.workspaces.permissions.begin(db, row, run.id)
-            except ValueError as error:
+            except (BackendError, ValueError) as error:
                 EventDAO.set_run_state(db, row["id"], run.id, "ready")
                 TaskDAO.end_run(db, row["id"], status="failed", error=f"权限解析未发送：{error}")
                 return False
@@ -634,8 +710,7 @@ class TaskService:
             interpreter = self.workers.get(run.task).interpret_permissions
             # The execution session/history and BUG description are intentionally
             # absent from context. The runtime only uses task for identity binding.
-            identity = {key: run.task[key] for key in ("id", "workerId", "assignmentId")}
-            value = interpreter(identity, json.loads(batch["context"]), save_permission)
+            value = interpreter(run.task, json.loads(batch["context"]), save_permission)
             completed = True
             with self.store.transaction() as db:
                 row = TaskDAO.get_by_id(db, run.task["id"])
@@ -665,7 +740,12 @@ class TaskService:
                 task = TaskDAO.get_by_id(db, run.task["id"])
                 if current["state"] == "applied":
                     raise
-                uncertain = not completed and (current["native_session"] is not None or isinstance(error, DeliveryUncertain))
+                # ACP 已封存的终态可用于核对。业务事务回滚后不能重新投递同一权限批次。
+                confirmed = completed and current["native_session"] is not None and DeliveryDAO.get_completed(
+                    db, run.task["id"], run.id, current["native_session"], current["native_turn"], batch["id"]
+                ) is not None
+                uncertain = confirmed or (not completed and (
+                    current["native_session"] is not None or isinstance(error, DeliveryUncertain)))
                 detail = str(error) if isinstance(error, BackendError) else f"权限意图结果无法通过校验（{type(error).__name__}）"
                 PermissionDAO.record_batch_error(db, batch["id"], "uncertain" if uncertain else "failed", detail)
                 EventDAO.set_run_state(db, run.task["id"], run.id, "uncertain" if uncertain else "ready")

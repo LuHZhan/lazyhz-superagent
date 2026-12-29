@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     issue TEXT NOT NULL, title TEXT NOT NULL, instruction TEXT NOT NULL, description TEXT NOT NULL,
     stage TEXT NOT NULL, status TEXT NOT NULL, worker_id TEXT, assignment_id TEXT,
     session_id TEXT, question_id TEXT, run_id TEXT, error TEXT, hold_reason TEXT,
-    workspace_kind TEXT, merge_mode TEXT NOT NULL DEFAULT 'review'
+    workspace_kind TEXT, merge_mode TEXT NOT NULL DEFAULT 'review',
+    worker_type_id TEXT NOT NULL DEFAULT 'codex',
+    worker_type_name TEXT, worker_config_id TEXT
 );
 CREATE INDEX IF NOT EXISTS tasks_awaiting_router ON tasks(stage,status)
 WHERE stage='route' AND status='queued';
@@ -110,6 +112,20 @@ CREATE TABLE IF NOT EXISTS permission_batches (
     question_id TEXT, error TEXT
 );
 CREATE INDEX IF NOT EXISTS permission_batches_by_task ON permission_batches(task_id,state);
+CREATE TABLE IF NOT EXISTS acp_sessions (
+    worker_type_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES tasks(id), worker_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
+    PRIMARY KEY(worker_type_id,session_id)
+);
+CREATE TABLE IF NOT EXISTS worker_deliveries (
+    task_id TEXT NOT NULL REFERENCES tasks(id), run_id TEXT NOT NULL,
+    worker_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
+    worker_type_id TEXT NOT NULL, config_id TEXT NOT NULL,
+    phase TEXT NOT NULL CHECK(phase IN ('work','permission')),
+    batch_id TEXT REFERENCES permission_batches(id), session_id TEXT NOT NULL,
+    proposal TEXT, completed INTEGER NOT NULL DEFAULT 0, native_turn TEXT,
+    PRIMARY KEY(task_id,run_id,phase)
+);
 CREATE TABLE IF NOT EXISTS task_attachments (
     id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
     source_instance TEXT NOT NULL, reference_key TEXT NOT NULL, reference TEXT NOT NULL,
@@ -147,7 +163,7 @@ class Store:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
                 raise ValueError("无法识别此 SA 数据库版本")
             with self.transaction() as db:
                 # 在脚本内显式开启事务，让建表、迁移和版本号更新一起提交或回滚。
@@ -163,6 +179,12 @@ class Store:
                     db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
                 if "merge_mode" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN merge_mode TEXT NOT NULL DEFAULT 'review'")
+                if "worker_type_id" not in task_columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN worker_type_id TEXT NOT NULL DEFAULT 'codex'")
+                    db.execute("UPDATE tasks SET worker_type_id='demo' WHERE source='demo'")
+                if "worker_config_id" not in task_columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN worker_config_id TEXT")
+                    db.execute("ALTER TABLE tasks ADD COLUMN worker_type_name TEXT")
                 columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_requests)")}
                 for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
                                          ("granted_access", "TEXT"),
@@ -178,7 +200,7 @@ class Store:
                     if name not in permission_columns:
                         db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
                         db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("PRAGMA user_version=8")
+                db.execute("PRAGMA user_version=10")
                 recover_steps(db, now())
                 recover_claims(db)
         except BaseException:

@@ -200,6 +200,154 @@ test('live session details retain the complete local reference and show the rout
   }
 });
 
+function workerWorkbench() {
+  const { run, get } = workbench();
+  run(`runtimeMode = 'live'; canCreate = true;
+    renderLocalProjects([{id:'app',repositories:[]}]);
+    const codex = {id:'codex',name:'Codex',available:true};
+    const other = {id:'other',name:'Other Agent',available:true};
+    const catalog = {defaultWorkerTypeId:'codex',workerTypes:[other,codex]};
+    renderWorkerTypes(catalog);`);
+  const choose = (prefix, id) => {
+    const select = get(prefix + '-worker');
+    select.value = id;
+    select.onchange();
+  };
+  return { run, get, choose };
+}
+
+test('本地任务在快速和详情表单共享类型及重试标识，改选后更新标识，成功后恢复 Codex', async () => {
+  const { run, get, choose } = workerWorkbench();
+  run(`const calls = [];
+    crypto.randomUUID = () => 'event-' + calls.length;
+    api = async (path,body) => {
+      calls.push(body);
+      if (calls.length < 3) throw new Error('连接中断');
+      return {taskId:'new'};
+    };
+    refresh = async () => {}; openTask = () => {};
+    FormData = function(form) { return [['title', form.elements.title.value], ['instruction', $('task-instruction').value]]; };`);
+  const start = get('start-worker');
+  assert.equal(start.value, 'codex');
+  assert.match(start.children[1].textContent, /Codex.*默认/);
+  get('start-text').value = '排查';
+  const submit = { preventDefault() {}, target:get('create-form') };
+  await get('start-form').onsubmit(submit);
+  assert.equal(run('calls[0].workerTypeId'), 'codex');
+  get('start-details').onclick();
+  await get('create-form').onsubmit(submit);
+  assert.equal(run('calls[0].eventId === calls[1].eventId'), true);
+  assert.equal(get('create').open, true);
+  choose('create', 'other');
+  get('cancel').onclick();
+  assert.equal(start.value, 'other');
+  assert.doesNotMatch(get('start-mode').textContent, /Codex|订阅/);
+  get('start-details').onclick();
+  assert.equal(get('create-worker').value, 'other');
+  await get('create-form').onsubmit(submit);
+  assert.equal(run('calls[2].workerTypeId'), 'other');
+  assert.notEqual(run('calls[2].eventId'), run('calls[0].eventId'));
+  assert.equal(start.value, 'codex');
+  assert.equal(get('create').open, false);
+});
+
+test('目录重载失败保留原选择，禁用或删除类型时提示原因且不会自动改选', async () => {
+  const { run, get, choose } = workerWorkbench();
+  get('start-text').value = '保留草稿';
+  run(`const paths = [];
+    let fail = true;
+    const next = {defaultWorkerTypeId:'codex',workerTypes:[{...codex,available:false,reason:'尚未登录'},other]};
+    render = () => {};
+    api = async (path, body) => {
+      paths.push([path, body]);
+      if (fail) throw new Error('配置无效');
+      if (path === '/api/state') return {...next,mode:'live',tasks:[],canCreateLocalTask:true,localProjects};
+      return next;
+    };`);
+  await get('reload-worker-types').onclick();
+  assert.equal(get('worker-settings-status').textContent, '配置无效');
+  assert.equal(get('start-worker').children[1].disabled, false);
+  run('fail = false');
+  await get('reload-worker-types').onclick();
+  assert.deepEqual(JSON.parse(run('JSON.stringify(paths.slice(1))')), [['/api/worker-types/reload',{}],['/api/state',null]]);
+  assert.equal(get('start-worker').value, 'codex');
+  assert.equal(get('start-worker').children[0].disabled, true);
+  assert.match(get('start-worker-error').textContent, /尚未登录/);
+  assert.equal(get('start-send').disabled, true);
+  choose('start', 'other');
+  assert.equal(get('start-send').disabled, false);
+  get('start-details').onclick();
+  assert.equal(get('create-worker').value, 'other');
+  run('renderWorkerTypes({...catalog,workerTypes:[codex]})');
+  assert.equal(get('start-text').value, '保留草稿');
+  assert.equal(get('create-worker').value, 'other');
+  assert.match(get('create-worker-error').textContent, /移除/);
+  assert.equal(get('create-submit').disabled, true);
+  await assert.rejects(run("createTask({project:'app'}, 'detail')"), /移除/);
+  choose('create', 'codex');
+  assert.equal(get('create-submit').disabled, false);
+  assert.equal(get('start-worker').value, 'codex');
+});
+
+test('CODING 单项审批独立默认 Codex，失败保留选择，任务信息按已保存的类型展示', async () => {
+  const { run, get, choose } = workerWorkbench();
+  choose('start', 'other');
+  run(`const calls = [];
+    const defect = {issue:'21',title:'审批',labels:[]};
+    api = async (path, body) => {
+      calls.push(body);
+      if (calls.length === 1) throw new Error('审批失败');
+      return {taskId:'original'};
+    };
+    refresh = async () => {}; openTask = () => {};
+    reviewDefect(defect);`);
+  assert.equal(get('coding-worker').value, 'codex');
+  choose('coding', 'other');
+  const submit = () => get('coding-review-form').onsubmit({ preventDefault() {} });
+  await submit();
+  assert.equal(get('coding-worker').value, 'other');
+  assert.equal(get('coding-review').open, true);
+  run('renderWorkerTypes({...catalog,workerTypes:[codex]})');
+  assert.equal(get('coding-approve').disabled, true);
+  await submit();
+  assert.equal(run('calls.length'), 1);
+  run('renderWorkerTypes(catalog)');
+  await submit();
+  assert.deepEqual(Array.from(run('calls.map(body => body.workerTypeId)')), ['other','other']);
+  run(`reviewDefect(defect);
+    tasks = [{id:'original',source:'coding',status:'running',messages:[],workerTypeId:'saved',workerTypeName:'Saved Worker'}];
+    renderList(); renderRecent(); renderSession(tasks[0]);`);
+  assert.equal(get('coding-worker').value, 'codex');
+  assert.match(JSON.stringify(get('tasks').children), /Saved Worker/);
+  assert.match(JSON.stringify(get('recent-tasks').children), /Saved Worker/);
+  const fields = get('session-details').children.map(item => item.textContent);
+  assert.ok(fields.includes('Saved Worker'));
+  assert.ok(fields.includes('DeepSeek Router'));
+  assert.doesNotMatch(fields.join(' '), /Codex/);
+});
+
+test('已选择类型后轮询丢失目录不会按默认类型提交，Demo 仍沿用演示接口', async () => {
+  const { run, get, choose } = workerWorkbench();
+  choose('start', 'other');
+  get('start-text').value = '核对';
+  run(`const requests = [];
+    api = async (path, body) => requests.push({path, body});
+    renderWorkerTypes({});`);
+  assert.equal(get('start-worker').value, 'other');
+  assert.equal(get('start-send').disabled, true);
+  await assert.rejects(run("createTask({project:'app'},'start')"), /移除/);
+  run('renderWorkerTypes(catalog)');
+  assert.equal(get('start-worker').value, 'other');
+  assert.equal(get('start-send').disabled, false);
+  await run(`runtimeMode = 'demo';
+    renderWorkerTypes({defaultWorkerTypeId:'demo',workerTypes:[{id:'demo',name:'Demo',available:true}]});
+    createTask({title:'演示',instruction:'核对'},'start')`);
+  assert.equal(get('start-worker-field').hidden, true);
+  assert.equal(get('worker-settings').hidden, true);
+  assert.equal(run("requests.length === 1 && requests[0].path === '/api/demo'"), true);
+  assert.equal(run("'workerTypeId' in requests[0].body"), false);
+});
+
 test('sidebar New opens the ordinary task form and cancelling keeps the current tab', () => {
   const { get, run } = workbench();
   run("selected = 'original'; canCreate = true; runtimeMode = 'worker'; renderLocalProjects([{id:'app', repositories:[]}])");
@@ -455,7 +603,7 @@ test('CODING defects are listed without starting work until the approval form is
 });
 
 test('batch approval starts every confirmed defect concurrently and retries only failures', async () => {
-  const { run, get } = workbench();
+  const { run, get, choose } = workerWorkbench();
   run(`const requests = [];
     api = (path, body) => new Promise((resolve, reject) => requests.push({path, body, resolve, reject}));
     refresh = async () => {};
@@ -476,6 +624,8 @@ test('batch approval starts every confirmed defect concurrently and retries only
   assert.equal(get('coding-select-all').indeterminate, false);
   get('coding-batch-review-open').onclick();
   assert.equal(get('coding-batch-review').open, true);
+  assert.equal(get('coding-batch-worker').value, 'codex');
+  choose('coding-batch', 'other');
   assert.equal(get('coding-batch-repositories').children[0].textContent, '项目 novel · 1 个仓库');
   assert.equal(get('coding-batch-repositories').children[1].children[0].children[2].textContent, '网页');
   assert.equal(run('requests.length'), 0);
@@ -487,10 +637,11 @@ test('batch approval starts every confirmed defect concurrently and retries only
   const submit = get('coding-batch-form').onsubmit;
   const pending = submit({ preventDefault() {} });
   assert.equal(get('coding-batch-approve').disabled, true);
+  assert.equal(get('coding-batch-worker').disabled, true);
   await submit({ preventDefault() {} });
   assert.deepEqual(JSON.parse(run('JSON.stringify(requests)')), [
-    { path: '/api/coding/defects/21/approve', body: { draftId: '321', instruction: '核对前端', workspaceKind: 'worktree', mergeMode: 'review' } },
-    { path: '/api/coding/defects/22/approve', body: { draftId: null, criteria: '弹层可关闭', instruction: '核对 App 并验证', workspaceKind: 'worktree', mergeMode: 'review' } },
+    { path: '/api/coding/defects/21/approve', body: { draftId: '321', instruction: '核对前端', workspaceKind: 'worktree', mergeMode: 'review', workerTypeId: 'other' } },
+    { path: '/api/coding/defects/22/approve', body: { draftId: null, criteria: '弹层可关闭', instruction: '核对 App 并验证', workspaceKind: 'worktree', mergeMode: 'review', workerTypeId: 'other' } },
   ]);
   run("requests[0].resolve({taskId:'t1'}); requests[1].reject(new Error('状态已变更'));");
   await pending;
@@ -499,9 +650,12 @@ test('batch approval starts every confirmed defect concurrently and retries only
   assert.equal(get('coding-batch-items').children[0].children[0].children[0].value, '核对 App 并验证');
   assert.match(get('coding-batch-dialog-status').textContent, /已提交 1 项.*失败 1 项/);
   assert.match(get('coding-batch-items').children[0].children[1].textContent, /状态已变更/);
+  assert.equal(get('coding-batch-worker').value, 'other');
+  assert.equal(get('coding-batch-worker').disabled, false);
   const retry = submit({ preventDefault() {} });
   assert.equal(run('requests.length'), 3);
   assert.equal(run('requests[2].path'), '/api/coding/defects/22/approve');
+  assert.equal(run('requests[2].body.workerTypeId'), 'other');
   run("requests[2].resolve({taskId:'t2'});");
   await retry;
   assert.equal(get('coding-batch-review').open, false);

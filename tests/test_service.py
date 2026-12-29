@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -15,6 +16,7 @@ from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.scheduler import Scheduler
 from sa.tasks.service import TaskService
+from sa.workers.catalog import WorkerType, WorkerTypeCatalog
 from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 from sa.workers.worker import Workers
@@ -137,6 +139,117 @@ class ServiceTest(unittest.TestCase):
         run = self.service.claim(True)
         self.assertEqual(run.task["id"], task_id)
         self.assertIsNone(self.service.claim(True))
+
+    def test_concurrent_local_retry_creates_one_task_after_checking_availability(self) -> None:
+        concurrent_checks = threading.Barrier(2, timeout=5)
+
+        def get_worker_types() -> WorkerTypeCatalog:
+            concurrent_checks.wait()
+            return WorkerTypeCatalog.codex()
+
+        self.service.get_worker_types = get_worker_types
+        implicit = replace(command(), source="local", source_instance="local:project")
+        explicit = replace(implicit, worker_type_id="codex")
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            task_ids = list(executor.map(self.service.accept, [implicit, explicit]))
+        self.assertEqual(task_ids[0], task_ids[1])
+        self.assertEqual(len(self.store.tasks()), 1)
+        self.assertEqual(len(self.store.tasks()[0]["messages"]), 1)
+
+    def test_worker_type_conflict_requires_clarification_before_transferring_context(self) -> None:
+        # 注入第二种可用的测试类型，只检查任务归属，不启动其他运行时。
+        catalog = WorkerTypeCatalog((WorkerTypeCatalog.codex().get("codex"), WorkerType("other", "Other", "demo")))
+        self.service.get_worker_types = lambda: catalog
+        target = self.route(replace(command("first"), worker_type_id="other"))
+        self.router.route.return_value = RoutingDecision("existing", target, "继续原任务")
+        before = self.store.tasks()[0]
+        self.assertEqual(before["workerTypeId"], "other")
+        draft = self.route(replace(command("explicit", text="单独的材料"), worker_type_id="codex"))
+        original, pending = self.store.tasks()
+        self.assertEqual(original, before)
+        self.assertEqual(pending["id"], draft)
+        self.assertEqual(pending["status"], "waiting")
+        self.assertIsNone(pending["workerId"])
+        self.assertIn("是否独立新建任务", pending["messages"][-1]["text"])
+        self.store.close()
+        self.open()
+        self.router.route.return_value = RoutingDecision("new", None, "独立处理")
+        self.assertEqual(self.route(reply(pending, "独立新建")), draft)
+        self.assertEqual(self.store.tasks()[1]["workerTypeId"], "codex")
+        self.router.route.return_value = RoutingDecision("existing", target, "继续原任务")
+        self.assertEqual(self.route(command("implicit", text="旧任务补充")), target)
+        self.assertEqual(self.store.tasks()[0]["workerTypeId"], "other")
+
+    def test_changed_account_requires_clarification_before_merging_explicit_choice(self) -> None:
+        codex = WorkerTypeCatalog.codex().get("codex")
+        self.service.get_worker_types = lambda: WorkerTypeCatalog((codex,))
+        target = self.route(command("first"))
+        before = self.store.tasks()[0]
+        self.router.route.return_value = RoutingDecision("existing", target, "继续处理")
+        changed = replace(codex, account_ref="other")
+        self.service.get_worker_types = lambda: WorkerTypeCatalog((changed,))
+        self.route(replace(command("second", text="新账号材料"), worker_type_id="codex"))
+        original, draft = self.store.tasks()
+        self.assertEqual(original, before)
+        self.assertEqual(draft["status"], "waiting")
+        self.assertIn("执行配置不同", draft["messages"][-1]["text"])
+
+    def test_clarification_rechecks_original_type_and_configuration_after_restart(self) -> None:
+        codex = WorkerTypeCatalog.codex().get("codex")
+        agent = WorkerType("other", "Other", "acp", isolation_verified=True)
+        catalog = WorkerTypeCatalog((codex, agent)).configured(codex, {"other": None})
+        self.service.get_worker_types = lambda: catalog
+        self.router.route.return_value = RoutingDecision("clarify", None, "独立处理吗？")
+        task_id = self.route(replace(command(), worker_type_id="other"))
+        pending, = self.store.tasks()
+        self.store.close()
+        self.open()
+        self.router.route.return_value = RoutingDecision("new", None, "新建")
+        self.route(reply(pending, "独立处理"))
+        failed, = self.store.tasks()
+        self.assertEqual((failed["workerTypeId"], failed["workerId"], failed["status"]), ("other", None, "failed"))
+        self.service.get_worker_types = lambda: catalog
+        self.service.retry(task_id)
+        self.assertTrue(self.service.route_next())
+        run = self.run_turn("result", "完成")
+        self.assertEqual(run.task["workerTypeId"], agent.id)
+        self.assertEqual(run.task["workerConfigId"], agent.config_id)
+
+    def test_v9_worker_without_fingerprint_resumes_existing_codex_session(self) -> None:
+        self.route(command())
+        self.run_turn("question", "哪个章节？")
+        before, = self.store.tasks()
+        with self.store.transaction() as db:
+            db.execute("ALTER TABLE tasks DROP COLUMN worker_config_id")
+            db.execute("ALTER TABLE tasks DROP COLUMN worker_type_name")
+            db.execute("DROP TABLE worker_deliveries")
+            db.execute("DROP TABLE acp_sessions")
+            db.execute("PRAGMA user_version=9")
+        self.store.close()
+        self.open()
+        current, = self.store.tasks()
+        self.assertIsNone(current["workerConfigId"])
+        self.route(reply(current, "第八章"))
+        run = self.run_turn("result", "完成")
+        for field in ("workerId", "workerTypeId", "assignmentId", "threadId"):
+            self.assertEqual(run.task[field], before[field])
+
+    def test_v8_worker_types_upgrade_preserves_existing_assignments(self) -> None:
+        self.route(command("real"))
+        self.service.get_worker_types = WorkerTypeCatalog.demo
+        self.route(replace(command("demo"), source="demo", source_instance="demo"))
+        before = self.store.tasks()
+        self.assertEqual([task["workerTypeId"] for task in before], ["codex", "demo"])
+        with self.store.transaction() as db:
+            db.execute("ALTER TABLE tasks DROP COLUMN worker_type_id")
+            db.execute("ALTER TABLE tasks DROP COLUMN worker_type_name")
+            db.execute("ALTER TABLE tasks DROP COLUMN worker_config_id")
+            db.execute("PRAGMA user_version=8")
+        self.store.close()
+        self.open()
+        for task in before:
+            task.update(workerConfigId=None, workerTypeName=None)
+        self.assertEqual(self.store.tasks(), before)
 
     def test_merge_rolls_back_transferred_history_if_alias_write_fails(self):
         """别名写入失败时保留草稿附件，重试成功后仅目标任务持有该附件。"""

@@ -114,6 +114,72 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
         return {"eventId": "local-first", "project": "acceptance", "title": "本地排查",
                 "instruction": "先确认复现步骤", **changes}
 
+    def test_reload_replaces_only_valid_catalog_and_never_starts_an_acp_agent(self) -> None:
+        config = self.root / ".sa" / "workers.toml"
+        reload_path = "/api/worker-types/reload"
+        with local_workbench(self.root) as (server, _, constructor, *_):
+            state = request(server, "/api/state")[1]
+            self.assertEqual(state["defaultWorkerTypeId"], "codex")
+            self.assertEqual(state["workerTypes"], [{"id": "codex", "name": "Codex", "available": True}])
+            config.write_text(
+                f'[types.claude]\nname="Claude Code"\nruntime="acp"\ncommand={json.dumps(str(self.root / "agent.exe"))}'
+                '\nargs=["private-argument"]\n', encoding="utf-8",
+            )
+            self.assertEqual(request(server, reload_path, {"path": "other.toml"})[0], 400)
+            self.assertEqual(request(server, reload_path, {}, {"Origin": "https://example.org"})[0], 403)
+            status, catalog = request(server, reload_path, {})
+            self.assertEqual(status, 200)
+            self.assertEqual(catalog["defaultWorkerTypeId"], "codex")
+            self.assertEqual(catalog["workerTypes"][1], {
+                "id": "claude", "name": "Claude Code", "available": False, "reason": "尚未确认 ACP Agent 的原生工具隔离",
+            })
+            config.write_text('[types.claude]\nname="broken"\nruntime="shell"', encoding="utf-8")
+            status, error = request(server, reload_path, {})
+            self.assertEqual(status, 400)
+            self.assertIn("types.claude.runtime", error["error"])
+            self.assertEqual(request(server, "/api/state")[1]["workerTypes"], catalog["workerTypes"])
+            status, error = request(server, "/api/tasks", self.payload(workerTypeId="claude"))
+            self.assertEqual(status, 400)
+            self.assertIn("ACP", error["error"])
+            config.unlink()
+            self.assertEqual(request(server, reload_path, {})[1]["workerTypes"], state["workerTypes"])
+            for choice in (None, False, 0, [], {}, "", " ", " codex", "claude", "demo", "CODEX"):
+                with self.subTest(choice=choice):
+                    self.assertEqual(request(server, "/api/tasks", self.payload(workerTypeId=choice))[0], 400)
+            for field in ("command", "args", "runtime", "credentials", "workerType"):
+                self.assertEqual(request(server, "/api/tasks", self.payload(**{field: "invalid"}))[0], 400)
+            self.assertEqual(server.app.store.tasks(), [])
+            constructor.assert_not_called()
+
+    def test_worker_type_retries_precede_auth_and_legacy_event_checks(self) -> None:
+        with local_workbench(self.root) as (server, worker, _, authentication, *_):
+            explicit = self.payload(workerTypeId="codex")
+            status, created = request(server, "/api/tasks", explicit)
+            self.assertEqual(status, 200)
+            task = await_task(server, "waiting", created["taskId"])
+            self.assertEqual((task["workerTypeId"], task["workerTypeName"]), ("codex", "Codex"))
+            self.assertEqual(request(server, "/api/tasks", self.payload()), (200, created))
+            with server.app.store.transaction() as db:
+                event = db.execute("SELECT data FROM events WHERE event_id='local-first'").fetchone()
+                self.assertEqual(json.loads(event["data"])["worker_type_id"], "codex")
+                db.execute("UPDATE events SET data=json_remove(data,'$.worker_type_id') WHERE event_id='local-first'")
+            authentication.return_value.status.return_value = {"authenticated": False}
+            state = request(server, "/api/state")[1]
+            self.assertFalse(state["workerTypes"][0]["available"])
+            authentication.return_value.status.reset_mock()
+            self.assertEqual(request(server, "/api/tasks", explicit), (200, created))
+            code, error = request(server, "/api/tasks", self.payload(workerTypeId="claude"))
+            self.assertEqual(code, 400)
+            self.assertIn("已提交其他任务内容", error["error"])
+            authentication.return_value.status.assert_not_called()
+            code, error = request(server, "/api/tasks", self.payload(eventId="second"))
+            self.assertEqual(code, 400)
+            self.assertEqual(error["error"], state["workerTypes"][0]["reason"])
+            reply = {"questionId": task["questionId"], "text": "继续", "workerTypeId": "codex"}
+            self.assertEqual(request(server, f"/api/tasks/{task['id']}/reply", reply)[0], 400)
+            self.assertEqual(len(worker.calls), 1)
+            self.assertEqual(len(server.app.store.tasks()), 1)
+
     def test_worker_mode_uses_isolated_codex_without_external_router_or_coding(self):
         with local_workbench(self.root) as (server, worker, constructor, authentication, deepseek, coding, docker):
             status, state = request(server, "/api/state")
@@ -263,7 +329,8 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             path = f"/api/tasks/{before['id']}/repository-decision"
             answer = {"questionId": before["questionId"], "decision": "approve"}
             self.assertEqual(request(server, path, answer)[0], 200)
-            done = await_task(server, "completed", before["id"])
+            # 这里通过真实 Git 准备临时仓库，Windows 并发运行时可能超过普通工作台的等待时间。
+            done = await_task(server, "completed", before["id"], timeout=30)
             self.assertEqual(done["threadId"], before["threadId"])
             self.assertEqual(done["repositories"][0]["status"], "ready")
             self.assertEqual(done["repositories"][0]["grantedAccess"], "write")

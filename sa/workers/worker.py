@@ -1,9 +1,9 @@
 """Execution Agent facade. Every Worker exclusively owns one runtime instance."""
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from copy import deepcopy
 from threading import Lock
-from typing import Callable
 
 from ..errors import BackendError
 from .runtime import WorkerRuntime
@@ -11,9 +11,11 @@ from .tools import BoundWorkerTools, WorkerIdentity, WorkerTools
 
 
 class Worker:
-    def __init__(self, identity: WorkerIdentity, runtime: WorkerRuntime):
+    def __init__(self, identity: WorkerIdentity, runtime: WorkerRuntime,
+                 ensure_active: Callable[[WorkerIdentity], None] | None = None):
         self.identity = identity
         self._runtime = runtime
+        self._ensure_active = ensure_active
         self._operation = Lock()
         self._lifecycle = Lock()
         self._closed = False
@@ -29,6 +31,8 @@ class Worker:
     @contextmanager
     def _using(self, task):
         self.identity.check(task)
+        if self._ensure_active:
+            self._ensure_active(self.identity)
         if not self._operation.acquire(blocking=False):
             raise BackendError("此 Worker 已有执行或恢复操作进行中")
         try:
@@ -101,14 +105,18 @@ RuntimeFactory = Callable[[WorkerIdentity, WorkerTools | None], WorkerRuntime]
 class Workers:
     """Application-owned registry; reconstructed identities come from durable task records."""
 
-    def __init__(self, factory: RuntimeFactory, tools: WorkerTools | None = None):
+    def __init__(self, factory: RuntimeFactory, tools: WorkerTools | None = None, *,
+                 ensure_active: Callable[[WorkerIdentity], None] | None = None):
         self.factory, self.tools = factory, tools
+        self.ensure_active = ensure_active
         self._workers: dict[str, Worker] = {}
         self._lock = Lock()
         self._closed = False
 
     def get(self, task: dict) -> Worker:
         identity = WorkerIdentity.from_task(task)
+        if self.ensure_active:
+            self.ensure_active(identity)
         with self._lock:
             if self._closed:
                 raise BackendError("Worker 管理器已关闭")
@@ -116,11 +124,11 @@ class Workers:
             if worker is not None:
                 worker.identity.check(task)
                 return worker
-            bound = BoundWorkerTools(identity, self.tools) if self.tools is not None else None
+            bound = BoundWorkerTools(identity, self.tools, self.ensure_active) if self.tools is not None else None
             runtime = self.factory(identity, bound)
             if any(worker._runtime is runtime for worker in self._workers.values()):
                 raise BackendError("不同 Worker 不能共享 Runtime 实例")
-            worker = Worker(identity, runtime)
+            worker = Worker(identity, runtime, self.ensure_active)
             self._workers[identity.worker_id] = worker
             return worker
 
@@ -139,7 +147,7 @@ class Workers:
         for worker in workers:
             try:
                 worker.close()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - 先关闭其余独立实例，再向调用方报告首个错误。
                 errors.append(error)
         if errors:
             raise errors[0]

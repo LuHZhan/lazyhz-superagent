@@ -282,7 +282,8 @@ class CodingSource:
         return str(issue.get("Name") or issue.get("Title") or f"BUG {code}")
 
     def approve(self, code: str, draft_id: str | None, instruction: str, *,
-                workspace_kind: str = "clone", merge_mode: str = "review", criteria_draft: str = "") -> str:
+                workspace_kind: str = "clone", merge_mode: str = "review", criteria_draft: str = "",
+                worker_type_id: str | None = None) -> str:
         if self.inbox is None:
             raise ValueError("当前信源未启用工作台审批")
         config = self._reload_accounts() if self._reload_accounts else self.config
@@ -293,6 +294,7 @@ class CodingSource:
         defect = defects[0]
         if defect["taskId"]:
             return defect["taskId"]
+        self.service.ensure_worker_type_available(worker_type_id)
         draft = self.inbox.draft(instance, code, draft_id)
         try:
             detail = self._issue_details(code)
@@ -314,6 +316,7 @@ class CodingSource:
             actor_id=config.author, content=instruction, description=description,
             attachments=attachments, labels=_labels(detail["Labels"]) if "Labels" in detail else defect["labels"],
             workspace_kind=workspace_kind, merge_mode=merge_mode, criteria_draft=criteria_draft,
+            worker_type_id=worker_type_id,
         ))
 
     def _observe_issue(self, config: CodingConfig, code: str, issue: dict) -> bool:

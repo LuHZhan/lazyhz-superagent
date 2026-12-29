@@ -46,8 +46,8 @@ def request(server, path, data=None, headers=None):
         client.close()
 
 
-def await_task(server, status, task_id=None):
-    until = time.monotonic() + 5
+def await_task(server, status, task_id=None, *, timeout=5):
+    until = time.monotonic() + timeout
     while time.monotonic() < until:
         code, data = request(server, "/api/state")
         if code != 200:
@@ -60,6 +60,17 @@ def await_task(server, status, task_id=None):
 
 
 class WorkbenchTest(unittest.TestCase):
+    def test_demo_worker_type_is_fixed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, workbench(Path(directory)) as server:
+            state = request(server, "/api/state")[1]
+            self.assertEqual(state["defaultWorkerTypeId"], "demo")
+            self.assertEqual(state["workerTypes"], [{"id": "demo", "name": "Demo", "available": True}])
+            data = {"issue": "10", "title": "演示", "instruction": "排查", "eventId": "demo"}
+            self.assertEqual(request(server, "/api/demo", data | {"workerTypeId": "codex"})[0], 400)
+            self.assertEqual(request(server, "/api/demo", data)[0], 200)
+            task = request(server, "/api/state")[1]["tasks"][0]
+            self.assertEqual((task["workerTypeId"], task["workerTypeName"]), ("demo", "Demo"))
+
     def test_verification_draft(self):
         """验收项和计划按任务隔离，浏览清单不会启动测试或补造验证结论。"""
         with tempfile.TemporaryDirectory() as directory, workbench(Path(directory)) as server:
