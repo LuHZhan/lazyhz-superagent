@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, Self, TypedDict
 
 from ..errors import BackendError
-from .runtime import WorkerBinding, WorkerInput, WorkerOutput
+from .runtime import WorkerAssignment, WorkerBinding, WorkerInput, WorkerOutput
 
 
 @dataclass(frozen=True)
@@ -64,14 +64,22 @@ class WorkerIdentity:
         """
         return WorkerBinding(id=self.task_id, workerId=self.worker_id, assignmentId=self.assignment_id)
 
-    def check(self, task: WorkerBinding) -> None:
+    def as_assignment(self) -> WorkerAssignment:
+        """为宿主定位原 Worker，保留类型及执行配置。
+
+        Returns:
+            可用于缓存命中和恢复校验的委派快照，不含执行会话和正文。
+        """
+        return WorkerAssignment(**self.as_binding(), workerTypeId=self.worker_type_id, workerConfigId=self.config_id)
+
+    def check(self, task: WorkerAssignment) -> None:
         """核对本次输入是否仍属于同一委派。
 
         Args:
             task: 当前工具调用携带的身份。
 
         Raises:
-            BackendError: 任务、执行者或委派不匹配。
+            BackendError: 任务、执行者、委派或执行配置不匹配。
         """
         if self != self.from_task(task):
             raise BackendError("Worker 身份与当前任务或委派不匹配")
@@ -117,6 +125,13 @@ class BoundWorkerTools:
 
     def __init__(self, identity: WorkerIdentity, host: WorkerTools,
                  ensure_active: Callable[[WorkerIdentity], None] | None = None) -> None:
+        """将工具限制在当前任务的委派内。
+
+        Args:
+            identity: 创建实例时核验的委派身份和配置。
+            host: 实际处理工具请求的宿主。
+            ensure_active: 可选的实时配置检查，列出或执行工具前调用。
+        """
         self.identity, self.host = identity, host
         self.ensure_active = ensure_active
 

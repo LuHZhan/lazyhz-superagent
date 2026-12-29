@@ -10,19 +10,26 @@ from ..errors import BackendError
 from .permissions import PermissionContext, PermissionResult
 from .runtime import (
     SessionRecorder,
-    WorkerBinding,
+    WorkerAssignment,
     WorkerInput,
     WorkerOutput,
     WorkerRuntime,
 )
 from .tools import BoundWorkerTools, WorkerIdentity, WorkerTools
 
-_Task = TypeVar("_Task", bound=WorkerBinding)
+_Task = TypeVar("_Task", bound=WorkerAssignment)
 
 
 class Worker:
     def __init__(self, identity: WorkerIdentity, runtime: WorkerRuntime,
                  ensure_active: Callable[[WorkerIdentity], None] | None = None) -> None:
+        """绑定单个执行实例，分开管理运行互斥和关闭状态。
+
+        Args:
+            identity: 任务当前的委派身份和执行配置。
+            runtime: 专属于此 Worker 的运行时。
+            ensure_active: 可选的实时配置校验，执行或恢复前调用。
+        """
         self.identity = identity
         self._runtime = runtime
         self._ensure_active = ensure_active
@@ -32,10 +39,12 @@ class Worker:
 
     @property
     def runtime_name(self) -> str:
+        """返回记录诊断事件所用的运行时类名。"""
         return type(self._runtime).__name__
 
     @property
     def auth_restart_required(self) -> bool:
+        """返回此运行时是否已因授权变化而需要重启。"""
         return getattr(self._runtime, "auth_restart_required", False) is True
 
     @contextmanager
@@ -96,6 +105,15 @@ class Worker:
         bound = expected
 
         def record(session_id: str, turn_id: str | None = None) -> None:
+            """保存回执后才在本次调用内确认会话身份。
+
+            Args:
+                session_id: 运行时报告的会话。
+                turn_id: 已确认的回合标识，只有会话时为空。
+
+            Raises:
+                BackendError: 会话标识无效或执行期间切换了会话。
+            """
             nonlocal bound
             if not isinstance(session_id, str) or not session_id.strip():
                 raise BackendError("未取得有效 Worker 会话标识")
@@ -148,7 +166,7 @@ class Worker:
             return confirm(snapshot, session_id, turn_id)
 
     def interpret_permissions(
-        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+        self, task: WorkerAssignment, context: PermissionContext, save_session: SessionRecorder,
     ) -> PermissionResult:
         """在独占操作期间隔离执行信息，并将授权上下文副本交给后端。
 
@@ -169,7 +187,7 @@ class Worker:
                 raise BackendError("此 Worker 尚不支持权限意图解析，工作区操作已暂停")
             return interpret(self.identity.as_binding(), deepcopy(context), self._recorder(save_session))
 
-    def read_permissions(self, task: WorkerBinding, session_id: str, turn_id: str) -> PermissionResult | None:
+    def read_permissions(self, task: WorkerAssignment, session_id: str, turn_id: str) -> PermissionResult | None:
         """只读恢复已投递的权限回合，使用原委派身份。
 
         Args:
@@ -204,13 +222,20 @@ class Workers:
 
     def __init__(self, factory: RuntimeFactory, tools: WorkerTools | None = None, *,
                  ensure_active: Callable[[WorkerIdentity], None] | None = None) -> None:
+        """按委派管理独立实例，在复用缓存和调用工具时重新检查绑定。
+
+        Args:
+            factory: 按执行类型创建独立运行时的工厂。
+            tools: 可选的宿主工具，每个委派单独绑定。
+            ensure_active: 验证持久化配置仍可用的回调，固定配置可以省略。
+        """
         self.factory, self.tools = factory, tools
         self.ensure_active = ensure_active
         self._workers: dict[str, Worker] = {}
         self._lock = Lock()
         self._closed = False
 
-    def get(self, task: WorkerBinding) -> Worker:
+    def get(self, task: WorkerAssignment) -> Worker:
         """根据持久化身份复用 Worker，首次访问时绑定工具并创建专属 Runtime。
 
         Args:
@@ -242,6 +267,7 @@ class Workers:
 
     @property
     def auth_restart_required(self) -> bool:
+        """返回是否有任一运行时因授权变化而需要重启。"""
         with self._lock:
             return any(worker.auth_restart_required for worker in self._workers.values())
 

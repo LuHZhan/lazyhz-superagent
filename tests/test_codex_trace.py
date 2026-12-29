@@ -9,7 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from sa.workers.codex import CodexWorkerRuntime, _AccessBlocked, _StdioSession
+from sa.workers.codex import CodexWorkerRuntime
+from sa.workers.codex_protocol import AccessBlocked
+from sa.workers.codex_session import StdioSession
 from tests.test_codex_tools import PEER, Tools
 
 
@@ -29,7 +31,7 @@ class ProtocolTraceTests(unittest.TestCase):
         process = Mock()
         process.stdin.drain = AsyncMock()
         process.stdout.readline = AsyncMock(side_effect=[json.dumps(item).encode() + b"\n" for item in messages])
-        rpc = _StdioSession(process, on_auth_error)
+        rpc = StdioSession(process, on_auth_error)
         rpc.bind_trace(observer or Observer(), {"id": "task-a", "runId": "run-1"}, "worker")
         return rpc
 
@@ -63,7 +65,7 @@ class ProtocolTraceTests(unittest.TestCase):
             "error": {
             "httpStatusCode": 429, "message": "private provider body", "details": "bearer-secret"}}}],
             on_auth_error=stopped.append)
-        with self.assertRaises(_AccessBlocked):
+        with self.assertRaises(AccessBlocked):
             asyncio.run(rpc.receive())
         self.assertEqual(stopped, ["rate_limited"])
         self.assertEqual(rpc.trace.events[0]["data"]["params"]["error"], {"category": "rate_limited"})
@@ -168,8 +170,8 @@ class WorkerTraceTests(unittest.TestCase):
             worker = CodexWorkerRuntime(sys.executable, root / "home", root / "work")
             try:
                 with patch.dict(os.environ, {"CODEX_ROLLOUT_TRACE_ROOT": "private-desktop-path"}):
-                    self.assertNotIn("CODEX_ROLLOUT_TRACE_ROOT", worker._environment())
-                self.assertIsNone(worker.rollout)
+                    self.assertNotIn("CODEX_ROLLOUT_TRACE_ROOT", worker._process._environment())
+                self.assertIsNone(worker._process.rollout)
             finally:
                 worker.close()
 
@@ -179,7 +181,7 @@ class WorkerTraceTests(unittest.TestCase):
             observer = Observer()
             worker = CodexWorkerRuntime(sys.executable, root / "home", root / "work", trace=observer)
             try:
-                rpc = _StdioSession(Mock())
+                rpc = StdioSession(Mock())
                 worker._bind_trace(rpc, {"id": "task-a", "runId": "permission-run"}, permission=True)
                 rpc._observe({"method": "turn/started", "params": {"threadId": "permission-session",
                     "turn": {"id": "permission-turn", "status": "inProgress"}}}, outgoing=False)

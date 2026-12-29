@@ -546,7 +546,7 @@ class VerificationTests(unittest.TestCase):
         calls = iter(self.client.call.side_effect)
 
         def respond(*args, **kwargs):
-            self.assertFalse(self.engine.active)
+            self.assertFalse(self.engine.sessions.active)
             return next(calls)
 
         self.client.call.side_effect = respond
@@ -659,7 +659,7 @@ class VerificationTests(unittest.TestCase):
         with self.store.transaction() as db:
             run, step = self.engine.bound(db, "task", job["id"], "running")
         repos = self.engine.verify_version("task", run)
-        tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.guard, self.client)
+        tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.sessions.guard, self.client)
         self.addCleanup(tools.close)
         with self.assertRaisesRegex(ValueError, "确认清单"):
             tools.run_rules({"checks": [dict(CHECK, criterion_id="AC-99")]})
@@ -893,10 +893,10 @@ class VerificationTests(unittest.TestCase):
         custom = dict(role="custom", execute=False, tools=config["tools"])
         self.engine.device = Mock(serial="legacy-device")
         with self.assertRaisesRegex(ValueError, "VaC 测试.*仓库方案"):
-            TestTools(self.engine, job, {}, config, str(self.root), self.engine.guard)
+            TestTools(self.engine, job, {}, config, str(self.root), self.engine.sessions.guard)
         for node in (config, custom):
             with self.subTest(role=node["role"]):
-                tools = TestTools(self.engine, job, {}, node, str(self.root), self.engine.guard, self.client)
+                tools = TestTools(self.engine, job, {}, node, str(self.root), self.engine.sessions.guard, self.client)
                 self.addCleanup(tools.close)
                 names = {tool["name"] for tool in tools.definitions(task)}
                 self.assertNotIn("device_action", names)

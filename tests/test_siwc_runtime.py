@@ -12,7 +12,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from sa.errors import BackendError
-from sa.workers.codex import CodexWorkerRuntime, _AccessBlocked, _auth_problem
+from sa.workers.codex import CodexWorkerRuntime
+from sa.workers.codex_protocol import AccessBlocked, get_auth_problem
 from sa.workers.runtime import DeliveryUncertain
 
 
@@ -143,7 +144,7 @@ class SiwcRuntimeTests(unittest.TestCase):
                          "request_max_retries=0", "stream_max_retries=0"):
             self.assertIn(expected, provider)
         self.assertNotIn("test-access-token", " ".join(args))
-        self.assertNotIn("ACCESS_TOKEN", self.worker._environment())
+        self.assertNotIn("ACCESS_TOKEN", self.worker._process._environment())
 
     def test_unknown_or_wrong_provider_fails_without_turn(self):
         with self.assertRaisesRegex(BackendError, "provider"):
@@ -195,7 +196,7 @@ class SiwcRuntimeTests(unittest.TestCase):
                     self.assertIn("OpenAI Usage", str(error.exception))
                 self.assertEqual(saved[-1], ("native-siwc", "turn-siwc"))
                 self.assertEqual(self.auth.blocked, reason)
-                with patch("sa.workers.codex.asyncio.create_subprocess_exec") as spawn:
+                with patch("sa.workers.codex_process.asyncio.create_subprocess_exec") as spawn:
                     with self.assertRaises(BackendError):
                         self.worker.run_turn(self.task, "retry", "native-siwc", lambda *ids: None)
                     spawn.assert_not_called()
@@ -211,7 +212,7 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.assertNotIn("turn/start", self.methods())
 
     def test_unknown_access_reason_never_becomes_provider_error_text(self):
-        error = _AccessBlocked("SENSITIVE provider body")
+        error = AccessBlocked("SENSITIVE provider body")
         self.assertEqual(error.reason, "access_blocked")
         self.assertNotIn("SENSITIVE", str(error))
 
@@ -226,7 +227,7 @@ class SiwcRuntimeTests(unittest.TestCase):
             {"thread": {"id": "permission-native"}, "modelProvider": self.worker.provider},
             {"data": []}, {"turn": {"id": "permission-turn"}},
         ])
-        rpc.output = AsyncMock(side_effect=_AccessBlocked("rate_limited"))
+        rpc.output = AsyncMock(side_effect=AccessBlocked("rate_limited"))
         saved = []
 
         @asynccontextmanager
@@ -261,7 +262,7 @@ class SiwcRuntimeTests(unittest.TestCase):
                     turn | {"items": []}, turn | {"error": {"code": "unknown"}}]
         variants += [turn | {"items": turn["items"] + [{"type": kind}]}
                      for kind in ("agentMessage", "dynamicToolCall", "reasoning", "unknown")]
-        with patch.object(self.worker, "_connection", connection), patch.object(self.worker, "_account_binding") as binding:
+        with patch.object(self.worker, "_connection", connection), patch.object(type(self.worker._bindings), "check_account") as binding:
             self.assertTrue(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
             binding.assert_called_once_with(task, "native-siwc", "bound-account")
             for rejected in variants:
@@ -284,9 +285,9 @@ class SiwcRuntimeTests(unittest.TestCase):
     def test_error_classification_ignores_model_and_tool_text(self):
         misleading = {"method":"item/completed", "params": {"item": {
             "type":"agentMessage", "text":"HTTP 429 unauthorized", "httpStatusCode":429}}}
-        self.assertIsNone(_auth_problem(misleading))
-        self.assertIsNone(_auth_problem({"method":"error", "params":{"error":{"message":"HTTP 403"}}}))
-        self.assertIsNone(_auth_problem({"method":"error", "params":{"error":{
+        self.assertIsNone(get_auth_problem(misleading))
+        self.assertIsNone(get_auth_problem({"method":"error", "params":{"error":{"message":"HTTP 403"}}}))
+        self.assertIsNone(get_auth_problem({"method":"error", "params":{"error":{
             "codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":500}}}}}))
 
     def test_official_subscription_error_codes_block_without_http_status(self):
@@ -297,8 +298,8 @@ class SiwcRuntimeTests(unittest.TestCase):
                  "chatpass_v2_invalid_authorization_context":"access_denied"}
         for code, reason in codes.items():
             with self.subTest(code=code):
-                self.assertEqual(_auth_problem({"method":"error", "params":{"error":{"code":code}}}), reason)
-                self.assertIsNone(_auth_problem({"method":"item/completed", "params":{"item":{
+                self.assertEqual(get_auth_problem({"method":"error", "params":{"error":{"code":code}}}), reason)
+                self.assertIsNone(get_auth_problem({"method":"item/completed", "params":{"item":{
                     "type":"agentMessage", "text":code}}}))
 
     def test_suspension_stops_another_running_turn(self):
@@ -343,12 +344,12 @@ class SiwcRuntimeTests(unittest.TestCase):
                         self.auth.epoch += 1
                     with self.assertRaises(DeliveryUncertain):
                         pending.result(timeout=10)
-                self.assertEqual(self.worker._blocked_reason, "auth_changed")
+                self.assertEqual(self.worker._process._blocked_reason, "auth_changed")
 
     def test_slow_or_failed_suspension_storage_does_not_delay_stopping_processes(self):
         entered, release = threading.Event(), threading.Event()
         process, loop = object(), Mock()
-        self.worker._processes[process] = loop
+        self.worker._process._processes[process] = loop
         self.assertFalse(self.worker.auth_restart_required)
 
         def blocked_storage(reason):
@@ -358,22 +359,22 @@ class SiwcRuntimeTests(unittest.TestCase):
 
         try:
             with patch.object(self.auth, "suspend", side_effect=blocked_storage), ThreadPoolExecutor(max_workers=1) as pool:
-                pending = pool.submit(self.worker._suspend_auth, "rate_limited")
+                pending = pool.submit(self.worker._process._suspend_auth, "rate_limited")
                 try:
                     self.assertTrue(entered.wait(5))
                     # The durable write is still waiting, but process termination
                     # is already scheduled and future turns cannot be started.
-                    loop.call_soon_threadsafe.assert_called_once_with(self.worker._kill, process)
+                    loop.call_soon_threadsafe.assert_called_once_with(self.worker._process._kill, process)
                     self.assertTrue(self.worker.auth_restart_required)
                     with self.assertRaises(BackendError):
-                        self.worker._check_running()
+                        self.worker._process.ensure_running()
                 finally:
                     release.set()
                 with self.assertRaisesRegex(BackendError, "不可写"):
                     pending.result(timeout=5)
                 self.assertTrue(self.worker.auth_restart_required)
         finally:
-            self.worker._processes.pop(process, None)
+            self.worker._process._processes.pop(process, None)
 
 
 if __name__ == "__main__":

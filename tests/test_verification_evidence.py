@@ -71,7 +71,7 @@ class VerificationEvidenceTests(unittest.TestCase):
         with self.store.transaction() as db:
             self.run, self.stage = self.engine.bound(db, "task", job["id"], "running")
         repos = self.engine.verify_version("task", self.run)
-        self.bound_tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.guard, self.client)
+        self.bound_tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.sessions.guard, self.client)
         self.addCleanup(self.bound_tools.close)
 
     def _check(self, output):

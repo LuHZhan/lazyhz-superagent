@@ -59,11 +59,16 @@ class WorkerBinding(TypedDict):
     id: str
     workerId: str
     assignmentId: str
+
+
+class WorkerAssignment(WorkerBinding):
+    """宿主核验委派时还要检查类型和配置，旧任务可以没有配置标识。"""
+
     workerTypeId: NotRequired[str]
     workerConfigId: NotRequired[str | None]
 
 
-class WorkerInput(WorkerBinding):
+class WorkerInput(WorkerAssignment):
     """执行和验证回合共用的任务输入。可选字段随任务来源和工具能力提供。"""
 
     runId: str | None  # 只读恢复时任务已释放运行标识。
@@ -98,6 +103,11 @@ class WorkerToolDeferred(Exception):
     """先终止原生回合，再向任务服务提交工作区申请。"""
 
     def __init__(self, output: WorkerOutput) -> None:
+        """保存需要在回合结束后发布的申请。
+
+        Args:
+            output: 已核对的工作区申请。
+        """
         super().__init__(output.text)
         self.output = output
 

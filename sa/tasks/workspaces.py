@@ -23,7 +23,7 @@ _config_identity = config_identity
 
 if TYPE_CHECKING:
     from ..db.task_views import TaskView
-    from .service import Run
+    from .models import Run
 
 PREPARE = "sa:prepare"
 FEEDBACK = "sa:workspace"
@@ -58,6 +58,14 @@ class TaskWorkspaces:
             self._preparation_changed.notify_all()
 
     def _repositories(self, task: sqlite3.Row) -> dict[str, Repository]:
+        """按任务的信源实例限定仓库目录。
+
+        Args:
+            task: 含信源实例标识的任务行。
+
+        Returns:
+            当前项目登记的仓库，项目或目录未配置时为空。
+        """
         project = self.source_projects.get(task["source_instance"])
         return self.catalog.for_project(project) if project and self.catalog else {}
 
@@ -127,7 +135,7 @@ class TaskWorkspaces:
         return effects["write"] == "allow" and (repo.auto_repair or approved)
 
     @staticmethod
-    def _enqueue(db: sqlite3.Connection, task: sqlite3.Row, source: str, text: str) -> None:
+    def enqueue(db: sqlite3.Connection, task: sqlite3.Row, source: str, text: str) -> None:
         """将工作区事件加入队列并释放当前运行，保留已有暂停。
 
         Args:
@@ -202,7 +210,7 @@ class TaskWorkspaces:
                                         access=access, workspace_kind=kind, cursor=cursor)
         current = WorkspaceDAO.get_request(db, task_id, repo_id)
         if self._permitted(db, task, repo, current):
-            self._enqueue(db, task, PREPARE, repo_id)
+            self.enqueue(db, task, PREPARE, repo_id)
         else:
             self._ask(db, task, repo_id, reason)
 
@@ -239,7 +247,7 @@ class TaskWorkspaces:
         cursor = EventDAO.get_task_cursor(db, task_id)
         WorkspaceDAO.record_decision(db, task_id, repo_id, decision, cursor, "preparing" if approved else "denied")
         self.permissions.decide(db, task, repo, request["access"], approved)
-        self._enqueue(db, task, PREPARE if approved else FEEDBACK, repo_id if approved else message)
+        self.enqueue(db, task, PREPARE if approved else FEEDBACK, repo_id if approved else message)
 
     def _active_preparation(self, db: sqlite3.Connection, run: Run) -> sqlite3.Row | None:
         """核对准备任务的运行占用，暂停或停止时退回事件。
@@ -371,5 +379,5 @@ class TaskWorkspaces:
             WorkspaceDAO.finish_preparation(db, task_id, repo_id, workspace.branch, workspace.base_sha,
                                             str(workspace.path))
             EventDAO.set_run_state(db, task_id, run.id, "done")
-            self._enqueue(db, task, FEEDBACK,
+            self.enqueue(db, task, FEEDBACK,
                           f"仓库 {repo_id} 的工作区已准备，已批准 {request['access']} 权限。基线 {workspace.base_sha}。")

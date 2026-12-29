@@ -596,7 +596,7 @@ class ServiceTest(unittest.TestCase):
             self.service.retry_interrupted(tid, "turn-interrupted")
         self.worker.confirm_interrupted.side_effect = None
         with self.store.transaction() as db:
-            self.service.workspaces._enqueue(db, TaskDAO.get_by_id(db, tid),
+            self.service.workspaces.enqueue(db, TaskDAO.get_by_id(db, tid),
                                              "sa:workspace", "新的补充")
             db.execute("UPDATE tasks SET status='uncertain' WHERE id=?", (tid,))
         self.worker.confirm_interrupted.reset_mock()

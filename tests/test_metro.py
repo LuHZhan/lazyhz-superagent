@@ -15,6 +15,7 @@ from test_repository_plans import document
 
 from sa.execution.environments import Environment, EnvironmentCatalog
 from sa.verification import metro, mumu
+from sa.verification.execution import can_share_session
 from sa.verification.tools import Device
 
 
@@ -177,8 +178,8 @@ execute = false
                   "scheme": "exp+reader", "service": "metro", "runtime": {"image_id": "current"}}
         for key in config:
             with self.subTest(field=key):
-                self.assertFalse(self.engine._same_session(config, {**config, key: "other"}))
-        self.assertFalse(self.engine._same_session(config, {"role": "human"}))
+                self.assertFalse(can_share_session(config, {**config, key: "other"}))
+        self.assertFalse(can_share_session(config, {"role": "human"}))
 
     def test_custom_starts_device(self):
         """独立绑定的自定义节点可新开会话，但没有手势或 VaC 授权。"""
@@ -275,7 +276,7 @@ scheme = "exp+reader"
     def test_plan_preview_busy_device(self):
         """占用只提示排队，核对版本时重新读取，不启动容器或泄露安装目录。"""
         key = (str(self.root / "nx_main" / "MuMuManager.exe").casefold(), 0)
-        gate = self.engine.instances[key] = threading.Lock()
+        gate = self.engine.sessions.instances[key] = threading.Lock()
         with gate:
             option = self.engine.view("task")["choices"][0]["plans"][0]
             self.assertEqual(option["problem"], "")
@@ -406,7 +407,7 @@ scheme = "exp+reader"
         gate = threading.Lock()
         gate.acquire()
         manager = self.root / "nx_main" / "MuMuManager.exe"
-        self.engine.instances[(str(manager).casefold(), 0)] = gate
+        self.engine.sessions.instances[(str(manager).casefold(), 0)] = gate
         thread = threading.Thread(target=self.engine.execute, args=(job,), daemon=True)
         thread.start()
         try:

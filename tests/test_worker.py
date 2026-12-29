@@ -141,6 +141,28 @@ class WorkerTests(unittest.TestCase):
         worker.execute(view, "continue", Mock())
         self.assertEqual(runtime.run_turn.call_args.args[2], "execution")
 
+    def test_permission_recovery_checks_configuration_but_exposes_only_task_identity(self) -> None:
+        """权限调用复核原执行配置，后端只看到委派标识。"""
+        view = task(session="execution") | {"workerTypeId": "claude", "workerConfigId": "original"}
+        worker = self.workers.get(view)
+        runtime = self.created[0][0]
+        assignment = worker.identity.as_assignment()
+        self.assertIs(worker, self.workers.get(assignment))
+        self.assertNotIn("threadId", assignment)
+        changed = assignment | {"workerConfigId": "changed"}
+        with self.assertRaisesRegex(BackendError, "不匹配"):
+            worker.interpret_permissions(changed, {}, Mock())
+        with self.assertRaisesRegex(BackendError, "不匹配"):
+            worker.read_permissions(changed, "session", "turn")
+        runtime.interpret_permissions.assert_not_called()
+        runtime.read_permissions.assert_not_called()
+
+        worker.interpret_permissions(assignment, {}, Mock())
+        worker.read_permissions(assignment, "session", "turn")
+        expected = {key: view[key] for key in ("id", "workerId", "assignmentId")}
+        self.assertEqual(runtime.interpret_permissions.call_args.args[0], expected)
+        runtime.read_permissions.assert_called_once_with(expected, "session", "turn")
+
     def test_shutdown_attempts_all_runtimes_even_if_one_close_fails(self):
         self.workers.get(task())
         self.workers.get(task("b"))

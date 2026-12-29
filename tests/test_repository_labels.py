@@ -11,6 +11,7 @@ from sa.routing.router import RoutingDecision
 from sa.sources.coding.source import CodingConfig, CodingSource
 from sa.sources.pipeline import SourcePipeline
 from sa.sources.trigger import Trigger
+from sa.tasks.dispatch import merge_input
 from sa.tasks.service import TaskService
 from sa.workers.runtime import WorkerOutput
 from sa.workers.worker import Workers
@@ -160,7 +161,7 @@ class RepositoryLabelsTests(unittest.TestCase):
         # Exercise the persisted merge boundary: discovery of cross-Thread task
         # relationships is separate from preserving metadata after they are linked.
         with self.store.transaction() as db:
-            self.service._merge_input(db, draft, target)
+            merge_input(db, draft, target)
         self.assertCountEqual(self.service.list_tasks()[0]["labels"], [APP_LABEL, WEB_LABEL])
 
         self.router.route.return_value = RoutingDecision("existing", target, "原 Thread 的后续指令")

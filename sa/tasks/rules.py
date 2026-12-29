@@ -2,6 +2,8 @@
 
 import sqlite3
 
+from ..db.issue_dao import IssueDAO
+
 
 def can_follow_up(row: sqlite3.Row) -> bool:
     """判断已完成的工作任务能否向原 Worker 会话追加指令。
@@ -35,3 +37,22 @@ def check_block_reason(in_scope: bool, closed: bool, initial: bool = False) -> s
     if not in_scope:
         return "处理人已转出范围，等待本人决定"
     return None
+
+
+def get_block_reason(db: sqlite3.Connection, instance: str, issue: str, initial: bool = False) -> str | None:
+    """查询指定 BUG 的任务阻塞原因。
+
+    Args:
+        db: 当前事务的 SQLite 数据库连接。
+        instance: 信源实例标识。
+        issue: 该信源实例中的 BUG 编号。
+        initial: 是否处于首次受理阶段，仅影响 BUG 已关闭时的提示文案。
+
+    Returns:
+        BUG 已关闭或处理人已转出范围时，返回对应的阻塞原因。两者同时成立时优先提示已关闭。
+        未查到记录或没有阻塞原因时返回 None。
+    """
+    status = IssueDAO.get_status(db, instance, issue)
+    if status is None:
+        return None
+    return check_block_reason(status.in_scope, status.closed, initial)

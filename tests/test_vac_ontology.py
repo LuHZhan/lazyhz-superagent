@@ -186,7 +186,7 @@ class OntologyFlowTests(unittest.TestCase):
             Returns:
                 夹具中的下一份界面树或动作回执。
             """
-            self.assertFalse(self.engine.active)
+            self.assertFalse(self.engine.sessions.active)
             self.assertIn(name, {"device_ui_tree", "device_action"})
             self.assertIsInstance(arguments, dict)
             self.assertGreater(timeout, 0)
