@@ -4,7 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping
 from sqlite3 import Row
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict, cast
 from uuid import uuid4
 
 from .VaCIR import (
@@ -23,13 +23,13 @@ class StoredEvidence(NamedTuple):
     """按证据 ID 索引的记录类型和原始内容。"""
 
     kind: str
-    data: dict
+    data: Mapping[str, object]
 
 
 class VaCEvidenceManager:
     """每次核验持有一个报告编号，原始依据随执行持久化。"""
 
-    def __init__(self, criterion_id: str, write: Callable[[str, EvidenceRecord | CheckReport, str | None], str]):
+    def __init__(self, criterion_id: str, write: Callable[[str, EvidenceRecord | CheckReport, str | None], str]) -> None:
         """绑定验收项和当前尝试的写入函数。
 
         Args:
@@ -124,7 +124,17 @@ def _verify_report_evidence(report: CheckReport, originals: dict[str, StoredEvid
     ):
         raise ValueError("VaC 原始依据缺失或归属不符")
 
-    plan = originals[evidence_ids[0]].data
+    # 首条记录必须是预检后的请求。存储内容可能损坏，先核对后续遍历依赖的结构。
+    request = originals[evidence_ids[0]].data
+    if (
+        not isinstance(request, dict)
+        or not request.get("steps")
+        or not request.get("expect")
+        or not isinstance(request["steps"], list)
+        or not isinstance(request["expect"], list)
+    ):
+        raise ValueError("VaC 原始请求缺少步骤或断言")
+    plan = cast(VaCIR, request)
     executed_steps = report["steps"]
     planned_steps = plan["steps"]
     if len(executed_steps) > len(planned_steps):
@@ -152,16 +162,34 @@ def _verify_report_evidence(report: CheckReport, originals: dict[str, StoredEvid
         raise ValueError("VaC 断言和判定不一致")
 
 
-def review_reports(rows: Iterable[Row], output: dict, criteria: set[str]) -> None:
-    """从存储核对整个尝试，防止只引用通过的记录。
+class EvidenceEntry(TypedDict):
+    """引用本次核验记录的验收依据。"""
+
+    criterion_id: str | None
+    expected: str
+    observed: str
+    references: list[str]
+
+
+class ReportReview(TypedDict):
+    """核对 VaC 报告所需的结论与验收依据。"""
+
+    result: Verdict
+    evidence: list[EvidenceEntry]
+
+
+def _verified_reports(rows: Iterable[Row], criteria: set[str]) -> dict[str, CheckReport]:
+    """先核对摘要、验收项和原始记录，再将完整报告交给结论校验。
 
     Args:
-        rows: SA 按任务、运行、尝试和版本过滤的 VaC 记录，按写入顺序排列。
-        output: 已通过通用节点协议的输出。
-        criteria: 本次固定验收项编号。
+        rows: 当前尝试和代码版本下的全部 VaC 记录。
+        criteria: 本次允许核验的验收项。
+
+    Returns:
+        按报告编号索引的完整报告。
 
     Raises:
-        ValueError: 记录不完整、验收项错配或节点结论与报告冲突。
+        ValueError: 摘要异常、记录错配或存在未完成的核验。
     """
     reports: dict[str, CheckReport] = {}
     evidence_by_check: dict[tuple[str, str], dict[str, StoredEvidence]] = {}
@@ -186,7 +214,21 @@ def review_reports(rows: Iterable[Row], output: dict, criteria: set[str]) -> Non
         _verify_report_evidence(report, originals)
     if evidence_by_check:
         raise ValueError("存在未完成的 VaC 核验")
+    return reports
 
+
+def review_reports(rows: Iterable[Row], output: ReportReview, criteria: set[str]) -> None:
+    """从存储核对整个尝试，防止只引用通过的记录。
+
+    Args:
+        rows: SA 按任务、运行、尝试和版本过滤的 VaC 记录，按写入顺序排列。
+        output: 已通过通用节点协议的输出。
+        criteria: 本次固定验收项编号。
+
+    Raises:
+        ValueError: 记录不完整、验收项错配或节点结论与报告冲突。
+    """
+    reports = _verified_reports(rows, criteria)
     results = {report["result"] for report in reports.values()}
     if output["result"] == "pass" and results != {"pass"}:
         raise ValueError("真实测试通过需要本次全部 VaC 核验通过")

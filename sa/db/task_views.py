@@ -3,19 +3,81 @@
 import json
 import sqlite3
 from collections.abc import Iterator
+from typing import NotRequired, TypedDict
 
-from ..tasks.materials import TaskMaterials
+from ..sources.trigger import IssueLabel
+from ..tasks.materials import AttachmentView, TaskMaterials
 from ..tasks.rules import can_follow_up, check_block_reason
-from .conversation_dao import ConversationDAO
+from ..workers.runtime import RepositoryEntry, RepositoryRequest
+from .conversation_dao import ConversationDAO, MessageView
 from .event_dao import EventDAO
 from .issue_dao import IssueDAO
-from .permission_dao import PermissionDAO
+from .permission_dao import PermissionDAO, PermissionView
 from .task_dao import TaskDAO
 from .verification_schema import is_verification_locked
-from .workspace_dao import WorkspaceDAO
+from .workspace_dao import OperationView, RepositoryView, WorkspaceDAO
 
 
-def _verification_progress(db: sqlite3.Connection, task_id: str) -> dict | None:
+class _StepProgress(TypedDict):
+    name: str
+    repository: str | None
+    status: str
+    attemptId: NotRequired[str]
+
+
+class _VerificationProgress(TypedDict):
+    """尚未启动的方案只有状态和节点，没有本次运行的编号与提交。"""
+
+    status: str
+    steps: list[_StepProgress]
+    id: NotRequired[str]
+    commits: NotRequired[dict[str, str]]
+    updatedAt: NotRequired[str]
+
+
+class TaskView(TypedDict):
+    """工作台任务及其关联数据。尚未分派时，执行身份可以为空。"""
+
+    id: str
+    source: str
+    issue: str
+    title: str
+    instruction: str
+    description: str
+    status: str
+    error: str | None
+    workspaceKind: str | None
+    mergeMode: str
+    verificationActive: bool
+    verification: _VerificationProgress | None
+    attachments: list[AttachmentView]
+    labels: list[IssueLabel]
+    canFollowUp: bool
+    retryable: bool
+    reconcilable: bool
+    workerId: str | None
+    assignmentId: str | None
+    workerTypeId: str
+    workerTypeName: str | None
+    workerConfigId: NotRequired[str | None]
+    runId: str | None
+    threadId: str | None
+    questionId: str | None
+    questionKind: str | None
+    repositories: list[RepositoryView]
+    permissions: list[PermissionView]
+    workspaceOperations: list[OperationView]
+    mergedTaskIds: list[str]
+    pendingInputs: int
+    messages: list[MessageView]
+    projectId: NotRequired[str | None]
+    repositoryCatalog: NotRequired[list[RepositoryEntry]]
+    repositoryRequests: NotRequired[list[RepositoryRequest]]
+    permissionsPending: NotRequired[bool]
+    continuation: NotRequired[bool]
+
+
+def _verification_progress(db: sqlite3.Connection, task_id: str) -> _VerificationProgress | None:
     """读取当前任务的计划和最近一轮验证摘要，不传输提示词、日志或证据。
 
     Args:
@@ -63,7 +125,7 @@ def _verification_progress(db: sqlite3.Connection, task_id: str) -> dict | None:
     return progress
 
 
-def build_task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
+def build_task_view(db: sqlite3.Connection, row: sqlite3.Row) -> TaskView:
     """组装工作台任务，将每条交接回复关联到使用它的最近一次验证。
 
     Args:
@@ -124,7 +186,14 @@ def build_task_view(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
     }
 
 
-def iter_task_views(db: sqlite3.Connection) -> Iterator[tuple[sqlite3.Row, dict]]:
-    """按创建顺序提供原始行和视图，供调用方在同一事务内补充工作区信息。"""
+def iter_task_views(db: sqlite3.Connection) -> Iterator[tuple[sqlite3.Row, TaskView]]:
+    """按创建顺序提供任务，在同一事务内补充工作区信息。
+
+    Args:
+        db: 迭代期间保持打开的只读查询连接。
+
+    Yields:
+        任务原始记录及其组装后的工作台视图。
+    """
     for row in TaskDAO.list_all(db):
         yield row, build_task_view(db, row)

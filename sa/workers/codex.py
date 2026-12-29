@@ -1,23 +1,26 @@
-"""One isolated stdio App Server per turn. The persisted native session spans processes."""
+"""每个回合独占一个 stdio App Server 进程，通过持久化的原生会话延续上下文。"""
 
 import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import threading
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
 
 from ..errors import BackendError, FatalToolError
-from ..observability import safe_emit
+from ..observability import TraceSink, isolate_trace, safe_emit
 from .materials import image_inputs
 from .permissions import (
     PERMISSION_INSTRUCTIONS,
+    PermissionContext,
+    PermissionResult,
     permission_context,
     permission_schema,
     validate_interpretation,
@@ -25,10 +28,12 @@ from .permissions import (
 from .runtime import (
     DeliveryUncertain,
     SessionRecorder,
+    WorkerBinding,
+    WorkerInput,
     WorkerOutput,
     WorkerToolDeferred,
 )
-from .tools import WorkerTools
+from .tools import ToolDefinition, WorkerTools
 
 if TYPE_CHECKING:
     from ..auth import SiwcAuth
@@ -78,15 +83,18 @@ DISABLED_FEATURES = ("shell_tool", "unified_exec", "view_image", "image_generati
 
 
 class _Rejected(BackendError):
-    """The server explicitly rejected an RPC request before accepting it."""
+    """后端明确拒绝请求，本次输入未被接收。"""
 
 
 class _AccessBlocked(BackendError):
-    """An authoritative provider error stopped this authorization's requests."""
+    """服务商返回明确错误，已停止使用当前授权。"""
 
-    def __init__(self, reason: str):
-        # Only locally defined categories reach the UI; provider error bodies may
-        # contain sensitive data and must never become task error messages.
+    def __init__(self, reason: str) -> None:
+        """仅按已知类别生成暂停提示，避免将服务商响应正文写入任务。
+
+        Args:
+            reason: 结构化的暂停原因，未识别的原因使用通用提示。
+        """
         details = {
             "rate_limited": "请求频率或订阅额度受到限制，请查看 OpenAI Usage",
             "auth_required": "授权无效或已过期，请核对授权状态",
@@ -99,8 +107,15 @@ class _AccessBlocked(BackendError):
                          "SA 已停止后续请求，原输入不会自动重发。")
 
 
-def _auth_problem(message: dict) -> str | None:
-    """Inspect protocol error fields only, never agent/tool text or provider prose."""
+def _protocol_error(message: dict[str, object]) -> dict[str, object] | None:
+    """仅从协议规定的错误字段读取错误，不检查模型回复、工具正文或服务商描述。
+
+    Args:
+        message: 收到的 App Server 消息。
+
+    Returns:
+        事件或 RPC 回执中的错误对象，未提供时为 None。
+    """
     error = None
     params = message.get("params")
     if message.get("method") == "error" and isinstance(params, dict):
@@ -111,7 +126,20 @@ def _auth_problem(message: dict) -> str | None:
             error = turn.get("error")
     elif "id" in message and "method" not in message:
         error = message.get("error")
-    if not isinstance(error, dict):
+    return error if isinstance(error, dict) else None
+
+
+def _auth_problem(message: dict[str, object]) -> str | None:
+    """按明确的协议错误码分类，供授权暂停和脱敏诊断共同使用。
+
+    Args:
+        message: 待检查的 App Server 消息。
+
+    Returns:
+        暂停授权的原因，无法从结构化字段确认时为 None。
+    """
+    error = _protocol_error(message)
+    if error is None:
         return None
     categories = {
         "unauthorized": "auth_required",
@@ -129,7 +157,7 @@ def _auth_problem(message: dict) -> str | None:
         "rate_limit_exceeded": "rate_limited",
     }
     statuses = {401: "auth_required", 403: "access_denied", 429: "rate_limited"}
-    # RPC errors can carry the same structured details in `data`.
+    # RPC 错误也可能将相同的结构化字段放入 data。
     for value in (error, error.get("data")):
         if not isinstance(value, dict):
             continue
@@ -153,11 +181,32 @@ def _auth_problem(message: dict) -> str | None:
     return None
 
 
-def _answer(item: dict) -> bool:
+class _HistoryTurn(TypedDict):
+    """只读历史回合。自动恢复与显式重试要求的完整性证明不同。"""
+
+    id: str
+    status: NotRequired[str]
+    itemsView: NotRequired[str]
+    items: NotRequired[list[dict[str, object]]]
+    error: NotRequired[object]
+
+
+def _answer(item: dict[str, object]) -> bool:
     return item.get("type") == "agentMessage" and item.get("phase") in (None, "final_answer")
 
 
 def _parse_output(text: str | None) -> WorkerOutput:
+    """解析最终答复，只允许工作区申请携带仓库编号。
+
+    Args:
+        text: 回合最后一条可作为答复的模型消息。
+
+    Returns:
+        已校验类型和正文长度的 Worker 输出。
+
+    Raises:
+        ValueError: 消息缺失、格式错误或字段与答复类型不匹配。
+    """
     result = json.loads(text) if isinstance(text, str) else None
     if not isinstance(result, dict) or set(result) not in ({"kind", "text"}, {"kind", "text", "repository_id"}):
         raise ValueError("无法解析 Worker 输出")
@@ -174,30 +223,250 @@ def _parse_output(text: str | None) -> WorkerOutput:
     return WorkerOutput(kind, result["text"].strip(), repository_id)
 
 
+def _build_turn_text(
+    task: WorkerInput, text: str, catalog: list[dict[str, str]], *, resuming: bool,
+) -> str:
+    """构建模型可见的任务快照，保留无附加上下文时的纯文本续聊。
+
+    Args:
+        task: 本轮任务输入，不向模型透传宿主内部字段。
+        text: 用户指令或补充内容。
+        catalog: 已剔除宿主配置的仓库摘要。
+        resuming: 是否恢复既有会话。
+
+    Returns:
+        原始续聊正文，或带材料、标签和仓库上下文的 JSON 文本。
+    """
+    snapshot: dict[str, object] = {
+        "issue": task["issue"], "title": task["title"], "description": task.get("description", ""),
+        "instruction": text,
+    }
+    if "labels" in task:
+        # 保留空列表：恢复时标签已移除也应明确更新，不能沿用模型旧印象。
+        snapshot["labels"] = task["labels"]
+    attachments = task.get("attachments", [])
+    if attachments:
+        snapshot["attachments"] = attachments
+        snapshot["materialNotice"] = "仅本轮附带的图片可作为视觉证据；failed/unsupported/pending 材料尚未读取，不得声称已查看。"
+    if catalog:
+        snapshot["taskInstruction"] = task.get("instruction", text)
+        snapshot["repositoryCatalog"] = catalog
+        snapshot["repositoryRequests"] = [
+            {"repositoryId": row["repositoryId"], "status": row["status"],
+             "access": row.get("access"), "grantedAccess": row.get("grantedAccess"),
+             **({"reason": row["reason"]} if "reason" in row else {})}
+            for row in task.get("repositoryRequests", [])
+        ]
+        snapshot["permissions"] = task.get("permissions", [])
+    if resuming and not catalog and not attachments and "labels" not in task:
+        return text
+    return json.dumps(snapshot, ensure_ascii=False)
+
+
+class _ToolCall(TypedDict):
+    """已核对会话、回合与注册范围的工具请求。"""
+
+    tool: str
+    arguments: dict[str, object]
+    callId: str
+
+
+class _ToolResponse(TypedDict):
+    """按 callId 缓存的 App Server 回执，同一调用重传时复用。"""
+
+    success: bool
+    contentItems: list[dict[str, str]]
+
+
+def _tool_response(
+    result: dict[str, object], *, success: bool, images: list[dict[str, str]] | None = None,
+) -> _ToolResponse:
+    """按协议先放文本结果，再附加验证图片。
+
+    Args:
+        result: 可序列化的工具结果或错误。
+        success: 工具调用是否成功，待用户决定的申请也算成功受理。
+        images: 可选的验证截图。
+
+    Returns:
+        可发回 App Server 的工具回执。
+    """
+    text = json.dumps(result, ensure_ascii=False, allow_nan=False)
+    return {"success": success, "contentItems": [{"type": "inputText", "text": text}, *(images or [])]}
+
+
+async def _call_tool(
+    tools: WorkerTools, task: WorkerInput, params: _ToolCall,
+) -> tuple[_ToolResponse, WorkerOutput | None]:
+    """在线程中执行宿主工具，转换结果并保留需要交回任务服务的申请。
+
+    Args:
+        tools: 当前 Worker 绑定的宿主工具。
+        task: 发起工具调用的任务。
+        params: 已核对范围且未处理过的调用。
+
+    Returns:
+        发给模型的回执，以及需要停止回合后处理的申请，普通调用后者为空。
+
+    Raises:
+        FatalToolError: 工具要求终止回合，或测试工具内部异常。
+    """
+    images = []
+    try:
+        result = await asyncio.to_thread(tools.call, task, params["tool"], params["arguments"], params["callId"])
+        if not isinstance(result, dict):
+            raise TypeError("工具必须返回 JSON 对象")
+        if (task.get("verificationPrompt") and params["tool"] in ("device_screenshot", "artifact_read")
+                and isinstance(result.get("image"), bytes)):
+            # 图片单独传递，不改写工具返回的原始记录。
+            encoded = base64.b64encode(result["image"]).decode("ascii")
+            result = {key: value for key, value in result.items() if key != "image"}
+            images = [{"type": "inputImage", "imageUrl": "data:image/png;base64," + encoded}]
+        return _tool_response(result, success=True, images=images), None
+    except WorkerToolDeferred as pending:
+        output = pending.output
+        receipt = {
+            "status": "pending", "kind": output.kind, "text": output.text,
+            "repositoryId": output.repository_id, "access": output.access,
+        }
+        return _tool_response(receipt, success=True), output
+    except FatalToolError:
+        raise
+    except (BackendError, ValueError) as error:
+        return _tool_response({"error": str(error)}, success=False, images=images), None
+    except Exception:  # noqa: BLE001 - 不向模型暴露宿主异常中的路径或凭据。
+        if task.get("verificationPrompt"):
+            raise FatalToolError("测试工具执行异常") from None
+        return _tool_response({"error": "工具执行失败，请核对本地工作区状态"}, success=False, images=images), None
+
+
+class _TurnTools:
+    """单个回合的工具调用状态。回执和待审批申请都不能跨回合复用。"""
+
+    def __init__(
+        self, thread_id: str, turn_id: str, task: WorkerInput | None, tools: WorkerTools | None,
+        definitions: list[ToolDefinition] | None,
+    ) -> None:
+        """固定本次回合允许的工具，按调用编号保存首个回执。
+
+        Args:
+            thread_id: 本次允许接受工具请求的原生会话。
+            turn_id: 当前原生回合。
+            task: 工具绑定的任务，纯文本回合可为空。
+            tools: 处理调用的宿主实现。
+            definitions: 向后端注册的函数清单。
+        """
+        self.thread_id = thread_id
+        self.turn_id = turn_id
+        self.task = task
+        self.tools = tools
+        self.allowed = {definition["name"] for definition in (definitions or [])}
+        self.closing = False
+        self.deferred: WorkerOutput | None = None
+        self._lock = asyncio.Lock()
+        self._seen: dict[str, tuple[str, _ToolResponse]] = {}
+
+    def _validate(self, params: object) -> _ToolCall | None:
+        """校验工具是否已注册及请求是否属于当前会话和回合。
+
+        Args:
+            params: App Server 传入的原始调用参数。
+
+        Returns:
+            有效调用的必要字段，越权或格式无效时返回空值。
+        """
+        if (not isinstance(params, dict) or params.get("threadId") != self.thread_id
+                or params.get("turnId") != self.turn_id or params.get("namespace") is not None
+                or not isinstance(params.get("tool"), str) or params["tool"] not in self.allowed
+                or not isinstance(params.get("arguments"), dict)
+                or not isinstance(params.get("callId"), str) or not params["callId"]):
+            return None
+        return _ToolCall(tool=params["tool"], arguments=params["arguments"], callId=params["callId"])
+
+    async def execute(
+        self, message: dict[str, object], send: Callable[[dict[str, object]], Awaitable[None]],
+    ) -> None:
+        """串行执行并发送回执，重传时仅复用参数一致的首次结果。
+
+        Args:
+            message: 需要回复的工具请求。
+            send: 当前会话的异步发送方法。
+
+        Raises:
+            FatalToolError: 宿主要求立即终止回合。
+        """
+        params = self._validate(message.get("params"))
+        if params is None or self.tools is None or self.task is None:
+            await send({"id": message["id"], "result": _tool_response(
+                {"error": "工具未注册，或请求不属于当前会话和回合"}, success=False,
+            )})
+            return
+        call_id = params["callId"]
+        signature = json.dumps([params["tool"], params["arguments"]], sort_keys=True, allow_nan=False)
+        async with self._lock:
+            previous = self._seen.get(call_id)
+            if previous:
+                signature_before, response = previous
+                if signature_before != signature:
+                    response = _tool_response({"error": "同一 callId 的参数发生变化"}, success=False)
+            else:
+                if self.closing or self.deferred is not None:
+                    response = _tool_response({"error": "当前回合正在结束，不再执行新的工具操作"}, success=False)
+                else:
+                    response, self.deferred = await _call_tool(self.tools, self.task, params)
+                self._seen[call_id] = (signature, response)
+            await send({"id": message["id"], "result": response})
+
+    async def finish(self, calls: set[asyncio.Task[None]]) -> None:
+        """释放任务前停止宿主操作，等待全部在途请求退出。
+
+        Args:
+            calls: 回合结束时尚未收取结果的工具任务。
+        """
+        finish = getattr(self.tools, "finish_turn", None)
+        try:
+            if finish is not None:
+                await asyncio.to_thread(finish, self.task)
+        finally:
+            if calls:
+                await asyncio.gather(*calls, return_exceptions=True)
+                # 线程可能在第一次停止期间才进入执行器，等待后再停止一次。
+                if finish is not None:
+                    await asyncio.to_thread(finish, self.task)
+
+
 class _StdioSession:
     def __init__(self, process: asyncio.subprocess.Process,
                  on_auth_error: Callable[[str], None] | None = None, account: str | None = None,
-                 check_auth: Callable[[], None] | None = None):
+                 check_auth: Callable[[], None] | None = None) -> None:
+        """保存当前进程的连接与认证回调，协议事件的缓冲区由本连接独占。
+
+        Args:
+            process: 与 SA 通过标准输入输出通信的 App Server 进程。
+            on_auth_error: 收到明确授权错误后的暂停回调，未启用时为空。
+            account: 本次授权绑定的账号标识。
+            check_auth: 发起回合前再次核对授权的回调。
+        """
         self.process = process
         self.on_auth_error = on_auth_error
         self.account = account
         self.check_auth = check_auth
         self.next_id = 0
-        self.early_events: deque[dict] = deque()
+        self.early_events: deque[dict[str, object]] = deque()
         self._write_lock = asyncio.Lock()
         # 观察器不参与 RPC、授权或工具执行；握手完成后才绑定 Task。
-        self.trace = None
-        self.trace_scope: dict = {}
-        self._trace_pending: dict = {}
-        self._trace_tools: dict = {}
-        self.rollout_status: dict | None = None
+        self.trace: TraceSink | None = None
+        self.trace_scope: dict[str, str | None] = {}
+        self._trace_pending: dict[int | str, str] = {}
+        self._trace_tools: dict[int | str, dict[str, object]] = {}
+        self.rollout_status: dict[str, str] | None = None
 
-    def bind_trace(self, trace, task: dict, component: str) -> None:
+    def bind_trace(self, trace: TraceSink | None, task: WorkerBinding, component: str) -> None:
         self.trace = trace
         self.trace_scope = {"task_id": task.get("id"), "run_id": task.get("runId"),
                             "component": component}
 
-    def _trace_event(self, kind: str, data: dict, params: dict | None = None) -> None:
+    def _trace_event(self, kind: str, data: dict[str, object], params: dict[str, object] | None = None) -> None:
         params = params or {}
         scope = dict(self.trace_scope)
         for name, key in (("session_id", "threadId"), ("turn_id", "turnId"), ("item_id", "itemId")):
@@ -206,20 +475,29 @@ class _StdioSession:
         safe_emit(self.trace, kind, **scope, data=data, source="codex_app_server")
 
     @staticmethod
-    def _trace_error(message: dict) -> dict:
+    def _trace_error(message: dict[str, object]) -> dict[str, str]:
         # 与账号停止逻辑使用同一分类，不持久化 provider 的 message/details/body。
         return {"category": _auth_problem(message) or "execution_error"}
 
-    def _observe(self, message: dict, *, outgoing: bool) -> None:
-        """Capture an allowlisted projection, never authentication RPCs or arbitrary envelopes."""
+    def _observe(self, message: dict[str, object], *, outgoing: bool) -> None:
+        """只记录允许的协议字段，排除认证 RPC 和未识别的消息。
+
+        Args:
+            message: 与 App Server 交换的单条消息。
+            outgoing: 为 True 时表示由 SA 发送。
+        """
         if self.trace is None or not self.trace_scope:
             return
-        try:
+        with isolate_trace("codex.protocol"):
             self._observe_message(message, outgoing=outgoing)
-        except Exception:  # noqa: BLE001 - Diagnostics must not affect protocol delivery.
-            return
 
-    def _observe_message(self, message: dict, *, outgoing: bool) -> None:
+    def _observe_message(self, message: dict[str, object], *, outgoing: bool) -> None:
+        """按传输方向和请求 ID 区分请求、回执与异步事件。
+
+        Args:
+            message: 已解码的 App Server 消息。
+            outgoing: 是否由 SA 发送。
+        """
         method = message.get("method")
         params = message.get("params")
         request_id = message.get("id")
@@ -258,8 +536,18 @@ class _StdioSession:
                     "turn/interrupt": "protocol.ack"}.get(requested, "session.opened")
             self._trace_event(kind, data)
             return
-        if not isinstance(params, dict):
-            return
+        if isinstance(params, dict):
+            self._observe_event(message, params)
+
+    def _observe_event(self, message: dict[str, object], params: dict[str, object]) -> None:
+        """只记录可观察事件的允许字段，保留后续工具回执需要的关联信息。
+
+        Args:
+            message: 收到的协议事件。
+            params: 已确认是对象的事件参数。
+        """
+        method = message.get("method")
+        request_id = message.get("id")
         allowed = {"turn/started", "turn/completed", "turn/plan/updated", "turn/diff/updated",
                    "item/started", "item/completed", "item/tool/call", "item/agentMessage/delta",
                    "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
@@ -289,19 +577,29 @@ class _StdioSession:
         if method == "error":
             selected = {key: params[key] for key in ("threadId", "turnId", "willRetry") if key in params}
             selected["error"] = self._trace_error(message)
-        # Only retain the small correlation envelope; arguments live in the recorder's bounded event.
+        # 只缓存关联回执所需的标识，参数保留在有大小限制的事件中。
         if method == "item/tool/call" and request_id is not None and len(self._trace_tools) < 512:
             self._trace_tools[request_id] = {key: selected.get(key) for key in
                 ("threadId", "turnId", "callId", "tool")}
         self._trace_event("protocol.receive", {"method": method, "params": selected}, selected)
 
-    async def send(self, value: dict) -> None:
+    async def send(self, value: dict[str, object]) -> None:
         async with self._write_lock:
             self.process.stdin.write(json.dumps(value, ensure_ascii=False).encode("utf-8") + b"\n")
             await self.process.stdin.drain()
         self._observe(value, outgoing=True)
 
-    async def receive(self) -> dict:
+    async def receive(self) -> dict[str, object]:
+        """从标准输出读取一条消息，发现已确认的授权错误时先暂停再退出。
+
+        Returns:
+            本次收到的协议对象。
+
+        Raises:
+            EOFError: 后端已关闭输出流。
+            TypeError: 收到的 JSON 根节点不是对象。
+            _AccessBlocked: 授权被暂停，本连接不再继续投递。
+        """
         line = await self.process.stdout.readline()
         if not line:
             raise EOFError("App Server 已关闭 stdio")
@@ -315,17 +613,31 @@ class _StdioSession:
             raise _AccessBlocked(reason)
         return message
 
-    async def reject_request(self, message: dict) -> None:
+    async def reject_request(self, message: dict[str, object]) -> None:
         await self.send({"id": message["id"], "error": {
             "code": -32601, "message": "SA 不接受未注册工具或执行审批请求",
         }})
 
-    def buffer(self, message: dict) -> None:
+    def buffer(self, message: dict[str, object]) -> None:
         if len(self.early_events) >= 256:
             raise ValueError("App Server 在确认回合前发出过多事件")
         self.early_events.append(message)
 
-    async def rpc(self, method: str, params: dict) -> dict:
+    async def rpc(self, method: str, params: dict[str, object]) -> dict[str, object]:
+        """等待当前请求的回执，暂存先于 turn/start 确认到达的工具调用和完成事件。
+
+        Args:
+            method: App Server 方法名。
+            params: 该方法的请求参数。
+
+        Returns:
+            与本次请求 ID 唯一对应的结果对象。
+
+        Raises:
+            _Rejected: 后端明确拒绝请求。
+            ValueError: 回执格式不符或提前到达的事件过多。
+            TimeoutError: 在等待期限内未取得回执。
+        """
         self.next_id += 1
         request_id = self.next_id
         async with asyncio.timeout(30):
@@ -347,91 +659,45 @@ class _StdioSession:
                 if method == "turn/start" and msg.get("method") in ("item/completed", "turn/completed"):
                     self.buffer(msg)
 
-    async def output(self, thread_id: str, turn_id: str, *, task: dict | None = None,
-                     tools: WorkerTools | None = None, definitions: list[dict] | None = None,
-                     parse_output: Callable[[str | None], WorkerOutput | dict] = _parse_output) -> WorkerOutput | dict:
-        """One reader handles server events while tool work runs outside the event loop."""
+    async def output(
+        self, thread_id: str, turn_id: str, *, task: WorkerInput | None = None,
+        tools: WorkerTools | None = None, definitions: list[ToolDefinition] | None = None,
+        parse_output: Callable[[str | None], WorkerOutput | PermissionResult] = _parse_output,
+    ) -> WorkerOutput | PermissionResult:
+        """由单一读取循环处理回合事件，工具串行执行，重复调用复用首次回执。
+
+        Args:
+            thread_id: 当前原生会话。
+            turn_id: 已确认接收输入的回合。
+            task: 工具所属任务，纯文本解析可省略。
+            tools: 已绑定的宿主工具。
+            definitions: 本轮允许的工具定义。
+            parse_output: 按执行或权限解析契约读取最终答复。
+
+        Returns:
+            校验过的答复，或回合停止后待处理的仓库申请。
+
+        Raises:
+            DeliveryUncertain: 已接收输入但回合没有正常完成。
+            FatalToolError: 必须终止当前回合的工具错误。
+        """
         answer = None
         terminal: str | None = None
-        deferred: WorkerOutput | None = None
-        closing = False
+        turn_tools = _TurnTools(thread_id, turn_id, task, tools, definitions)
         interrupt_sent = False
-        allowed = {definition["name"] for definition in (definitions or [])}
-        calls: set[asyncio.Task] = set()
-        reader: asyncio.Task | None = None
-        tool_lock = asyncio.Lock()
-        # A repeated callId is a retransmission, never a second host-side operation.
-        seen: dict[str, tuple[str, dict]] = {}
-
-        async def reply_tool(message: dict, result: dict, success: bool) -> None:
-            await self.send({"id": message["id"], "result": {"success": success, "contentItems": [
-                {"type": "inputText", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)},
-            ]}})
-
-        async def execute_tool(message: dict) -> None:
-            nonlocal deferred
-            params = message.get("params", {})
-            if (not isinstance(params, dict) or params.get("threadId") != thread_id
-                    or params.get("turnId") != turn_id or params.get("namespace") is not None
-                    or not isinstance(params.get("tool"), str) or params["tool"] not in allowed
-                    or not isinstance(params.get("arguments"), dict)
-                    or not isinstance(params.get("callId"), str) or not params["callId"] or tools is None):
-                await reply_tool(message, {"error": "工具未注册，或请求不属于当前会话和回合"}, False)
-                return
-            call_id = params["callId"]
-            signature = json.dumps([params["tool"], params["arguments"]], sort_keys=True, allow_nan=False)
-            async with tool_lock:
-                previous = seen.get(call_id)
-                if previous:
-                    if previous[0] != signature:
-                        await reply_tool(message, {"error": "同一 callId 的参数发生变化"}, False)
-                    else:
-                        await self.send({"id": message["id"], "result": previous[1]})
-                    return
-                success = True
-                images = []
-                if closing or deferred is not None or terminal is not None:
-                    result = {"error": "当前回合正在结束，不再执行新的工具操作"}
-                    success = False
-                else:
-                    try:
-                        result = await asyncio.to_thread(tools.call, task, params["tool"], params["arguments"], call_id)
-                        if not isinstance(result, dict):
-                            raise TypeError("工具必须返回 JSON 对象")
-                        if (task.get("verificationPrompt") and params["tool"] in ("device_screenshot", "artifact_read")
-                                and isinstance(result.get("image"), bytes)):
-                            encoded = base64.b64encode(result.pop("image")).decode("ascii")
-                            images = [{"type": "inputImage", "imageUrl": "data:image/png;base64," + encoded}]
-                        json.dumps(result, allow_nan=False)
-                    except WorkerToolDeferred as pending:
-                        deferred = pending.output
-                        result = {"status": "pending", "kind": deferred.kind, "text": deferred.text,
-                                  "repositoryId": deferred.repository_id, "access": deferred.access}
-                    except FatalToolError:
-                        raise
-                    except (BackendError, ValueError) as error:
-                        result, success = {"error": str(error)}, False
-                    except Exception:  # noqa: BLE001 - Return a bounded tool error without leaking host details.
-                        if task.get("verificationPrompt"):
-                            raise FatalToolError("测试工具执行异常") from None
-                        result, success = {"error": "工具执行失败，请核对本地工作区状态"}, False
-                response = {"success": success, "contentItems": [
-                    {"type": "inputText", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)},
-                    *images,
-                ]}
-                seen[call_id] = (signature, response)
-                await self.send({"id": message["id"], "result": response})
+        calls: set[asyncio.Task[None]] = set()
+        reader: asyncio.Task[dict[str, object]] | None = None
 
         try:
             while True:
-                if deferred is not None and not interrupt_sent and terminal is None:
+                if turn_tools.deferred is not None and not interrupt_sent and terminal is None:
                     self.next_id += 1
                     await self.send({"id": self.next_id, "method": "turn/interrupt",
                                      "params": {"threadId": thread_id, "turnId": turn_id}})
                     interrupt_sent = True
                 if terminal is not None and not calls:
-                    if deferred is not None and terminal in ("completed", "interrupted"):
-                        return deferred
+                    if turn_tools.deferred is not None and terminal in ("completed", "interrupted"):
+                        return turn_tools.deferred
                     if terminal != "completed":
                         raise DeliveryUncertain("Codex 已接收输入，本回合中断或失败。已保留原会话和回合 ID，请核对历史；原输入不会自动重发。")
                     return parse_output(answer)
@@ -451,7 +717,7 @@ class _StdioSession:
                     reader = None
                 if "id" in msg and "method" in msg:
                     if msg["method"] == "item/tool/call":
-                        calls.add(asyncio.create_task(execute_tool(msg)))
+                        calls.add(asyncio.create_task(turn_tools.execute(msg, self.send)))
                     else:
                         await self.reject_request(msg)
                     continue
@@ -464,28 +730,34 @@ class _StdioSession:
                         answer = item.get("text")
                 if msg.get("method") == "turn/completed" and params["turn"]["id"] == turn_id:
                     terminal = params["turn"]["status"]
+                    turn_tools.closing = terminal is not None
         finally:
-            closing = True
+            turn_tools.closing = True
             if reader is not None:
                 reader.cancel()
                 await asyncio.gather(reader, return_exceptions=True)
-            # Stop host operations before a task lease can be released, including after EOF.
-            finish = getattr(tools, "finish_turn", None)
-            try:
-                if finish is not None:
-                    await asyncio.to_thread(finish, task)
-            finally:
-                if calls:
-                    await asyncio.gather(*calls, return_exceptions=True)
-                    # A thread may have crossed the first stop while entering its executor.
-                    if finish is not None:
-                        await asyncio.to_thread(finish, task)
+            await turn_tools.finish(calls)
 
 
 class CodexWorkerRuntime:
     def __init__(self, binary: str, home: Path, workspace: Path, tools: WorkerTools | None = None,
                  *, auth: "SiwcAuth | None" = None, model: str | None = None,
-                 trace=None, rollout_root: Path | None = None):
+                 trace: TraceSink | None = None, rollout_root: Path | None = None) -> None:
+        """创建隔离的登录目录与工作目录，实际进程在执行回合时启动。
+
+        Args:
+            binary: 独立安装的 Codex CLI。
+            home: SA 专用的 Codex 登录与会话目录。
+            workspace: App Server 工作目录，不与登录目录重叠。
+            tools: 已按委派身份绑定的宿主工具。
+            auth: SA 自有认证客户端，显式选择 CLI 认证时为空。
+            model: 指定的模型，未配置时由后端选择。
+            trace: 可选的事件观察器。
+            rollout_root: 按配置启用的独立原始记录目录。
+
+        Raises:
+            ValueError: 程序路径无效或登录和工作目录没有隔离。
+        """
         self.binary = str(binary)
         self.home = Path(home).resolve()
         self.workspace = Path(workspace).resolve()
@@ -509,13 +781,23 @@ class CodexWorkerRuntime:
         self.rollout = None
         self.configure_trace(trace, rollout_root)
 
-    def configure_trace(self, trace, rollout_root: Path | None = None) -> None:
-        """Configure optional observers before scheduling work; never change desktop configuration."""
-        if self.rollout is not None:
-            try:
-                self.rollout.close()
-            except Exception:  # noqa: BLE001
-                pass
+    def _close_rollout(self) -> None:
+        """关闭可选的 Trace 采集，清理失败也应允许更换观察者或停止 Worker。"""
+        if self.rollout is None:
+            return
+        try:
+            self.rollout.close()
+        except Exception as error:  # noqa: BLE001 - 可选观察者的清理失败不能中断 Worker 生命周期。
+            logging.getLogger(__name__).debug("关闭 Trace 采集失败（%s）", type(error).__name__)
+
+    def configure_trace(self, trace: TraceSink | None, rollout_root: Path | None = None) -> None:
+        """在调度前绑定可选观察器，不修改桌面端配置。
+
+        Args:
+            trace: 事件接收器，未启用时可为空。
+            rollout_root: 可选的独立采集目录，未提供时不采集原始记录。
+        """
+        self._close_rollout()
         self.trace = trace
         self.rollout = None
         if rollout_root is not None:
@@ -527,7 +809,7 @@ class CodexWorkerRuntime:
             except Exception:  # noqa: BLE001 - Optional diagnostics cannot prevent Worker construction.
                 safe_emit(trace, "diagnostic.disabled", data={"reason": "rollout_unavailable"})
 
-    def _bind_trace(self, rpc: _StdioSession, task: dict, *, permission: bool = False) -> None:
+    def _bind_trace(self, rpc: _StdioSession, task: WorkerBinding, *, permission: bool = False) -> None:
         if isinstance(rpc, _StdioSession):
             rpc.bind_trace(self.trace, task, "permission_interpreter" if permission else "worker")
             if rpc.rollout_status is not None:
@@ -536,14 +818,33 @@ class CodexWorkerRuntime:
                 rpc.rollout_status = None
 
     def set_tools(self, tools: WorkerTools | None) -> None:
-        """Configure before starting a turn; each turn snapshots its tool handler and definitions."""
+        """在回合之间更新工具，运行中的回合继续使用已绑定的定义。
+
+        Args:
+            tools: 宿主提供的工具集合，传入 None 时停用。
+
+        Raises:
+            BackendError: App Server 进程仍在运行。
+        """
         with self._lock:
             if self._processes:
                 raise BackendError("请在执行回合结束后更新 Worker 工具配置")
             self.tools = tools
 
     @staticmethod
-    def _definitions(task: dict, tools: WorkerTools | None) -> list[dict]:
+    def _definitions(task: WorkerInput, tools: WorkerTools | None) -> list[ToolDefinition]:
+        """检查工具名称和参数定义并复制本轮注册表，避免回调修改已注册内容。
+
+        Args:
+            task: 工具所属的执行输入。
+            tools: 已绑定的宿主工具，省略时不注册工具。
+
+        Returns:
+            仅供本回合使用的工具定义副本。
+
+        Raises:
+            BackendError: 工具描述不合法或名称重复。
+        """
         definitions = tools.definitions(task) if tools is not None else []
         if not isinstance(definitions, list):
             raise BackendError("Worker 工具定义必须是列表")
@@ -557,13 +858,22 @@ class CodexWorkerRuntime:
             if definition["name"] in names:
                 raise BackendError("Worker 工具名称重复")
             names.add(definition["name"])
-        # Freeze the definitions for this Turn; callbacks cannot mutate the registered table.
         return json.loads(json.dumps(definitions, allow_nan=False))
 
     def _manifest_path(self, session_id: str) -> Path:
         return self.home / "sa-tool-sessions" / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")
 
-    def _check_tools(self, task: dict, session_id: str, definitions: list[dict]) -> None:
+    def _check_tools(self, task: WorkerInput, session_id: str, definitions: list[ToolDefinition]) -> None:
+        """恢复执行前核对原会话登记的工具集合，避免复用不兼容的工具上下文。
+
+        Args:
+            task: 当前执行输入。
+            session_id: 准备恢复的会话。
+            definitions: 当前拟注册的工具定义。
+
+        Raises:
+            BackendError: 工具集合与原登记不匹配。
+        """
         path = self._manifest_path(session_id)
         if not path.exists():
             if definitions:
@@ -574,7 +884,14 @@ class CodexWorkerRuntime:
         if manifest != expected:
             raise BackendError("Codex 会话绑定的任务或工具定义已变化，请显式建立新会话，原输入不会自动重发")
 
-    def _remember_tools(self, task: dict, session_id: str, definitions: list[dict]) -> None:
+    def _remember_tools(self, task: WorkerInput, session_id: str, definitions: list[ToolDefinition]) -> None:
+        """在发送首轮指令前保存会话工具清单，供后续恢复时核对。
+
+        Args:
+            task: 当前任务。
+            session_id: 新建会话标识。
+            definitions: 实际注册的工具定义。
+        """
         path = self._manifest_path(session_id)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         manifest = {"sessionId": session_id, "taskId": task["id"], "definitions": definitions}
@@ -588,7 +905,18 @@ class CodexWorkerRuntime:
     def _account_path(self, session_id: str) -> Path:
         return self.home / "sa-account-sessions" / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")
 
-    def _account_binding(self, task: dict, session_id: str, account: str | None, *, create=False) -> None:
+    def _account_binding(self, task: WorkerBinding, session_id: str, account: str | None, *, create: bool = False) -> None:
+        """在 SIWC 模式下核对会话与任务、账号的绑定，新会话才允许首次记录。
+
+        Args:
+            task: 持有会话的任务。
+            session_id: 会话编号。
+            account: 当前已核验的账号标识。
+            create: 是否允许原子保存尚不存在的绑定记录。
+
+        Raises:
+            BackendError: 绑定已变化或恢复旧会话时缺少记录。
+        """
         if self.auth is None:
             return
         expected = {"sessionId": session_id, "taskId": task["id"], "account": account}
@@ -616,7 +944,11 @@ class CodexWorkerRuntime:
 
     @property
     def auth_restart_required(self) -> bool:
-        """An observed authorization failure requires a new Worker lifetime."""
+        """检查当前 Runtime 是否因授权错误而停止。
+
+        Returns:
+            已观察到授权失效，需要重建 Worker 时为 True。
+        """
         with self._lock:
             return self._blocked_reason is not None
 
@@ -627,10 +959,10 @@ class CodexWorkerRuntime:
                 loop.call_soon_threadsafe(self._kill, process)
 
     async def _watch_authorization(self, check: Callable[[], None]) -> None:
-        """Observe another local process signing out or changing authorization.
+        """监测其他本机进程的退出或授权变更，失败时停止执行，无法收回已送达的请求。
 
-        This limits subsequent local requests; it cannot retract an HTTP request
-        that the provider already received before the change was observed.
+        Args:
+            check: 只读校验当前账号和授权版本的回调。
         """
         while True:
             await asyncio.sleep(0.5)
@@ -649,12 +981,19 @@ class CodexWorkerRuntime:
                 raise _AccessBlocked(self._blocked_reason)
 
     def _argv(self, *, permission_only: bool = False) -> list[str]:
+        """构造隔离的 App Server 启动参数，按认证与回合用途限制可用能力。
+
+        Args:
+            permission_only: 权限解析时关闭执行工具宿主。
+
+        Returns:
+            传给独立子进程的参数数组，不含访问令牌。
+        """
         args = [self.binary, "app-server", "--listen", "stdio://", "--strict-config",
                 "-c", f'model_provider="{self.provider}"', "-c", 'web_search="disabled"',
                 "-c", "mcp_servers={}", "--enable", "skip_host_skill_discovery"]
         if self.auth is not None:
-            # Replace the complete provider table so saved configuration cannot
-            # supply another URL, headers or credential mechanism for this token.
+            # 整体替换服务商配置，防止已有设置为本次凭据指定其他 URL、请求头或认证方式。
             args.extend(("-c", ('model_providers.openai_chatgpt_plan={'
                          'name="ChatGPT plan",base_url="https://api.openai.com/v1",'
                          'env_key="ACCESS_TOKEN",wire_api="responses",requires_openai_auth=false,'
@@ -682,45 +1021,104 @@ class CodexWorkerRuntime:
         env.update(CODEX_HOME=str(self.home), CODEX_SQLITE_HOME=str(self.home))
         return env
 
+    async def _authorize_process(
+        self, env: dict[str, str],
+    ) -> tuple[str | None, Callable[[], None] | None]:
+        """为当前子进程准备授权，后续检查只保留账号身份和授权版本。
+
+        Args:
+            env: 仅传入本次 CLI 的环境变量。
+
+        Returns:
+            账号绑定标识和授权检查回调，CLI 自行登录时两者都为空。
+
+        Raises:
+            BackendError: 授权凭据缺失或账号已变更。
+        """
+        if self.auth is None:
+            return None, None
+        auth = self.auth
+        grant = await asyncio.to_thread(auth.access)
+        if (not isinstance(grant.access_token, str) or not grant.access_token
+                or not isinstance(grant.registration_id, str) or not grant.registration_id
+                or not isinstance(grant.subject, str) or not grant.subject):
+            raise BackendError("SIWC 未返回有效的授权凭据与账号身份")
+        account = hashlib.sha256(json.dumps([grant.registration_id, grant.subject]).encode()).hexdigest()
+        registration, subject, epoch = grant.registration_id, grant.subject, grant.authorization_epoch
+
+        def check_auth() -> None:
+            auth.check_active(registration, subject, epoch)
+
+        await asyncio.to_thread(check_auth)
+        env["ACCESS_TOKEN"] = grant.access_token
+        return account, check_auth
+
+    async def _prepare_rollout(self, env: dict[str, str]) -> tuple[Path | None, dict[str, str] | None]:
+        """使用不含本次访问令牌的环境准备可选诊断，失败时继续执行。
+
+        Args:
+            env: 只在诊断可用时写入采集路径的子进程环境。
+
+        Returns:
+            采集目录或诊断不可用的原因，未启用时两者都为空。
+        """
+        if self.rollout is None:
+            return None, None
+        try:
+            capture = await asyncio.to_thread(self.rollout.prepare, self._environment())
+            if capture is not None:
+                env["CODEX_ROLLOUT_TRACE_ROOT"] = str(capture)
+                return capture, None
+            status = self.rollout.status()
+            reason = status.get("reason") if isinstance(status, dict) else None
+            diagnostic = {"reason": reason if reason in (
+                "unsupported_cli_version", "capture_unavailable") else "capture_unavailable"}
+            if isinstance(status, dict) and isinstance(status.get("cliVersion"), str):
+                diagnostic["cliVersion"] = status["cliVersion"]
+            return None, diagnostic
+        except Exception:  # noqa: BLE001 - 诊断失败不能中断任务。
+            return None, {"reason": "capture_unavailable"}
+
+    async def _initialize_session(self, rpc: _StdioSession, *, permission_only: bool) -> None:
+        """完成握手，仅在可调用宿主工具的执行回合声明扩展能力。
+
+        Args:
+            rpc: 本次启动的 App Server 会话。
+            permission_only: 独立的权限解析不开放工具。
+
+        Raises:
+            BackendError: 专用 CLI 未使用要求的账号类型登录。
+        """
+        initialization: dict[str, object] = {"clientInfo": {
+            "name": "lazyhz-superagent", "title": "LazyHz SuperAgent", "version": "0.2.0",
+        }}
+        if self.tools is not None and not permission_only:
+            initialization["capabilities"] = {"experimentalApi": True}
+        await rpc.rpc("initialize", initialization)
+        await rpc.send({"method": "initialized"})
+        if self.auth is None:
+            account_info = (await rpc.rpc("account/read", {"refreshToken": False})).get("account")
+            if not isinstance(account_info, dict) or account_info.get("type") != "chatgpt":
+                raise BackendError("SA 专用 CLI 未使用 ChatGPT 登录，请在专用目录完成订阅登录")
+
     @asynccontextmanager
     async def _connection(self, *, permission_only: bool = False) -> AsyncIterator[_StdioSession]:
+        """启动并登记单回合子进程，在退出前清理授权监听和进程。
+
+        Args:
+            permission_only: 权限解析使用无工具的独立会话。
+
+        Yields:
+            已完成协议握手和账户校验的会话。
+        """
         self._check_running()
         env = self._environment()
-        account = None
-        check_auth = None
-        if self.auth is not None:
-            grant = await asyncio.to_thread(self.auth.access)
-            if (not isinstance(grant.access_token, str) or not grant.access_token
-                    or not isinstance(grant.registration_id, str) or not grant.registration_id
-                    or not isinstance(grant.subject, str) or not grant.subject):
-                raise BackendError("SIWC 未返回有效的授权凭据与账号身份")
-            account = hashlib.sha256(json.dumps([grant.registration_id, grant.subject]).encode()).hexdigest()
-            registration, subject, epoch = grant.registration_id, grant.subject, grant.authorization_epoch
-            def check_auth():
-                self.auth.check_active(registration, subject, epoch)
-            await asyncio.to_thread(check_auth)
-            env["ACCESS_TOKEN"] = grant.access_token
-            del grant
+        account, check_auth = await self._authorize_process(env)
         self._check_running()
         process = None
         watcher = None
         rpc = None
-        capture = None
-        diagnostic_status = None
-        if self.rollout is not None:
-            try:
-                capture = await asyncio.to_thread(self.rollout.prepare, self._environment())
-                if capture is not None:
-                    env["CODEX_ROLLOUT_TRACE_ROOT"] = str(capture)
-                else:
-                    status = self.rollout.status()
-                    reason = status.get("reason") if isinstance(status, dict) else None
-                    diagnostic_status = {"reason": reason if reason in (
-                        "unsupported_cli_version", "capture_unavailable") else "capture_unavailable"}
-                    if isinstance(status, dict) and isinstance(status.get("cliVersion"), str):
-                        diagnostic_status["cliVersion"] = status["cliVersion"]
-            except Exception:  # noqa: BLE001 - A disabled diagnostic path never rejects work.
-                diagnostic_status = {"reason": "capture_unavailable"}
+        capture, diagnostic_status = await self._prepare_rollout(env)
         try:
             process = await asyncio.create_subprocess_exec(
                 *(self._argv(permission_only=True) if permission_only else self._argv()), cwd=self.workspace, env=env,
@@ -737,18 +1135,8 @@ class CodexWorkerRuntime:
                 self._processes[process] = asyncio.get_running_loop()
             rpc = _StdioSession(process, self._suspend_auth if self.auth is not None else None, account, check_auth)
             rpc.rollout_status = diagnostic_status
-            initialization = {"clientInfo": {
-                "name": "lazyhz-superagent", "title": "LazyHz SuperAgent", "version": "0.2.0",
-            }}
-            if self.tools is not None and not permission_only:
-                initialization["capabilities"] = {"experimentalApi": True}
-            await rpc.rpc("initialize", initialization)
-            await rpc.send({"method": "initialized"})
-            if self.auth is None:
-                account_info = (await rpc.rpc("account/read", {"refreshToken": False})).get("account")
-                if not isinstance(account_info, dict) or account_info.get("type") != "chatgpt":
-                    raise BackendError("SA 专用 CLI 未使用 ChatGPT 登录，请在专用目录完成订阅登录")
-            else:
+            await self._initialize_session(rpc, permission_only=permission_only)
+            if self.auth is not None:
                 await asyncio.to_thread(check_auth)
                 watcher = asyncio.create_task(self._watch_authorization(check_auth))
             yield rpc
@@ -768,8 +1156,24 @@ class CodexWorkerRuntime:
                 except Exception:  # noqa: BLE001 - Import failures cannot change task completion.
                     safe_emit(self.trace, "diagnostic.disabled", data={"reason": "rollout_import_unavailable"})
 
-    def run_turn(self, task: dict, text: str, session_id: str | None,
-                 save_session: SessionRecorder) -> WorkerOutput:
+    def run_turn(
+        self, task: WorkerInput, text: str, session_id: str | None, save_session: SessionRecorder,
+    ) -> WorkerOutput:
+        """运行一次 Codex 回合，区分启动失败和投递结果不确定。
+
+        Args:
+            task: 仅含本轮所需字段的执行输入。
+            text: 本轮指令正文。
+            session_id: 已有会话，首次执行时为 None。
+            save_session: 发送前保存会话、确认后补记回合的回调。
+
+        Returns:
+            模型的最终输出或等待宿主处理的仓库请求。
+
+        Raises:
+            BackendError: 无法启动、恢复或确认执行会话。
+            DeliveryUncertain: 输入可能已送达，禁止自动重发。
+        """
         try:
             return asyncio.run(self._run_turn(task, text, session_id, save_session))
         except (TimeoutError, EOFError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
@@ -778,7 +1182,14 @@ class CodexWorkerRuntime:
     def _permission_path(self, session_id: str) -> Path:
         return self.home / "sa-permission-sessions" / (hashlib.sha256(session_id.encode()).hexdigest() + ".json")
 
-    def _remember_permission(self, task: dict, session_id: str, context: dict) -> None:
+    def _remember_permission(self, task: WorkerBinding, session_id: str, context: PermissionContext) -> None:
+        """将权限解析上下文与任务、会话一同原子保存，供后续只读恢复。
+
+        Args:
+            task: 仅含委派身份的输入。
+            session_id: 新建的权限会话。
+            context: 发送前冻结的解释范围。
+        """
         path = self._permission_path(session_id)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         data = {"taskId": task["id"], "sessionId": session_id, "context": context}
@@ -789,11 +1200,21 @@ class CodexWorkerRuntime:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def interpret_permissions(self, task: dict, context: dict, save_session: SessionRecorder) -> dict:
-        """Interpret only a frozen trusted input in a fresh, tool-free native thread.
+    def interpret_permissions(
+        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+    ) -> PermissionResult:
+        """在独立、无工具的会话中解释权限指令。
 
-        This does not change the execution Session or mutate shared self.tools.
-        The returned intent must still be validated and applied by SA.
+        Args:
+            task: 只包含委派身份的输入。
+            context: 需要校验和冻结的解析上下文。
+            save_session: 保存权限会话和原生回合的回调。
+
+        Returns:
+            经协议校验、等待 SA 结合当前任务复核的意图。
+
+        Raises:
+            BackendError: 会话启动或权限解析失败。
         """
         frozen = permission_context(context)
         try:
@@ -801,7 +1222,23 @@ class CodexWorkerRuntime:
         except (TimeoutError, EOFError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             raise BackendError("无法启动权限意图解析，请核对独立 CLI、授权及协议") from error
 
-    async def _interpret_permissions(self, task: dict, context: dict, save_session: SessionRecorder) -> dict:
+    async def _interpret_permissions(
+        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+    ) -> PermissionResult:
+        """在独立只读会话中解析权限，先固定上下文和会话，再发送一次输入。
+
+        Args:
+            task: 仅包含委派身份的绑定。
+            context: 已校验的用户指令和仓库范围。
+            save_session: 记录发送前会话和接收回执的回调。
+
+        Returns:
+            按本次上下文核验的权限决定。
+
+        Raises:
+            BackendError: 会话隔离、服务商或授权校验失败。
+            DeliveryUncertain: 无法确定已发送输入的处理结果。
+        """
         async with self._connection(permission_only=True) as rpc:
             self._bind_trace(rpc, task, permission=True)
             options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
@@ -844,8 +1281,20 @@ class CodexWorkerRuntime:
             except Exception as error:
                 raise DeliveryUncertain("权限解析输入已发送，但未取得可核验的完整意图；原输入不会自动重发") from error
 
-    def read_permissions(self, task: dict, session_id: str, turn_id: str) -> dict | None:
-        """Read one recorded permission Turn; never resume it or send another input."""
+    def read_permissions(self, task: WorkerBinding, session_id: str, turn_id: str) -> PermissionResult | None:
+        """按原会话冻结的上下文核对权限决定，不恢复执行或重发。
+
+        Args:
+            task: 任务及原委派身份。
+            session_id: 解析会话标识。
+            turn_id: 本次待核对的解析回合。
+
+        Returns:
+            已校验的决定，历史不完整或没有最终答复时为 None。
+
+        Raises:
+            BackendError: 本地记录与任务不匹配或无法读取历史。
+        """
         try:
             record = json.loads(self._permission_path(session_id).read_text(encoding="utf-8"))
             if record.get("taskId") != task["id"] or record.get("sessionId") != session_id:
@@ -855,18 +1304,54 @@ class CodexWorkerRuntime:
         except (TimeoutError, EOFError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             raise BackendError("无法核对权限解析历史，请保留原任务与投递记录") from error
 
-    async def _read_permissions(self, task: dict, session_id: str, turn_id: str, context: dict) -> dict | None:
+    def _find_history_turn(
+        self, history: dict[str, object], session_id: str, turn_id: str,
+    ) -> _HistoryTurn | None:
+        """先核对会话和服务商，再要求目标回合唯一，避免恢复其他投递的结果。
+
+        Args:
+            history: thread/read 返回的原生历史。
+            session_id: 绑定到任务的会话。
+            turn_id: 原投递确认的回合编号。
+
+        Returns:
+            唯一匹配的回合，归属或数量不符时返回 None。完整性由调用方按用途判断。
+
+        Raises:
+            TypeError: 历史缺少有效会话或回合列表。
+        """
+        thread = history.get("thread")
+        if not isinstance(thread, dict):
+            raise TypeError("会话历史缺少 thread")
+        if thread.get("id") != session_id or thread.get("modelProvider") != self.provider:
+            return None
+        turns = thread.get("turns")
+        if not isinstance(turns, list) or not all(isinstance(item, dict) for item in turns):
+            raise TypeError("会话历史缺少有效的回合列表")
+        matches = [item for item in turns if item.get("id") == turn_id]
+        return cast(_HistoryTurn, matches[0]) if len(matches) == 1 else None
+
+    async def _read_permissions(
+        self, task: WorkerBinding, session_id: str, turn_id: str, context: PermissionContext,
+    ) -> PermissionResult | None:
+        """在独立连接中读取已完成的权限回合，按原上下文重新校验。
+
+        Args:
+            task: 原任务及委派身份。
+            session_id: 原生会话标识。
+            turn_id: 需要唯一匹配的原生回合。
+            context: 原权限会话保存的用户指令和仓库范围。
+
+        Returns:
+            核验后的决定，历史不完整或没有最终答复时为 None。
+        """
         async with self._connection(permission_only=True) as rpc:
             self._bind_trace(rpc, task, permission=True)
             self._account_binding(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
-        thread = history["thread"]
-        if thread.get("id") != session_id or thread.get("modelProvider") != self.provider:
+        turn = self._find_history_turn(history, session_id, turn_id)
+        if turn is None:
             return None
-        matches = [turn for turn in thread["turns"] if turn.get("id") == turn_id]
-        if len(matches) != 1:
-            return None
-        turn = matches[0]
         if turn.get("status") != "completed" or turn.get("itemsView", "full") != "full":
             return None
         for item in reversed(turn["items"]):
@@ -874,8 +1359,61 @@ class CodexWorkerRuntime:
                 return validate_interpretation(context, json.loads(item.get("text")))
         return None
 
-    async def _run_turn(self, task: dict, text: str, session_id: str | None,
-                        save_session: SessionRecorder) -> WorkerOutput:
+    async def _open_thread(
+        self, rpc: _StdioSession, session_id: str | None, instructions: str,
+        definitions: list[ToolDefinition],
+    ) -> str:
+        """新建或恢复只读会话，检查会话归属、订阅模式与 MCP 状态。
+
+        Args:
+            rpc: 已完成初始化的 App Server 连接。
+            session_id: 要恢复的会话，首次调用时为空。
+            instructions: 对应本轮职责的开发者指令。
+            definitions: 仅可在新建会话时注册的工具。
+
+        Returns:
+            经核验的原生会话 ID。
+
+        Raises:
+            BackendError: 会话、订阅模式或 MCP 隔离不符合要求。
+        """
+        options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
+                   "approvalPolicy": "never", "developerInstructions": instructions}
+        if self.model:
+            options["model"] = self.model
+        if session_id:
+            options["threadId"] = session_id
+        elif definitions:
+            options["dynamicTools"] = definitions
+        opened = await rpc.rpc("thread/resume" if session_id else "thread/start", options)
+        thread_id = opened["thread"]["id"]
+        if not isinstance(thread_id, str) or not thread_id or (session_id and session_id != thread_id):
+            raise BackendError("Codex 回传的执行会话与当前委派不符")
+        if opened.get("modelProvider") != self.provider:
+            raise BackendError("Codex 回传的 provider 与当前订阅接入模式不匹配")
+        servers = await rpc.rpc("mcpServerStatus/list", {"threadId": thread_id, "limit": 1})
+        if servers.get("data") != [] or servers.get("nextCursor"):
+            raise BackendError("Worker 会话带有 MCP 接入，请使用仅用于 BUG 问答的干净配置")
+        return thread_id
+
+    async def _run_turn(
+        self, task: WorkerInput, text: str, session_id: str | None, save_session: SessionRecorder,
+    ) -> WorkerOutput:
+        """核对绑定后发送一次输入，在会话创建和回合确认时分别保存回执。
+
+        Args:
+            task: 当前调用的独立输入。
+            text: 本轮指令或补充正文。
+            session_id: 待恢复会话，首次执行时为空。
+            save_session: 任务服务提供的持久化回调。
+
+        Returns:
+            本轮输出或待任务服务处理的申请。
+
+        Raises:
+            BackendError: 会话校验失败或后端明确拒绝。
+            DeliveryUncertain: 发起回合后无法核对执行结果。
+        """
         tools = self.tools
         definitions = self._definitions(task, tools)
         if session_id:
@@ -903,50 +1441,12 @@ class CodexWorkerRuntime:
             self._bind_trace(rpc, task)
             if session_id:
                 self._account_binding(task, session_id, rpc.account)
-            options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
-                       "approvalPolicy": "never", "developerInstructions": instructions}
-            if self.model:
-                options["model"] = self.model
-            if session_id:
-                options["threadId"] = session_id
-            elif definitions:
-                options["dynamicTools"] = definitions
-            opened = await rpc.rpc("thread/resume" if session_id else "thread/start", options)
-            thread_id = opened["thread"]["id"]
-            if not isinstance(thread_id, str) or not thread_id or (session_id and session_id != thread_id):
-                raise BackendError("Codex 回传的执行会话与当前委派不符")
-            if opened.get("modelProvider") != self.provider:
-                raise BackendError("Codex 回传的 provider 与当前订阅接入模式不匹配")
-            servers = await rpc.rpc("mcpServerStatus/list", {"threadId": thread_id, "limit": 1})
-            if servers.get("data") != [] or servers.get("nextCursor"):
-                raise BackendError("Worker 会话带有 MCP 接入，请使用仅用于 BUG 问答的干净配置")
+            thread_id = await self._open_thread(rpc, session_id, instructions, definitions)
             if not session_id:
                 self._account_binding(task, thread_id, rpc.account, create=True)
                 self._remember_tools(task, thread_id, definitions)
             save_session(thread_id)
-            snapshot = {
-                "issue": task["issue"], "title": task["title"], "description": task.get("description", ""),
-                "instruction": text,
-            }
-            if "labels" in task:
-                # 保留空列表：恢复时标签已移除也应明确更新，不能沿用模型旧印象。
-                snapshot["labels"] = task["labels"]
-            attachments = task.get("attachments", [])
-            if attachments:
-                snapshot["attachments"] = attachments
-                snapshot["materialNotice"] = "仅本轮附带的图片可作为视觉证据；failed/unsupported/pending 材料尚未读取，不得声称已查看。"
-            if catalog:
-                snapshot["taskInstruction"] = task.get("instruction", text)
-                snapshot["repositoryCatalog"] = catalog
-                snapshot["repositoryRequests"] = [
-                    {"repositoryId": row["repositoryId"], "status": row["status"],
-                     "access": row.get("access"), "grantedAccess": row.get("grantedAccess"),
-                     **({"reason": row["reason"]} if "reason" in row else {})}
-                    for row in task.get("repositoryRequests", [])
-                ]
-                snapshot["permissions"] = task.get("permissions", [])
-            content = (json.dumps(snapshot, ensure_ascii=False)
-                       if catalog or attachments or "labels" in task or not session_id else text)
+            content = _build_turn_text(task, text, catalog, resuming=bool(session_id))
             inputs = [{"type": "text", "text": content, "text_elements": []}, *image_inputs(task)]
             self._check_running()
             if rpc.check_auth is not None:
@@ -966,15 +1466,39 @@ class CodexWorkerRuntime:
             except Exception as error:
                 raise DeliveryUncertain("已向 Codex 发送输入，未取得完整回合结果，请核对原会话") from error
 
-    def read_turn(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None:
-        """Read-only reconciliation. Never resume a thread or send input here."""
+    def read_turn(self, task: WorkerInput, session_id: str, turn_id: str) -> WorkerOutput | None:
+        """只读核对原回合，必要时恢复已持久化的宿主工具申请。
+
+        Args:
+            task: 原任务及委派身份。
+            session_id: 原会话标识。
+            turn_id: 原投递回合。
+
+        Returns:
+            确认的执行结果，无法确定时返回 None。
+
+        Raises:
+            BackendError: 无法读取或核验会话历史。
+        """
         try:
             return asyncio.run(self._read_turn(task, session_id, turn_id))
         except (TimeoutError, EOFError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             raise BackendError("无法核对 Codex 会话历史，请稍后重试") from error
 
-    def confirm_interrupted(self, task: dict, session_id: str, turn_id: str) -> bool:
-        """Read-only proof for an explicitly requested retry; never resume or send."""
+    def confirm_interrupted(self, task: WorkerInput, session_id: str, turn_id: str) -> bool:
+        """用户明确请求重试后，只读核验中断回合是否仅含用户输入。
+
+        Args:
+            task: 原任务及会话绑定。
+            session_id: 待核对的原生会话。
+            turn_id: 用户明确确认的原生回合。
+
+        Returns:
+            历史明确标记为完整且未发现任何执行动作时为 True。
+
+        Raises:
+            BackendError: 无法取得有效的会话历史。
+        """
         if task.get("threadId") != session_id or not session_id or not turn_id:
             return False
         try:
@@ -982,44 +1506,57 @@ class CodexWorkerRuntime:
         except (TimeoutError, EOFError, OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             raise BackendError("无法确认原回合已中断且没有执行动作，原输入不会重新发送") from error
 
-    async def _confirm_interrupted(self, task: dict, session_id: str, turn_id: str) -> bool:
+    async def _confirm_interrupted(self, task: WorkerInput, session_id: str, turn_id: str) -> bool:
+        """只读核对显式重试依据，缺失完整性标识时拒绝确认。
+
+        Args:
+            task: 原任务及委派身份。
+            session_id: 原生会话标识。
+            turn_id: 需要唯一匹配的原生回合。
+
+        Returns:
+            完整回合已中断、没有错误且历史仅含用户消息时为 True。
+        """
         async with self._connection() as rpc:
             self._bind_trace(rpc, task)
             self._account_binding(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
-        thread = history["thread"]
-        if thread.get("id") != session_id or thread.get("modelProvider") != self.provider:
+        turn = self._find_history_turn(history, session_id, turn_id)
+        if turn is None:
             return False
-        matches = [turn for turn in thread["turns"] if turn.get("id") == turn_id]
-        if len(matches) != 1:
-            return False
-        turn = matches[0]
         items = turn.get("items")
         return (turn.get("status") == "interrupted" and turn.get("itemsView") == "full"
                 and turn.get("error") is None and isinstance(items, list) and bool(items)
                 and all(isinstance(item, dict) and item.get("type") == "userMessage" for item in items))
 
-    async def _read_turn(self, task: dict, session_id: str, turn_id: str) -> WorkerOutput | None:
+    async def _read_turn(self, task: WorkerInput, session_id: str, turn_id: str) -> WorkerOutput | None:
+        """读取完成回合的最终答复，必要时核对已经落库的工作区申请。
+
+        Args:
+            task: 原任务及委派身份。
+            session_id: 原生会话标识。
+            turn_id: 需要唯一匹配的原生回合。
+
+        Returns:
+            可核验的业务输出或待处理申请，依据不足时返回 None。
+
+        Raises:
+            ValueError: 答复或恢复的申请不符合 Worker 契约。
+        """
         async with self._connection() as rpc:
             self._bind_trace(rpc, task)
             self._account_binding(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
-        thread = history["thread"]
-        if thread.get("id") != session_id or thread.get("modelProvider") != self.provider:
+        turn = self._find_history_turn(history, session_id, turn_id)
+        if turn is None:
             return None
-        matches = [turn for turn in thread["turns"] if turn.get("id") == turn_id]
-        if len(matches) != 1:
-            return None
-        turn = matches[0]
         if turn.get("status") not in ("completed", "interrupted") or turn.get("itemsView", "full") != "full":
             return None
         if turn["status"] == "completed":
             for item in reversed(turn["items"]):
                 if _answer(item):
                     return _parse_output(item.get("text"))
-        # An interrupted native Turn has no final agent message. A persisted host-tool
-        # request can bridge the crash between native interruption and task publication.
-        # The callback must correlate its record with this exact native session/turn.
+        # 原生中断与申请发布之间可能发生崩溃，只能恢复同一会话、同一回合的已保存申请。
         recover = getattr(self.tools, "recover_deferred", None)
         if recover is not None:
             output = await asyncio.to_thread(recover, task, session_id, turn_id)
@@ -1037,12 +1574,9 @@ class CodexWorkerRuntime:
                 pass
 
     def close(self) -> None:
+        """停止创建连接，通知各事件循环终止活动进程，随后关闭可选采集器。"""
         with self._lock:
             self._closed = True
             for proc, loop in self._processes.items():
                 loop.call_soon_threadsafe(self._kill, proc)
-        if self.rollout is not None:
-            try:
-                self.rollout.close()
-            except Exception:  # noqa: BLE001 - Observation shutdown cannot hold Worker shutdown.
-                pass
+        self._close_rollout()

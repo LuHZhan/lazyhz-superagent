@@ -8,8 +8,10 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from sa.errors import BackendError
+from sa.execution import container_program
 from sa.execution.container_files import FILE_PROGRAM
 from sa.execution.docker import CommandResult, DockerExecutor, WorkspaceMount
 from sa.execution.environments import Environment, EnvironmentCatalog
@@ -213,6 +215,25 @@ class DockerExecutorTests(unittest.TestCase):
         self.assertEqual(len(result.stderr), 1024)
         self.assertTrue(result.truncated)
 
+    def test_subprocess_drains_stderr_while_writing_input(self) -> None:
+        """子进程先写满错误管道再读入参时，双向传输不能相互等待。"""
+        executor = DockerExecutor(self.root / "runner-state", self.catalog, docker_bin=sys.executable)
+        payload = "测试输入" * 16384
+        program = (
+            "import sys\n"
+            "sys.stderr.buffer.write(b'x' * 262144)\n"
+            "sys.stderr.buffer.flush()\n"
+            "data = sys.stdin.buffer.read()\n"
+            "print(len(data))\n"
+        )
+        result = executor._run(["-c", program], input_text=payload, timeout=10, output_limit=1024)
+
+        self.assertFalse(result.timed_out)
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.stdout.strip(), str(len(payload.encode("utf-8"))))
+        self.assertEqual(result.stderr, "x" * 1024)
+        self.assertTrue(result.truncated)
+
     def test_subprocess_timeout_is_observed(self):
         executor = DockerExecutor(self.root / "runner-state", self.catalog, docker_bin=sys.executable)
         result = executor._run(["-c", "import time;time.sleep(10)"], timeout=1)
@@ -222,10 +243,49 @@ class DockerExecutorTests(unittest.TestCase):
         for path in ("../secret", "/etc/passwd", ".git/config", "nested/.git/index", "x\\y", "."):
             result = subprocess.run([sys.executable, "-c", FILE_PROGRAM],
                 input=json.dumps({"op": "read", "root": "/does-not-exist", "path": path}),
-                capture_output=True, text=True, encoding="utf-8", timeout=10)
+                capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
             self.assertEqual(result.returncode, 2)
             self.assertFalse(json.loads(result.stdout)["ok"])
             self.assertNotIn("O_DIRECTORY", result.stdout)
+
+
+class FileRequestTests(unittest.TestCase):
+    """用替身隔离 Linux 目录描述符，跨平台检查文件协议。"""
+
+    def test_read_offsets_are_character_counts(self) -> None:
+        """多字节文本仍按字符分页，且读取后释放父目录。"""
+        with (
+            patch.object(container_program, "_open_parent", return_value=(12, "note.txt")),
+            patch.object(container_program, "_read_text", return_value=("a汉字z", 0o644)),
+            patch.object(container_program.os, "close") as close,
+        ):
+            result = container_program.run({
+                "op": "read", "root": "/workspace/repo", "path": "note.txt", "offset": 1, "limit": 2,
+            })
+        close.assert_called_once_with(12)
+        self.assertEqual(result, {
+            "path": "note.txt", "text": "汉字", "offset": 1, "nextOffset": 3,
+            "totalCharacters": 4, "truncated": True,
+        })
+
+    def test_patch_requires_unique_match_before_publication(self) -> None:
+        """替换前检查匹配次数，提交时带上原文和原权限位。"""
+        with (
+            patch.object(container_program, "_open_parent", return_value=(12, "note.txt")),
+            patch.object(container_program, "_read_text", return_value=("word word", 0o100755)),
+            patch.object(container_program, "_publish") as publish,
+            patch.object(container_program.os, "close") as close,
+        ):
+            request: container_program.PatchRequest = {
+                "op": "patch", "root": "/workspace/repo", "path": "note.txt", "old": "word", "new": "done",
+            }
+            with self.assertRaisesRegex(ValueError, "唯一匹配"):
+                container_program.run(request)
+            publish.assert_not_called()
+            request["old"] = "word word"
+            container_program.run(request)
+        publish.assert_called_once_with(12, "note.txt", b"done", 0o755, original="word word")
+        self.assertEqual(close.call_count, 2)
 
 
 class EnvironmentCatalogTests(unittest.TestCase):
@@ -253,7 +313,7 @@ class ContainerFileProgramTests(unittest.TestCase):
 
             def invoke(**values):
                 process = subprocess.run([sys.executable, "-c", FILE_PROGRAM],
-                    input=json.dumps(dict(root=temporary, **values)), capture_output=True, text=True, timeout=10)
+                    input=json.dumps(dict(root=temporary, **values)), capture_output=True, text=True, timeout=10, check=False)
                 return json.loads(process.stdout)
 
             self.assertTrue(invoke(op="patch", path="src/test.txt", old="", new="hello")["ok"])

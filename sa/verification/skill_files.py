@@ -3,10 +3,11 @@
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TypedDict
 
 import yaml
 
-from ..vac.VaCBindings import LINKS, READS, check_bindings
+from ..vac.VaCBindings import LINKS, READS, DeviceBindings, check_bindings
 from .protocol import KEY, OBSERVATIONS, check, nonempty, parse_skill
 
 # 仅发布工作台实际展示的字段，不回传本地文件的其他元数据。
@@ -14,7 +15,19 @@ VISIBLE = ("name", "roles", "tools", "body", "enabled", "vac", "revision")
 OPTIONAL_TOOLS = {"device_status", "device_screenshot", "device_logs"}
 
 
-def _real_test(fields: dict) -> dict:
+class _DeviceAccess(TypedDict):
+    requires_device: bool
+    device_type: str
+    tools: list[str]
+    vac: DeviceBindings
+
+
+class SkillPreview(TypedDict):
+    markdown: str
+    skill: dict[str, object]
+
+
+def _real_test(fields: dict[str, object]) -> _DeviceAccess:
     """根据用户选择的行为确定驱动权限，禁止客户端直接指定手势工具。
 
     Args:
@@ -44,7 +57,7 @@ def _real_test(fields: dict) -> dict:
     return {"requires_device": True, "device_type": "android_mumu", "tools": tools, "vac": vac}
 
 
-def _markdown(meta: dict, body: str) -> str:
+def _markdown(meta: dict[str, object], body: str) -> str:
     """生成与 SKILL.md 约定一致的 YAML 文件头和 Markdown 正文。
 
     Args:
@@ -58,7 +71,7 @@ def _markdown(meta: dict, body: str) -> str:
     return f"---\n{header}---\n{body.rstrip()}\n"
 
 
-def configure(root: Path, request: dict, *, save: bool = False) -> dict:
+def configure(root: Path, request: dict[str, object], *, save: bool = False) -> SkillPreview:
     """预览或保存一个 Skill。预览无写入，实际保存由方案管理锁串行保护。
 
     Args:

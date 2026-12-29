@@ -7,11 +7,12 @@ import socketserver
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
 
-from ..execution.docker import WorkspaceMount
-from .protocol import check
+from ..execution.docker import DockerExecutor, WorkspaceMount
+from .protocol import DeviceRuntime, check
 
 # 固定入口的容器内转发同时支持 HTTP 与 WebSocket，端口来自 SA 的服务配置。
 _RELAY = """
@@ -47,7 +48,7 @@ class _Bridge(socketserver.ThreadingTCPServer):
 
     daemon_threads = True
 
-    def __init__(self, binary, container, port):
+    def __init__(self, binary: str, container: str, port: int) -> None:
         """限定转发目的地。
 
         Args:
@@ -61,7 +62,7 @@ class _Bridge(socketserver.ThreadingTCPServer):
         self.lock = threading.Lock()
         self.stopped = False
 
-    def stop(self):
+    def stop(self) -> None:
         """释放监听器和本轮仍在服务的 Docker 客户端。"""
         self.shutdown()
         self.server_close()
@@ -72,7 +73,7 @@ class _Bridge(socketserver.ThreadingTCPServer):
 
 
 class _Pipe(socketserver.BaseRequestHandler):
-    def handle(self):
+    def handle(self) -> None:
         """按连接转发字节，不解析、不记录设备请求。"""
         server = self.server
         with server.lock:
@@ -82,7 +83,7 @@ class _Pipe(socketserver.BaseRequestHandler):
                                     stderr=subprocess.DEVNULL)
             server.pending.add(proc)
 
-        def upload():
+        def upload() -> None:
             with contextlib.suppress(OSError):
                 while data := self.request.recv(65536):
                     proc.stdin.write(data)
@@ -107,7 +108,7 @@ class _Pipe(socketserver.BaseRequestHandler):
             proc.stdout.close()
 
 
-def wait_for(probe, check_active, message, timeout=90):
+def wait_for(probe: Callable[[], bool], check_active: Callable[[], None], message: str, timeout: float = 90) -> None:
     """等待可验证的外部状态，轮询之间检查取消。
 
     Args:
@@ -132,7 +133,7 @@ def wait_for(probe, check_active, message, timeout=90):
     raise ValueError(message)
 
 
-def _ready(port):
+def _ready(port: int) -> bool:
     """确认当前端口返回 Metro 状态。
 
     Args:
@@ -151,7 +152,10 @@ def _ready(port):
 
 
 @contextlib.contextmanager
-def serve(executor, owner, runtime, source: Path, marker, check_active):
+def serve(
+    executor: DockerExecutor, owner: str, runtime: DeviceRuntime, source: Path, marker: str,
+    check_active: Callable[[], None],
+) -> Iterator[tuple[str, int]]:
     """启动任务独占的 Metro，外层设备会话按归属回收容器。
 
     Args:

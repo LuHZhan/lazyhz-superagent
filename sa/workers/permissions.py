@@ -1,6 +1,7 @@
 """Worker interprets trusted messages; SA remains responsible for authorization."""
 
 import json
+from typing import Literal, NotRequired, TypedDict
 
 PERMISSION_INSTRUCTIONS = """你是当前 Task 的 Worker，正在进行独立的权限意图解析步骤。
 只解释输入 messages 中本人发出的指令，repositories 是允许引用的仓库目录，current 是已有权限意图。
@@ -22,28 +23,72 @@ PERMISSION_INSTRUCTIONS = """你是当前 Task 的 Worker，正在进行独立�
 EFFECTS = frozenset(("keep", "allow", "deny", "ask"))
 
 
-def permission_context(value: dict) -> dict:
-    """Reject extra context, including work descriptions and execution history."""
-    if not isinstance(value, dict):
-        raise TypeError("权限解析上下文必须是对象")
-    if set(value) not in ({"messages", "repositories", "current"},
-                          {"messages", "repositories", "current", "clarifications"}):
-        raise ValueError("权限解析只接受本人消息、仓库目录和当前权限")
-    messages, repos, current = value["messages"], value["repositories"], value["current"]
-    if not isinstance(messages, list) or not 1 <= len(messages) <= 64:
-        raise ValueError("权限解析需提供 1–64 条本人消息")
-    if not isinstance(repos, list) or not 1 <= len(repos) <= 128:
-        raise ValueError("权限解析需提供 1–128 个已登记仓库")
-    message_ids, repo_ids = set(), set()
-    for message in messages:
-        if (not isinstance(message, dict) or set(message) != {"id", "text"}
-                or not isinstance(message["id"], str) or not 0 < len(message["id"]) <= 256
-                or not isinstance(message["text"], str) or not 0 < len(message["text"]) <= 40000
-                or message["id"] in message_ids):
-            raise ValueError("权限解析消息身份或正文无效")
-        message_ids.add(message["id"])
-    clarifications = value.get("clarifications", [])
-    if not isinstance(clarifications, list) or len(clarifications) > len(messages):
+PermissionEffect = Literal["allow", "deny", "ask"]
+PermissionAction = Literal["keep", "allow", "deny", "ask"]
+
+
+class PermissionMessage(TypedDict):
+    id: str
+    text: str
+
+
+class Clarification(TypedDict):
+    message_id: str
+    question: str
+
+
+class PermissionRepository(TypedDict):
+    id: str
+    role: str
+    description: str
+
+
+class PermissionEffects(TypedDict):
+    read: PermissionEffect
+    write: PermissionEffect
+
+
+class RepositoryPermissions(PermissionEffects):
+    repository_id: str
+
+
+class PermissionContext(TypedDict):
+    """独立解析回合可见的用户指令、仓库摘要和授权状态。"""
+
+    messages: list[PermissionMessage]
+    repositories: list[PermissionRepository]
+    current: list[RepositoryPermissions]
+    clarifications: NotRequired[list[Clarification]]
+
+
+class PermissionChange(TypedDict):
+    repository_id: str
+    read: PermissionAction
+    write: PermissionAction
+    evidence: str
+
+
+class PermissionDecision(TypedDict):
+    message_id: str
+    changes: list[PermissionChange]
+    question: str
+
+
+class PermissionResult(TypedDict):
+    decisions: list[PermissionDecision]
+
+
+def _validate_clarifications(clarifications: object, message_ids: set[str]) -> None:
+    """确认澄清问题只关联本批次中出现过的消息。
+
+    Args:
+        clarifications: 历史批次可能省略的澄清列表。
+        message_ids: 本批次中已验证且不重复的消息 ID。
+
+    Raises:
+        ValueError: 关联无效、重复或问题超过长度限制。
+    """
+    if not isinstance(clarifications, list) or len(clarifications) > len(message_ids):
         raise ValueError("权限澄清关联无效")
     clarification_ids = set()
     for clarification in clarifications:
@@ -55,6 +100,19 @@ def permission_context(value: dict) -> dict:
                 or not 0 < len(clarification["question"]) <= 2000):
             raise ValueError("权限澄清必须关联本次消息与原问题")
         clarification_ids.add(clarification["message_id"])
+
+
+def _validate_repositories(repos: list[object], current: object) -> None:
+    """核对仓库目录与当前权限的一一对应关系。
+
+    Args:
+        repos: 限定数量后的候选仓库列表。
+        current: 待检查的读写权限。
+
+    Raises:
+        ValueError: 仓库或权限缺失、重复或读写状态冲突。
+    """
+    repo_ids = set()
     for repo in repos:
         if (not isinstance(repo, dict) or set(repo) != {"id", "role", "description"}
                 or not isinstance(repo["id"], str) or not 0 < len(repo["id"]) <= 128
@@ -74,14 +132,56 @@ def permission_context(value: dict) -> dict:
                 or (state["write"] == "allow" and state["read"] != "allow")):
             raise ValueError("权限解析当前状态无效")
         seen.add(state["repository_id"])
+
+
+def permission_context(value: object) -> PermissionContext:
+    """校验权限解析输入并用 JSON 往返复制，隔离执行历史和任务描述。
+
+    Args:
+        value: 新组装或从数据库恢复的解析上下文。
+
+    Returns:
+        仅含允许字段的独立副本。
+
+    Raises:
+        TypeError: 输入不是对象。
+        ValueError: 字段、引用关系或序列化大小不符合限制。
+    """
+    if not isinstance(value, dict):
+        raise TypeError("权限解析上下文必须是对象")
+    if set(value) not in ({"messages", "repositories", "current"},
+                          {"messages", "repositories", "current", "clarifications"}):
+        raise ValueError("权限解析只接受本人消息、仓库目录和当前权限")
+    messages, repos, current = value["messages"], value["repositories"], value["current"]
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 64:
+        raise ValueError("权限解析需提供 1–64 条本人消息")
+    if not isinstance(repos, list) or not 1 <= len(repos) <= 128:
+        raise ValueError("权限解析需提供 1–128 个已登记仓库")
+    message_ids = set()
+    for message in messages:
+        if (not isinstance(message, dict) or set(message) != {"id", "text"}
+                or not isinstance(message["id"], str) or not 0 < len(message["id"]) <= 256
+                or not isinstance(message["text"], str) or not 0 < len(message["text"]) <= 40000
+                or message["id"] in message_ids):
+            raise ValueError("权限解析消息身份或正文无效")
+        message_ids.add(message["id"])
+    _validate_clarifications(value.get("clarifications", []), message_ids)
+    _validate_repositories(repos, current)
     serialized = json.dumps(value, ensure_ascii=False, allow_nan=False)
     if len(serialized.encode("utf-8")) > 262144:
         raise ValueError("权限解析上下文超过 256 KiB，请拆分指令")
     return json.loads(serialized)
 
 
-def permission_schema(context: dict) -> dict:
-    """Constrain IDs before model invocation; validate again at the SA boundary."""
+def permission_schema(context: PermissionContext) -> dict[str, object]:
+    """用本批次的消息和仓库 ID 约束模型输出范围。
+
+    Args:
+        context: 当前批次的解析上下文。
+
+    Returns:
+        本次请求的 JSON Schema。
+    """
     context = permission_context(context)
     change = {
         "type": "object", "additionalProperties": False,
@@ -105,8 +205,20 @@ def permission_schema(context: dict) -> dict:
     }
 
 
-def validate_interpretation(context: dict, value: dict) -> dict:
-    """Check provenance and consistency, not whether the model understood Chinese."""
+def validate_interpretation(context: PermissionContext, value: object) -> PermissionResult:
+    """按消息顺序核对意图和原文依据，逐次检查读写权限是否一致。
+
+    Args:
+        context: 原始指令和授权状态。
+        value: 尚未信任的模型输出。
+
+    Returns:
+        已校验的决策副本。
+
+    Raises:
+        TypeError: 输入不是对象。
+        ValueError: 消息关联、依据或权限组合无效。
+    """
     context = permission_context(context)
     if not isinstance(value, dict):
         raise TypeError("权限意图必须是对象")

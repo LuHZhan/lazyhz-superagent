@@ -2,12 +2,39 @@
 
 import json
 import sqlite3
+from typing import TypedDict
+
+
+class RepositoryView(TypedDict):
+    """工作台上的仓库申请与实际授予的访问范围。"""
+
+    repoId: str
+    reason: str
+    status: str
+    questionId: str | None
+    branch: str | None
+    baseSha: str | None
+    worktreePath: str | None
+    error: str | None
+    baseBranch: str | None
+    access: str
+    grantedAccess: str | None
+    workspaceKind: str
+
+
+class OperationView(TypedDict):
+    id: str
+    tool: str
+    state: str
+    result: dict[str, object] | None
+    startedAt: str
+    finishedAt: str | None
 
 
 class WorkspaceDAO:
     @staticmethod
-    def list_repository_requests(db: sqlite3.Connection, task_id: str) -> list[dict]:
-        return [dict(entry) for entry in db.execute(
+    def list_repository_requests(db: sqlite3.Connection, task_id: str) -> list[RepositoryView]:
+        return [RepositoryView(**dict(entry)) for entry in db.execute(
             """SELECT repo_id AS repoId, reason, status, question_id AS questionId, branch,
                       base_sha AS baseSha, worktree_path AS worktreePath, error,
                       CASE WHEN json_valid(config) THEN json_extract(config,'$[2]') END AS baseBranch,
@@ -15,7 +42,7 @@ class WorkspaceDAO:
                FROM repository_requests WHERE task_id=? ORDER BY rowid""", (task_id,))]
 
     @staticmethod
-    def list_recent_operations(db: sqlite3.Connection, task_id: str, limit: int) -> list[dict]:
+    def list_recent_operations(db: sqlite3.Connection, task_id: str, limit: int) -> list[OperationView]:
         rows = db.execute("""SELECT id,tool,state,result,started_at AS startedAt,finished_at AS finishedAt
                            FROM workspace_operations WHERE task_id=? ORDER BY rowid DESC LIMIT ?""", (task_id, limit))
         return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None} for row in rows]
@@ -59,7 +86,7 @@ class WorkspaceDAO:
         return row is not None
 
     @staticmethod
-    def get_retry_snapshot(db: sqlite3.Connection, task_id: str) -> list[dict]:
+    def get_retry_snapshot(db: sqlite3.Connection, task_id: str) -> list[dict[str, object]]:
         """按稳定顺序保留全部申请字段供重试时比较。
 
         Args:
@@ -249,7 +276,7 @@ class WorkspaceDAO:
 
     @staticmethod
     def defer_request(db: sqlite3.Connection, op_id: str, task_id: str, run_id: str, tool: str,
-                      arguments: str, result: dict, started_at: str) -> None:
+                      arguments: str, result: dict[str, object], started_at: str) -> None:
         """保存等待审批的工具结果，重复调用保留原记录。
 
         Args:
@@ -295,7 +322,7 @@ class WorkspaceDAO:
         db.execute("UPDATE workspace_operations SET state='uncertain',finished_at=? WHERE id=?", (finished_at, op_id))
 
     @staticmethod
-    def finish_operation(db: sqlite3.Connection, op_id: str, state: str, result: dict, finished_at: str) -> None:
+    def finish_operation(db: sqlite3.Connection, op_id: str, state: str, result: dict[str, object], finished_at: str) -> None:
         """保存工具的最终状态和结果。
 
         Args:

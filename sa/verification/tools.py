@@ -8,30 +8,42 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from sqlite3 import Row
-from typing import TYPE_CHECKING
+from sqlite3 import Connection, Row
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from ..db import verification_dao as dbs
 from ..errors import BackendError, FatalToolError
 from ..execution.docker import WorkspaceMount
 from ..observability import safe_emit
 from ..vac.VaCAndroid import AndroidDriver
+from ..vac.VaCBindings import DeviceBindings
 from ..vac.VaCCompiler import validate_and_bind
 from ..vac.VaCEvidenceManager import VaCEvidenceManager
+from ..vac.VaCIR import CheckReport, EvidenceRecord, ReportSummary
 from ..vac.VaCRuntime import run_check
-from .protocol import check, encode, skills
+from ..workers.runtime import WorkerInput
+from ..workers.tools import ToolDefinition
+from .protocol import PlanStep, StepOutput, check, encode, skills
 from .vac_ontology import VaCOntologySnapshot
 from .vac_rules import bind_rules, build_result, read_capability
 
 if TYPE_CHECKING:
     from .engine import Verification
+    from .workspace import Candidate
 
 REQUEST_TIMEOUT = 90
 
 
 @contextmanager
-def _execution():
-    """把实际操作失败与模型可以改正的参数错误分开。"""
+def _execution() -> Iterator[None]:
+    """将实际操作失败与模型可更正的参数错误分开。
+
+    Yields:
+        已完成参数检查的执行范围。
+
+    Raises:
+        FatalToolError: 执行期间发生无法在本轮内纠正的业务错误。
+    """
     try:
         yield
     except ValueError as error:
@@ -41,7 +53,7 @@ def _execution():
 class Device:
     """一个安装配置一台专用模拟器，按完整阶段互斥。"""
 
-    def __init__(self, serial, server_port=None):
+    def __init__(self, serial: str, server_port: int | None = None) -> None:
         """绑定设备和 ADB 服务。
 
         Args:
@@ -52,7 +64,7 @@ class Device:
         self.adb = ["adb", "-P", str(server_port)] if server_port else ["adb"]
         self.verify = None
 
-    def call(self, name: str, args: dict, *, timeout: float = 20) -> str | bytes | bool:
+    def call(self, name: str, args: dict[str, object], *, timeout: float = 20) -> str | bytes | bool:
         """仅向显式登记的设备发送固定 ADB 命令。
 
         Args:
@@ -107,14 +119,38 @@ STRING = {"type": "string"}
 REPO = {"repository_id": STRING}
 
 
-def definition(name, description, **fields):
+class _TestArguments(TypedDict, total=False):
+    """按工具定义匹配字段后，各处理分支仍须核对实际取值与权限。"""
+
+    repository_id: str
+    path: str
+    content: str
+    id: str
+    offset: int
+    screen: str
+    argv: list[str]
+
+
+def definition(name: str, description: str, **fields: dict[str, object]) -> ToolDefinition:
+    """声明所有字段均为必填项的验证工具。
+
+    Args:
+        name: 注册到当前回合的工具名。
+        description: 供模型理解用途的说明。
+        fields: 按参数名索引的 JSON Schema。
+
+    Returns:
+        不允许传入额外字段的函数工具定义。
+    """
     return {"type": "function", "name": name, "description": description, "inputSchema": {
         "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}
 
 
 class TestTools:
-    def __init__(self, engine: "Verification", job: dict, repos: dict, config: dict, directory: str,
-                 lock: threading.Lock, device: Device | None = None):
+    def __init__(
+        self, engine: "Verification", job: dbs.VerificationJob, repos: dict[str, "Candidate"],
+        config: PlanStep, directory: str, lock: threading.Lock, device: Device | None = None,
+    ) -> None:
         """为单次节点尝试绑定工具权限。
 
         Args:
@@ -142,7 +178,7 @@ class TestTools:
         self.criteria = {c["id"]: c["description"] for c in json.loads(job["input_json"])["acceptance_criteria"]}
         self.ontology: VaCOntologySnapshot | None = None
 
-    def definitions(self, task: dict) -> list[dict]:
+    def definitions(self, task: WorkerInput) -> list[ToolDefinition]:
         """发布当前会话可直接调用的工具，设备手势仅供 VaC 驱动使用。
 
         Args:
@@ -175,10 +211,22 @@ class TestTools:
 
         return result
 
-    def _active(self, db):
+    def _active(self, db: Connection) -> tuple[Row, Row]:
         return self.engine.bound(db, self.task_id, self.attempt, "running")
 
-    def _read(self, key, offset):
+    def _read(self, key: str, offset: int) -> dict[str, object]:
+        """在当前尝试授权范围内读取图片或一页文本。
+
+        Args:
+            key: 需核对交接权限的材料编号。
+            offset: 文本读取的起始字符位置。
+
+        Returns:
+            图片内容或文本片段及摘要信息。
+
+        Raises:
+            ValueError: 偏移无效、尝试已结束或未授权。
+        """
         check(type(offset) is int and offset >= 0 and isinstance(key, str), "材料编号或偏移无效")
         with self.engine.store.transaction() as db:
             run, _ = self._active(db)
@@ -190,7 +238,15 @@ class TestTools:
             return {"id": key, "text": text[offset:offset+12000], "length": len(text), "summary": row["summary"],
                     "summary_error": row["summary_error"]}
 
-    def _mounts(self, environment):
+    def _mounts(self, environment: str) -> list[WorkspaceMount]:
+        """只导出当前环境获准使用的仓库，同一版本重复使用已导出的目录。
+
+        Args:
+            environment: 本次命令的执行环境。
+
+        Returns:
+            导出目录对应的只读挂载。
+        """
         result = []
         for key, repo in self.repos.items():
             if key not in self.permissions or (self.config.get("environment") or repo.environment) != environment:
@@ -202,7 +258,21 @@ class TestTools:
             result.append(WorkspaceMount(key, path, "read"))
         return result
 
-    def _write(self, key, args, run):
+    def _write(self, key: str, args: _TestArguments, run: Row) -> dict[str, object]:
+        """串行提交测试文件，先停止旧版本执行，提交后使旧导出失效。
+
+        Args:
+            key: 受测仓库编号。
+            args: 已校验的测试路径与文件全文。
+            run: 带有当前受测提交的运行记录。
+
+        Returns:
+            新提交编号及重新执行测试的提示。
+
+        Raises:
+            ValueError: 尝试、路径授权或受测版本已经变化。
+            FatalToolError: 测试文件提交失败。
+        """
         with self.lock:
             with self.engine.store.transaction() as db:
                 self._active(db)
@@ -286,7 +356,7 @@ class TestTools:
             check(isinstance(xml, str), "本体观测需要界面树")
             return xml
 
-    def run_rules(self, payload: dict) -> dict:
+    def run_rules(self, payload: dict[str, object]) -> StepOutput:
         """由 SA 在生成会话结束后调用，整批预检通过后顺序执行。
 
         Args:
@@ -314,7 +384,9 @@ class TestTools:
         with self.device_lock:
             return build_result([execute() for execute in checks], self.criteria)
 
-    def _prepare_vac(self, run: Row, criterion_id: str, config: dict, request: dict) -> Callable[[], dict]:
+    def _prepare_vac(
+        self, run: Row, criterion_id: str, config: DeviceBindings, request: dict[str, object],
+    ) -> Callable[[], ReportSummary]:
         """为一项检查创建独立驱动，先校验，调用返回的函数时才访问设备。
 
         Args:
@@ -339,7 +411,7 @@ class TestTools:
             if time.monotonic() >= deadline:
                 raise FatalToolError("VaC 核验超时")
 
-        def call(name: str, args: dict) -> str | bool:
+        def call(name: str, args: dict[str, object]) -> str | bool:
             """限制单次 ADB 命令不能超过本次剩余时间。
 
             Args:
@@ -351,7 +423,7 @@ class TestTools:
             """
             return self.device.call(name, args, timeout=deadline - time.monotonic())
 
-        def write(kind: str, data: dict, key: str | None) -> str:
+        def write(kind: str, data: EvidenceRecord | CheckReport, key: str | None) -> str:
             """逐条保存依据，取消后仍保留已发出操作的原始回执。
 
             Args:
@@ -378,8 +450,15 @@ class TestTools:
         plan = validate_and_bind(request, driver)
         link = self.ontology.validate_plan(criterion_id, plan) if self.ontology else None
 
-        def execute() -> dict:
-            """按本次检查的独立时限执行，已发出的手势不重放。"""
+        def execute() -> ReportSummary:
+            """按本次检查的独立时限执行，已发出的手势不重放。
+
+            Returns:
+                已保存的验收项核验摘要。
+
+            Raises:
+                FatalToolError: 已产生证据后发生执行故障，必须停止当前回合。
+            """
             nonlocal deadline
             deadline = time.monotonic() + REQUEST_TIMEOUT
             try:
@@ -396,7 +475,9 @@ class TestTools:
 
         return execute
 
-    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+    def call(
+        self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str,
+    ) -> dict[str, object]:
         """在绑定身份下分派工具，整份 VaC 请求与普通设备操作互斥。
 
         Args:
@@ -422,7 +503,9 @@ class TestTools:
                 raise
             raise FatalToolError(self.execution_error) from error
 
-    def _dispatch(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+    def _dispatch(
+        self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str,
+    ) -> dict[str, object]:
         """验证工具名和调用身份，按角色允许的能力分派请求。
 
         Args:
@@ -437,15 +520,16 @@ class TestTools:
         check(not self.finished and task.get("assignmentId") == self.attempt, "工具尝试已结束")
         schema = next((d["inputSchema"] for d in self.definitions(task) if d["name"] == name), None)
         check(schema and isinstance(arguments, dict) and set(arguments) == set(schema["required"]), "未授权工具或参数无效")
+        args = cast(_TestArguments, arguments)
         with self.engine.store.transaction() as db:
             run, _ = self._active(db)
         if name == "artifact_read":
-            return self._read(arguments["id"], arguments["offset"])
+            return self._read(args["id"], args["offset"])
         if name == "vac_capability_read":
-            return {"content": read_capability(arguments["id"], self.config.get("vac"))}
+            return {"content": read_capability(args["id"], self.config.get("vac"))}
         if name == "vac_ontology_read" and self.ontology:
             self._check_device(run)
-            return self.ontology.read(arguments["screen"])
+            return self.ontology.read(args["screen"])
         success, mime, kind = True, "text/plain; charset=utf-8", "tool_call"
         if name.startswith("device_"):
             with self.device_lock, _execution():
@@ -458,23 +542,16 @@ class TestTools:
         else:
             with _execution():
                 check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
-            key = arguments["repository_id"]
+            key = args["repository_id"]
             check(isinstance(key, str) and key in self.permissions, "仓库不可用")
             if name == "test_write_tool":
-                return self._write(key, arguments, run)
+                return self._write(key, args, run)
             env = self.config.get("environment") or self.repos[key].environment
             with _execution():
                 mounts = self._mounts(env)
             if name == "test_read":
-                result = self.executor.read_file(self.attempt, env, mounts, key, arguments["path"], arguments["offset"])
-                if self.config["role"] == "custom":
-                    with self.engine.store.transaction() as db:
-                        active, _ = self._active(db)
-                        ref = dbs.save_artifact(db, active, self.attempt, "tool_call",
-                                           encode({"arguments": arguments, "result": result}), tool=name)
-                    return result | {"id": ref}
-                return result
-            result = self.executor.execute(self.attempt, env, mounts, arguments["argv"], cwd=f"/workspace/{key}",
+                return self._read_test_file(key, args, env, mounts)
+            result = self.executor.execute(self.attempt, env, mounts, args["argv"], cwd=f"/workspace/{key}",
                                            timeout=300, report=True)
             if result["status"] == "timed_out":
                 raise FatalToolError("测试命令超时")
@@ -482,6 +559,47 @@ class TestTools:
                 raise FatalToolError("命令中断或报告超出存储限制")
             kind, success = "report", result["exitCode"] == 0
             content = encode({"call_id": call_id, "arguments": arguments, "result": result})
+        return self._save_receipt(run, name, kind, content, success, mime)
+
+    def _read_test_file(
+        self, key: str, args: _TestArguments, environment: str, mounts: list[WorkspaceMount],
+    ) -> dict[str, object]:
+        """读取受测文件。自定义节点可将读取结果作为证据，需单独存档。
+
+        Args:
+            key: 已授权的仓库。
+            args: 本次读取的路径和偏移。
+            environment: 当前容器环境。
+            mounts: 已导出的仓库目录。
+
+        Returns:
+            文件内容及自定义节点可引用的记录 ID。
+        """
+        result = self.executor.read_file(self.attempt, environment, mounts, key, args["path"], args["offset"])
+        if self.config["role"] != "custom":
+            return result
+        with self.engine.store.transaction() as db:
+            active, _ = self._active(db)
+            ref = dbs.save_artifact(db, active, self.attempt, "tool_call",
+                                    encode({"arguments": args, "result": result}), tool="test_read")
+        return result | {"id": ref}
+
+    def _save_receipt(
+        self, run: Row, name: str, kind: str, content: str | bytes, success: bool, mime: str,
+    ) -> dict[str, object]:
+        """确认受测提交未变化后保存原始回执，长文本在事务提交后生成摘要。
+
+        Args:
+            run: 工具启动前读取的运行记录。
+            name: 发起操作的工具名。
+            kind: 截图、测试报告或普通工具记录。
+            content: 原始图片或文本。
+            success: 本次调用是否成功。
+            mime: 原始记录的媒体类型。
+
+        Returns:
+            引用编号与可返回的图片、文本或摘要。
+        """
         with self.engine.store.transaction() as db:
             active, _ = self._active(db)
             check(run["repo_commits_json"] == active["repo_commits_json"], "版本已变化，回执无效")

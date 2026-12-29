@@ -1,4 +1,4 @@
-"""Atomic owner-only credential storage and cross-process token rotation locks."""
+"""凭据仅允许当前用户访问，跨进程串行执行令牌轮换和原子保存。"""
 
 import ctypes
 import json
@@ -7,6 +7,7 @@ import stat
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
@@ -22,6 +23,18 @@ class _Blob(ctypes.Structure):
 
 
 def _dpapi(value: bytes, *, protect: bool) -> bytes:
+    """在当前 Windows 用户范围内保护凭据，禁止交互提示并清理原生缓冲区。
+
+    Args:
+        value: 待加密的状态或本机保存的密文。
+        protect: 为 True 时加密，否则解密。
+
+    Returns:
+        系统处理后返回的字节副本。
+
+    Raises:
+        AuthError: 当前用户无法保护或读取凭据。
+    """
     crypt = ctypes.WinDLL("crypt32", use_last_error=True)
     fn = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
     fn.argtypes = [ctypes.POINTER(_Blob), ctypes.c_void_p, ctypes.POINTER(_Blob),
@@ -34,7 +47,6 @@ def _dpapi(value: bytes, *, protect: bool) -> bytes:
     input_blob = _Blob(len(value), ctypes.addressof(source))
     output_blob = _Blob()
     try:
-        # Current-user DPAPI; explicitly forbid interactive OS prompts.
         if not fn(ctypes.byref(input_blob), None, None, None, None, 1, ctypes.byref(output_blob)):
             raise AuthError("无法保护或读取 SIWC 凭据，请使用保存凭据的系统用户。", code="storage_error")
         return ctypes.string_at(output_blob.data, output_blob.size)
@@ -46,7 +58,15 @@ def _dpapi(value: bytes, *, protect: bool) -> bytes:
 
 
 def _windows_owner_acl(path: Path, *, directory: bool) -> None:
-    """Replace inherited ACL with current-user full access, including descendants."""
+    """将 Windows 对象的继承权限替换为当前用户独占的访问权限。
+
+    Args:
+        path: 待保护的凭据目录或文件。
+        directory: 为目录设置可由子项继承的权限。
+
+    Raises:
+        AuthError: 无法设置当前用户专用 ACL。
+    """
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
@@ -100,7 +120,14 @@ def _windows_owner_acl(path: Path, *, directory: bool) -> None:
 
 
 def _check_path(path: Path) -> None:
-    """Do not follow symlinks, Windows junctions, or hard-linked credential files."""
+    """检查凭据路径，防止链接将访问重定向到其他位置。
+
+    Args:
+        path: 待访问的凭据路径。
+
+    Raises:
+        AuthError: 路径含链接、重解析点或指向多重硬链接的文件。
+    """
     for part in (path, *path.parents):
         try:
             info = part.lstat()
@@ -123,7 +150,7 @@ def _restrict(path: Path, *, directory: bool = False) -> None:
 
 
 class CredentialStore:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path) -> None:
         self.root = Path(os.path.abspath(root))
         self.path = self.root / ("credentials.dpapi" if os.name == "nt" else "credentials.json")
 
@@ -133,7 +160,19 @@ class CredentialStore:
         _restrict(self.root, directory=True)
 
     @contextmanager
-    def lock(self, name: str = "credentials", *, timeout: float = 30):
+    def lock(self, name: str = "credentials", *, timeout: float = 30) -> Iterator[None]:
+        """串行化同名操作，避免多个进程并发更新同一凭据。
+
+        Args:
+            name: 锁定的操作名，登录等待和凭据读写使用不同的锁。
+            timeout: 最多等待锁的秒数。
+
+        Yields:
+            持锁期间可安全执行的操作范围。
+
+        Raises:
+            AuthError: 锁超时或无法访问受保护存储。
+        """
         self._prepare()
         path = self.root / f"{name}.lock"
         key = os.path.normcase(str(path))
@@ -182,7 +221,15 @@ class CredentialStore:
                 stream.close()
             lock.release()
 
-    def read(self) -> dict | None:
+    def read(self) -> dict[str, object] | None:
+        """在调用方持锁期间读取当前用户的凭据。
+
+        Returns:
+            解密和解析后的状态，文件不存在时返回 None。
+
+        Raises:
+            AuthError: 路径、编码、大小或文件内容不符合要求。
+        """
         _check_path(self.path)
         try:
             if not self.path.exists():
@@ -200,7 +247,15 @@ class CredentialStore:
         except (ValueError, OSError, UnicodeError):
             raise AuthError("SIWC 凭据文件损坏或无法读取，已停止使用。", code="storage_error") from None
 
-    def write(self, value: dict) -> None:
+    def write(self, value: dict[str, object]) -> None:
+        """在调用方持锁期间原子替换受保护的本地凭据。
+
+        Args:
+            value: 需要完整保存的授权状态。
+
+        Raises:
+            AuthError: 无法安全保存新状态。
+        """
         _check_path(self.path)
         raw = json.dumps(value, ensure_ascii=False).encode("utf-8")
         if os.name == "nt":

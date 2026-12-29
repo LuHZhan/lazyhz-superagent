@@ -3,6 +3,26 @@
 from collections.abc import Callable
 from copy import deepcopy
 from types import MappingProxyType
+from typing import NotRequired, TypedDict
+
+from .builder import ClassSpec
+from .sources import SourceLocation
+
+
+class _InstanceEvidence(TypedDict):
+    sources: list[SourceLocation]
+    id: NotRequired[str]
+    description: NotRequired[str]
+    label: NotRequired[str]
+    slots: NotRequired[dict[str, str | bool]]
+
+
+class Definition(TypedDict):
+    """持久化本体中用于复核的字段，返回调用方时保留完整定义。"""
+
+    screen: str
+    classes: dict[str, ClassSpec]
+    instances: dict[str, _InstanceEvidence]
 
 
 class VersionCatalog:
@@ -17,10 +37,10 @@ class VersionCatalog:
         """
         self.versions = MappingProxyType(dict(versions))
         self.commit = commit
-        self._verified: dict[str, dict] = {}
+        self._verified: dict[str, Definition] = {}
 
     def review(
-        self, name: str, definition: dict, source_commit: str,
+        self, name: str, definition: Definition, source_commit: str,
         read_digests: Callable[[list[str]], dict[str, str]],
     ) -> list[str]:
         """复核同一版本的全部来源。重新复核时立即撤销此前的可用状态。
@@ -41,11 +61,10 @@ class VersionCatalog:
             raise ValueError("当前项目没有该本体定义")
         self._verified.pop(name, None)
         if source_commit != self.commit:
-            expected = {
-                source["path"]: source["sha256"]
-                for item in definition["instances"].values()
-                for source in item["sources"]
-            }
+            expected: dict[str, str] = {}
+            for instance in definition["instances"].values():
+                for source in instance["sources"]:
+                    expected[source["path"]] = source["sha256"]
             actual = read_digests(list(expected))
             changed = [path for path, digest in expected.items() if actual.get(path) != digest]
             if changed:
@@ -53,7 +72,7 @@ class VersionCatalog:
         self._verified[name] = deepcopy(definition)
         return []
 
-    def get_verified(self, name: str, version: int) -> dict:
+    def get_verified(self, name: str, version: int) -> Definition:
         """按确切版本取回副本，防止调用方改写后续复用的内容。
 
         Args:

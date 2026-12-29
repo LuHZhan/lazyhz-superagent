@@ -39,7 +39,10 @@ class ObservabilityTests(unittest.TestCase):
             safe_emit(trace, "tool.completed", task_id="a", data={"result": value})
             return value
 
-        self.assertEqual(operation(NoTrace()), operation(observer))
+        with self.assertLogs("sa.observability", level="DEBUG") as captured:
+            self.assertEqual(operation(NoTrace()), operation(observer))
+        self.assertIn("RuntimeError", captured.output[0])
+        self.assertNotIn("private provider details", "\n".join(captured.output))
         self.assertEqual(observer.emit.call_count, 2)
 
 

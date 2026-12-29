@@ -3,10 +3,21 @@
 import base64
 
 from ..errors import BackendError
+from .runtime import WorkerInput
 
 
-def image_inputs(task: dict) -> list[dict]:
-    """字节仅存在于当前请求内；不传递远端地址或要求模型自行携带凭据下载。"""
+def image_inputs(task: WorkerInput) -> list[dict[str, str]]:
+    """为当前回合构造内嵌图片，避免向模型传递下载地址和凭据。
+
+    Args:
+        task: 已读取图片的任务输入。
+
+    Returns:
+        按输入顺序编码的图片列表。
+
+    Raises:
+        BackendError: 图片数量、格式或大小不符合限制。
+    """
     images = task.get("inputImages", [])
     if not isinstance(images, list) or len(images) > 8:
         raise BackendError("图片输入数量无效")

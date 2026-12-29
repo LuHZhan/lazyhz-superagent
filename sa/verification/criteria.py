@@ -2,7 +2,9 @@
 
 import json
 
-from .protocol import check, nonempty, validate_guidance
+from ..workers.runtime import WorkerInput
+from ..workers.tools import ToolDefinition
+from .protocol import CriterionDraft, check, nonempty, validate_guidance
 from .tools import definition
 from .vac_rules import read_capability
 
@@ -13,13 +15,20 @@ class CriteriaDraft:
     def __init__(self) -> None:
         self.descriptions: tuple[str, ...] = ()
 
-    def definitions(self, task: dict) -> list[dict]:
-        """只提供暂存原文和读取平台索引的入口。"""
+    def definitions(self, task: WorkerInput) -> list[ToolDefinition]:
+        """仅开放暂存验收原文和读取平台索引的入口。
+
+        Args:
+            task: 绑定该次验收建议的独立输入。
+
+        Returns:
+            供模型提交完整验收清单的单个工具定义。
+        """
         return [definition("prepare_criteria", "一次提交全部验收条件，取得序号和 VaC 能力索引",
                            criteria={"type": "array", "minItems": 2, "maxItems": 5,
                                      "items": {"type": "string", "minLength": 1, "maxLength": 2000}})]
 
-    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+    def call(self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
         """首次调用固定原文，重复读取须保持相同内容与顺序。
 
         Args:
@@ -46,7 +55,7 @@ class CriteriaDraft:
         return {"criteria": [{"index": i, "description": text} for i, text in enumerate(descriptions, 1)],
                 "vac_index": read_capability("index")}
 
-    def annotated_items(self, text: str) -> list[dict]:
+    def annotated_items(self, text: str) -> list[CriterionDraft]:
         """按临时序号合并标注，原文和顺序只取自读取索引前的提交。
 
         Args:

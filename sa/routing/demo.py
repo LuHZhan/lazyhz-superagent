@@ -3,11 +3,20 @@
 from collections.abc import Sequence
 
 from ..sources.trigger import Trigger
-from .router import RoutingDecision
+from .router import RoutingCandidate, RoutingDecision
 
 
 class DemoRouter:
-    def route(self, trigger: Trigger, candidates: Sequence[dict]) -> RoutingDecision:
+    def route(self, trigger: Trigger, candidates: Sequence[RoutingCandidate]) -> RoutingDecision:
+        """优先使用显式新建指令，多个候选时让用户选择任务。
+
+        Args:
+            trigger: 演示指令或澄清答复。
+            candidates: 同一线程的可选任务。
+
+        Returns:
+            根据指令和候选数量确定的分派决定。
+        """
         instruction = trigger.content.rsplit("\nuser：", 1)[-1].strip()
         for prefix in ("另建任务：", "另建任务:"):
             if instruction.startswith(prefix) and instruction[len(prefix):].strip():

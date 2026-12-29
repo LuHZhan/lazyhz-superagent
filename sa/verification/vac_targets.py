@@ -1,12 +1,20 @@
 """验证流程为普通规则和本体规则共用的动态控件授权范围。"""
 
-from ..vac.VaCBindings import READ_ACTIONS, REQUIRED_TARGET_LINKS, check_bindings
+from ..vac.VaCBindings import (
+    READ_ACTIONS,
+    REQUIRED_TARGET_LINKS,
+    DeviceBindings,
+    Target,
+    check_bindings,
+)
 
 # 动态目标只允许按控件操作。原始坐标和无目标返回键另需显式授权。
 BUILTIN_ACTIONS = sorted(READ_ACTIONS | REQUIRED_TARGET_LINKS.keys() | {"tap_element", "press_back"})
 
 
-def bind_targets(package: str, screen: str, targets: dict, *, actions: set[str] | None = None) -> dict:
+def bind_targets(
+    package: str, screen: str, targets: dict[str, Target], *, actions: set[str] | None = None,
+) -> DeviceBindings:
     """将应用与动态控件绑定，限制可用行为和资源标识的范围。
 
     Args:
@@ -26,7 +34,7 @@ def bind_targets(package: str, screen: str, targets: dict, *, actions: set[str] 
     if actions is not None and not actions.issubset(BUILTIN_ACTIONS):
         raise ValueError("动作超出平台内置能力")
     allowed = list(BUILTIN_ACTIONS) if actions is None else sorted(actions)
-    config = {"package": package, "actions": allowed, "screen": screen, "targets": targets}
+    config: DeviceBindings = {"package": package, "actions": allowed, "screen": screen, "targets": targets}
     check_bindings(config, ["device_ui_tree", "device_action"])
     for spec in targets.values():
         selector = spec.get("id", spec.get("description"))

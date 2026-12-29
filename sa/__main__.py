@@ -1,4 +1,4 @@
-"""Start the local workbench with python -m sa."""
+"""通过 python -m sa 启动工作台或执行本地账号命令。"""
 
 import argparse
 import json
@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import webbrowser
+from collections.abc import Mapping
 from pathlib import Path
 
 from .app import (
@@ -22,8 +23,19 @@ from .sources.coding.token import prompt_project_token
 from .web import Workbench
 
 
-def cli_account(action: str, settings) -> int:
-    """Explicit legacy CLI mode; never a fallback after a SIWC failure."""
+def cli_account(action: str, settings: Mapping[str, str]) -> int:
+    """仅在显式启用 CLI 认证时执行账号命令，SIWC 失败时不切换。
+
+    Args:
+        action: 登录、退出或查询状态的命令。
+        settings: 用于定位独立 CLI 和配置目录的设置。
+
+    Returns:
+        CLI 进程的退出码。
+
+    Raises:
+        ValueError: CLI 路径或独立配置目录无效。
+    """
     binary, home = codex_settings(settings)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = {key: os.environ[key] for key in
@@ -34,7 +46,20 @@ def cli_account(action: str, settings) -> int:
     return subprocess.run([str(binary), *arguments], cwd=home, env=env, check=False).returncode
 
 
-def account_action(action: str, settings, *, expected_epoch: int | None = None) -> int:
+def account_action(action: str, settings: Mapping[str, str], *, expected_epoch: int | None = None) -> int:
+    """通过已配置的认证方式执行账号操作，输出不含令牌的状态。
+
+    Args:
+        action: 请求的账号操作。
+        settings: 已解析的启动配置。
+        expected_epoch: 用户确认恢复额度暂停时看到的授权版本。
+
+    Returns:
+        成功时为零，CLI 模式沿用子进程退出码。
+
+    Raises:
+        ValueError: 认证模式无效或缺少恢复所需版本。
+    """
     if auth_mode(settings) == "cli":
         if action == "resume":
             raise ValueError("限额暂停恢复仅适用于 SA 自有 SIWC 授权")
@@ -51,7 +76,7 @@ def account_action(action: str, settings, *, expected_epoch: int | None = None) 
         result = auth.resume_after_rate_limit(expected_epoch)
     else:
         result = auth.status()
-    # Serialize only explicitly allowed, non-secret fields, even if the client adds fields later.
+    # 只输出已确认可公开的字段，认证客户端新增字段时不自动透传。
     allowed = ("authenticated", "planAuthorized", "suspended", "reason", "email", "authEpoch",
                "remoteRevocationConfirmed")
     summary = {key: result[key] for key in allowed if key in result}
@@ -67,7 +92,19 @@ def account_action(action: str, settings, *, expected_epoch: int | None = None) 
     return 0
 
 
-def launch_settings(args, env) -> tuple[str, int, Path]:
+def launch_settings(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[str, int, Path]:
+    """按命令行、环境变量和项目默认值的顺序确定启动参数。
+
+    Args:
+        args: 已解析的命令行选项。
+        env: 当前进程环境。
+
+    Returns:
+        运行模式、工作台端口和对应的数据目录。
+
+    Raises:
+        ValueError: 模式无效或端口无法转换成整数。
+    """
     root = args.project_dir.resolve()
     defaults = project_values({}, root, "SA_MODE", "SA_PORT", "SA_DATA_DIR")
     mode = args.mode or env.get("SA_MODE") or defaults["SA_MODE"] or "demo"
@@ -87,6 +124,11 @@ def launch_settings(args, env) -> tuple[str, int, Path]:
 
 
 def main() -> int:
+    """处理账号和令牌命令，或启动本地工作台并在退出时回收资源。
+
+    Returns:
+        命令或工作台的退出码。
+    """
     parser = argparse.ArgumentParser(description="LazyHz SuperAgent 本地工作台")
     parser.add_argument("--mode", choices=("demo", "worker", "live"))
     parser.add_argument("--port", type=int)

@@ -1,24 +1,29 @@
-"""Assemble the local task service, its backends and its input sources."""
+"""装配本地任务服务、执行后端与信源，管理应用生命周期。"""
 
 import hashlib
 import os
 import threading
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from .db.store import Store
+from .db.task_views import TaskView
 from .errors import BackendError
 from .observability import create_trace
 from .repositories import RepositoryCatalog
+from .repositories.catalog import LocalProject
 from .routing.deepseek import DeepSeekRouter
 from .routing.demo import DemoRouter
 from .routing.local import LocalRouter
+from .routing.router import Router
 from .sources.coding.env import project_values
-from .sources.coding.inbox import DefectInbox
+from .sources.coding.inbox import DefectInbox, DefectView
 from .sources.coding.source import CodingSource
 from .sources.pipeline import SourcePipeline
 from .sources.trigger import Trigger
@@ -38,14 +43,33 @@ from .workers.runtime import WorkerRuntime
 from .workers.tools import WorkerIdentity, WorkerTools
 from .workers.worker import Workers
 
+if TYPE_CHECKING:
+    from .auth import SiwcAuth
+
 
 def state_root() -> Path:
+    """确定当前系统用户的 SA 状态目录。
+
+    Returns:
+        按操作系统约定选择的根目录，不创建文件。
+    """
     if os.name == "nt":
         return Path(os.environ["LOCALAPPDATA"]) / "LazyHzSuperAgent"
     return Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "lazyhz-superagent"
 
 
-def codex_settings(env) -> tuple[Path, Path]:
+def codex_settings(env: Mapping[str, str]) -> tuple[Path, Path]:
+    """检查可执行文件并隔离 SA 与桌面端的 Codex 配置。
+
+    Args:
+        env: 已解析的进程与项目设置。
+
+    Returns:
+        独立的 CLI 路径和当前认证模式使用的工作目录。
+
+    Raises:
+        ValueError: CLI 路径无效或工作目录与桌面端重叠。
+    """
     binary = Path(env.get("SA_CODEX_BIN") or "")
     if not binary.is_absolute() or not binary.is_file() or (os.name == "nt" and binary.suffix.lower() != ".exe"):
         raise ValueError("SA_CODEX_BIN 需要指向独立安装的 Codex CLI 可执行文件")
@@ -65,15 +89,34 @@ def codex_settings(env) -> tuple[Path, Path]:
     return binary, home
 
 
-def auth_mode(env) -> str:
+def auth_mode(env: Mapping[str, str]) -> Literal["siwc", "cli"]:
+    """解析当前实例的认证方式，不自动切换付费渠道。
+
+    Args:
+        env: 已解析的启动设置。
+
+    Returns:
+        显式指定的认证模式，默认为 siwc。
+
+    Raises:
+        ValueError: 配置了不支持的认证模式。
+    """
     mode = env.get("SA_CODEX_AUTH_MODE") or "siwc"
     if mode not in ("siwc", "cli"):
         raise ValueError("SA_CODEX_AUTH_MODE 可选 siwc 或 cli；不会自动切换认证或付费方式")
     return mode
 
 
-def runtime_settings(env, project_root: Path) -> dict[str, str]:
-    """Read only documented keys; OAuth credentials never come from project env files."""
+def runtime_settings(env: Mapping[str, str], project_root: Path) -> dict[str, str]:
+    """仅从项目文件补齐允许的配置项，不从中读取 OAuth 凭据。
+
+    Args:
+        env: 进程环境变量。
+        project_root: 查找配置文件及解析相对路径的项目目录。
+
+    Returns:
+        合并后的配置副本，不修改进程环境。
+    """
     names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
              "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
              "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
@@ -84,7 +127,12 @@ def runtime_settings(env, project_root: Path) -> dict[str, str]:
     return settings
 
 
-def siwc_auth():
+def siwc_auth() -> "SiwcAuth":
+    """使用 SA 独立状态目录装配认证客户端。
+
+    Returns:
+        当前系统用户的认证客户端。
+    """
     from .auth import SiwcAuth
     return SiwcAuth(state_root() / "auth-siwc")
 
@@ -116,8 +164,42 @@ def _codex_unavailable_reason(auth: AuthenticationState) -> str | None:
     return None
 
 
+class WorkbenchSnapshot(WorkerTypeState):
+    """工作台初始化时读取的任务、可用来源和服务摘要。"""
+
+    runtime: str
+    mode: str
+    codingDefects: list[DefectView] | None
+    inboxSources: list[str]
+    routerThinking: bool | None
+    worktreeAvailable: bool
+    source: str
+    canCreateLocalTask: bool
+    localProjects: list[LocalProject]
+    codingProject: LocalProject | None
+    sourceError: str
+    lastScan: str | None
+    authentication: AuthenticationState
+    trace: dict[str, object]
+    workspaceExecution: str
+    tasks: list[TaskView]
+
+
 class Application:
-    def __init__(self, mode: str, directory: Path, env, *, project_root: Path | None = None):
+    def __init__(
+        self, mode: str, directory: Path, env: Mapping[str, str], *, project_root: Path | None = None,
+    ) -> None:
+        """按工作模式装配任务服务，初始化失败时关闭已创建的执行器和存储。
+
+        Args:
+            mode: 演示、真实本地 Worker 或接入信源的运行模式。
+            directory: 当前应用独占的状态目录。
+            env: 启动环境，项目配置只覆盖已登记的选项。
+            project_root: 配置和项目资源根目录，省略时使用当前目录。
+
+        Raises:
+            ValueError: 运行模式、后端配置或工作区隔离条件无效。
+        """
         self.mode = mode
         project_root = (project_root or Path.cwd()).resolve()
         env = runtime_settings(env, project_root)
@@ -143,78 +225,30 @@ class Application:
         self.local_projects = projects if execution == "docker" else []
         self.workspace_tools = None
         self.workspace_executor = None
-        if mode == "demo":
-            router = DemoRouter()
-            self._worker_types = WorkerTypeCatalog.demo()
-        elif mode in ("live", "worker"):
-            if mode == "live" and not env.get("DEEPSEEK_API_KEY"):
-                raise ValueError("live 模式需要 DEEPSEEK_API_KEY")
-            self._worker_types = WorkerTypeCatalog.load(self._worker_types_path)
-            try:
-                binary, home = codex_settings(env)
-            except ValueError as error:
-                if not self._worker_types.acp_types:
-                    raise
-                self._codex_error = str(error)
-                self._codex = self._worker_types.get("codex")
-            else:
-                self.auth_mode = auth_mode(env)
-                self.auth = siwc_auth() if self.auth_mode == "siwc" else None
-                self._codex = WorkerType("codex", "Codex", "codex", binary, home=home,
-                                         account_ref=self.auth_mode, model=env.get("SA_CODEX_MODEL") or None)
-                self._protected_homes.add(home)
-            if mode == "worker":
-                router = LocalRouter()
-        else:
-            raise ValueError("SA_MODE 可选 demo、worker 或 live")
+        self._configure_workers(env)
+
         self.store = Store(directory)
-        # Observation is optional: it owns a separate store and never controls delivery.
+        # Trace 使用独立存储，不参与任何投递决定。
         enabled = env.get("SA_TRACE_ENABLED", "0").lower() in ("1", "true", "yes")
         self.trace = create_trace(directory / "trace", enabled=enabled)
         try:
             if mode != "demo":
                 self._worker_types = self._configure_worker_types(self._worker_types)
-            if mode == "live":
-                router = DeepSeekRouter(env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash",
-                                        thinking_enabled=self.store.router_thinking_enabled)
+            router = self._build_router(env)
             self.workers = Workers(self._create_runtime, ensure_active=self._ensure_binding)
             self.service = TaskService(self.store, router, self.workers, catalog, trace=self.trace,
                                        get_worker_types=self._get_worker_types)
             if mode == "live":
                 self.service.routers_by_source["local"] = LocalRouter()
             if execution == "docker":
-                from .execution.docker import DockerExecutor
-                from .execution.environments import EnvironmentCatalog
-                from .tasks.workspace_tools import WorkspaceTools
-                environments = EnvironmentCatalog.load(environment_file)
-                self.workspace_executor = DockerExecutor(directory / "containers", environments,
-                                                          docker_bin=env.get("SA_DOCKER_BIN") or "docker")
-                self.service.workspaces.clone_root = directory / "workspaces"
-                self.workspace_tools = WorkspaceTools(
-                    self.service.workspaces, self.workspace_executor, trace=self.trace,
-                    worktree_enabled=env.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes"),
-                )
-                self.workers.tools = self.workspace_tools
+                self._configure_workspace(directory, environment_file, env)
+
             from .verification.engine import Verification
             self.service.verification = Verification(self.service, project_root / ".sa" / "verification-skills",
                                                      self.workspace_tools)
             self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
-            self.source = (CodingSource.from_env(env, self.store, self.inputs, project_root=project_root,
-                                                 inbox=DefectInbox(self.store))
-                           if mode == "live" else None)
-            self.service.workspaces.source_projects.update(
-                {"local:" + project["id"]: project["id"] for project in self.local_projects})
-            self.coding_project = None
-            if self.source:
-                self.coding_project = next(
-                    (project for project in projects if project["id"] == self.source.config.project),
-                    None,
-                )
-                self.service.workspaces.source_projects[self.source.config.source_instance] = self.source.config.project
-                self.service.materials.loaders[self.source.config.source_instance] = self.source.fetch_attachment
-            elif mode == "demo":
-                self.service.workspaces.source_projects["demo"] = "demo"
+            self._configure_sources(env, project_root, projects)
         except BaseException:
             if self.workspace_executor:
                 self.workspace_executor.close()
@@ -222,9 +256,110 @@ class Application:
             self.trace.close()
             raise
         self._stop = threading.Event()
-        self._poller = None
-        self.last_scan = None
+        self._poller: threading.Thread | None = None
+        self.last_scan: str | None = None
         self.source_error = ""
+
+    def _build_router(self, env: Mapping[str, str]) -> Router:
+        """根据已校验的启动模式选择默认路由。
+
+        Args:
+            env: 带真实路由配置的启动环境。
+
+        Returns:
+            演示、显式本地创建或实时模型路由。
+        """
+        if self.mode == "demo":
+            return DemoRouter()
+        if self.mode == "worker":
+            return LocalRouter()
+        return DeepSeekRouter(
+            env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash",
+            thinking_enabled=self.store.router_thinking_enabled,
+        )
+
+    def _configure_sources(
+        self, env: Mapping[str, str], project_root: Path, projects: list[LocalProject],
+    ) -> None:
+        """绑定信源、项目范围和附件读取器，保留未启用 Docker 时的 CODING 项目。
+
+        Args:
+            env: 信源配置。
+            project_root: 项目配置目录。
+            projects: 全部已登记的可选项目，本地创建还受工作区开关限制。
+        """
+        self.source = None
+        if self.mode == "live":
+            self.source = CodingSource.from_env(
+                env, self.store, self.inputs, project_root=project_root, inbox=DefectInbox(self.store),
+            )
+        workspaces = self.service.workspaces
+        for project in self.local_projects:
+            workspaces.source_projects["local:" + project["id"]] = project["id"]
+        self.coding_project = None
+        if self.source:
+            config = self.source.config
+            self.coding_project = next((item for item in projects if item["id"] == config.project), None)
+            workspaces.source_projects[config.source_instance] = config.project
+            self.service.materials.loaders[config.source_instance] = self.source.fetch_attachment
+        elif self.mode == "demo":
+            workspaces.source_projects["demo"] = "demo"
+
+    def _configure_workers(self, env: Mapping[str, str]) -> None:
+        """打开存储前读取类型目录和本机认证，允许仅配置 ACP 的部署。
+
+        Args:
+            env: 合并项目设置后的配置。
+
+        Raises:
+            ValueError: 模式无效、缺少路由凭据或没有可用的运行时配置。
+        """
+        if self.mode == "demo":
+            self._worker_types = WorkerTypeCatalog.demo()
+            return
+        if self.mode not in ("live", "worker"):
+            raise ValueError("SA_MODE 可选 demo、worker 或 live")
+        if self.mode == "live" and not env.get("DEEPSEEK_API_KEY"):
+            raise ValueError("live 模式需要 DEEPSEEK_API_KEY")
+        self._worker_types = WorkerTypeCatalog.load(self._worker_types_path)
+        try:
+            binary, home = codex_settings(env)
+        except ValueError as error:
+            if not self._worker_types.acp_types:
+                raise
+            self._codex_error = str(error)
+            self._codex = self._worker_types.get("codex")
+        else:
+            self.auth_mode = auth_mode(env)
+            self.auth = siwc_auth() if self.auth_mode == "siwc" else None
+            self._codex = WorkerType("codex", "Codex", "codex", binary, home=home,
+                                     account_ref=self.auth_mode, model=env.get("SA_CODEX_MODEL") or None)
+            self._protected_homes.add(home)
+
+    def _configure_workspace(
+        self, directory: Path, environment_file: Path, env: Mapping[str, str],
+    ) -> None:
+        """装配 Docker 执行器并将按任务授权的工作区工具绑定到 Worker 注册表。
+
+        Args:
+            directory: 容器管理记录和任务工作区的根目录。
+            environment_file: 执行环境配置路径。
+            env: Docker 程序和 worktree 开关所在的启动配置。
+        """
+        from .execution.docker import DockerExecutor
+        from .execution.environments import EnvironmentCatalog
+        from .tasks.workspace_tools import WorkspaceTools
+
+        environments = EnvironmentCatalog.load(environment_file)
+        self.workspace_executor = DockerExecutor(
+            directory / "containers", environments, docker_bin=env.get("SA_DOCKER_BIN") or "docker",
+        )
+        self.service.workspaces.clone_root = directory / "workspaces"
+        self.workspace_tools = WorkspaceTools(
+            self.service.workspaces, self.workspace_executor, trace=self.trace,
+            worktree_enabled=env.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes"),
+        )
+        self.workers.tools = self.workspace_tools
 
     def create_local_task(self, *, event_id: str, project: str, title: str,
                           instruction: str, description: str = "", criteria_draft: str = "",
@@ -256,12 +391,14 @@ class Application:
         return task_id
 
     def start(self) -> None:
+        """先启动任务调度器，已配置信源时再启动轮询线程。"""
         self.scheduler.start()
         if self.source:
             self._poller = threading.Thread(target=self._poll, name="coding-poll")
             self._poller.start()
 
     def _poll(self) -> None:
+        """定期同步信源，失败时延迟重试，每轮结束后仍唤醒调度器。"""
         failures = 0
         while not self._stop.is_set():
             started = monotonic()
@@ -332,7 +469,7 @@ class Application:
         if self.auth:
             try:
                 status = self.auth.status()
-                # Never serialize the credential store or raw provider responses to the browser.
+                # 后续即使认证客户端新增字段，也不能将凭据或原始响应传给浏览器。
                 authentication.update({key: status[key] for key in
                     ("authenticated", "planAuthorized", "suspended", "reason", "email") if key in status})
             except (RuntimeError, OSError, ValueError):
@@ -354,7 +491,7 @@ class Application:
                 self._worker_types = self._configure_worker_types(catalog)
         return self._get_worker_types().state()
 
-    def snapshot(self) -> dict:
+    def snapshot(self) -> WorkbenchSnapshot:
         """汇总当前运行状态。收件箱信源取自已启用的入口，历史任务只保留来源标记。
 
         Returns:
@@ -391,6 +528,7 @@ class Application:
                 "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": tasks}
 
     def close(self) -> None:
+        """停止新任务和信源轮询，再依次回收 Worker、执行环境、调度器与持久化资源。"""
         self._stop.set()
         self.scheduler.stop()
         self.service.verification.close()
@@ -398,17 +536,11 @@ class Application:
             self.source.close()
         if self._poller:
             self._poller.join()
-        try:
+        # 按逆序登记清理动作。即使某一步失败，后续资源也必须继续释放。
+        with ExitStack() as cleanup:
+            cleanup.callback(self.trace.close)
+            cleanup.callback(self.store.close)
+            cleanup.callback(self.scheduler.close)
+            if self.workspace_executor:
+                cleanup.callback(self.workspace_executor.close)
             self.workers.close()
-        finally:
-            try:
-                if self.workspace_executor:
-                    self.workspace_executor.close()
-            finally:
-                try:
-                    self.scheduler.close()
-                finally:
-                    try:
-                        self.store.close()
-                    finally:
-                        self.trace.close()

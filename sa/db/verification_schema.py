@@ -96,8 +96,13 @@ def migrate_acceptance_sets(db: Connection) -> None:
     db.execute("DROP TABLE task_acceptance_criteria_v6")
 
 
-def recover_steps(db, timestamp):
-    """重启只标记被打断的执行，等待人工和未领取节点保持原状。"""
+def recover_steps(db: Connection, timestamp: str) -> None:
+    """重启时只标记被打断的执行，保留等待人工操作和未领取的节点。
+
+    Args:
+        db: 启动恢复事务的连接。
+        timestamp: 为中断记录补写的结束时间。
+    """
     message = "后台在验证期间中断，请从编码测试重新验证"
     # 旧版执行异常曾锁住整轮并等待节点重试。保留当时的错误与节点证据。
     db.execute("""UPDATE verification_runs SET status='failed',
@@ -111,6 +116,14 @@ def recover_steps(db, timestamp):
 
 
 def is_verification_locked(db: Connection, task_id: str) -> bool:
-    """判断任务是否因未结束的验证而锁定，不改变任务状态。"""
+    """判断验证是否仍占用任务，不改变状态。
+
+    Args:
+        db: 当前事务。
+        task_id: 任务编号。
+
+    Returns:
+        存在尚未结束的运行中或待定验证时为 True。
+    """
     return db.execute("""SELECT 1 FROM verification_runs WHERE task_id=?
                          AND status IN ('running','inconclusive') AND finished_at IS NULL""", (task_id,)).fetchone() is not None

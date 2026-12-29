@@ -3,10 +3,19 @@
 import re
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
+from typing import TypedDict
 
 from .model import Instance, Ontology, OntologyClass
 
 _NAME = re.compile(r"[\w.-]{1,100}")
+
+
+class ClassSpec(TypedDict, total=False):
+    """本体类的原始声明，未展开继承。"""
+
+    parent: str
+    slots: dict[str, str]
+    actions: list[str]
 
 
 def _is_name(value: object) -> bool:
@@ -21,7 +30,7 @@ def _is_name(value: object) -> bool:
     return isinstance(value, str) and _NAME.fullmatch(value) is not None
 
 
-def _ensure_named_entries(entries: dict, field: str) -> None:
+def _ensure_named_entries(entries: object, field: str) -> None:
     """确认一组声明或关联都按有效名称索引。
 
     Args:
@@ -35,7 +44,7 @@ def _ensure_named_entries(entries: dict, field: str) -> None:
         raise ValueError(f"{field} 必须按有效名称声明")
 
 
-def _inheritance_order(specs: dict) -> tuple[str, ...]:
+def _inheritance_order(specs: dict[str, ClassSpec]) -> tuple[str, ...]:
     """先检查父类是否存在，再按父类先于子类的顺序排列。
 
     Args:
@@ -66,7 +75,7 @@ def _inheritance_order(specs: dict) -> tuple[str, ...]:
         raise ValueError("本体类继承存在循环") from error
 
 
-def _build_classes(specs: dict) -> dict[str, OntologyClass]:
+def _build_classes(specs: dict[str, ClassSpec]) -> dict[str, OntologyClass]:
     """展开单继承。槽可以引用尚未展开的类，不能改变继承来的取值类型。
 
     Args:
@@ -107,7 +116,9 @@ def _build_classes(specs: dict) -> dict[str, OntologyClass]:
     return classes
 
 
-def _build_instances(specs: dict, classes: dict[str, OntologyClass]) -> dict[str, Instance]:
+def _build_instances(
+    specs: dict[str, object], classes: dict[str, OntologyClass],
+) -> dict[str, Instance]:
     """先登记所有实例，再检查单值关系，允许同一本体内的前向引用。
 
     Args:
@@ -120,7 +131,7 @@ def _build_instances(specs: dict, classes: dict[str, OntologyClass]) -> dict[str
     Raises:
         ValueError: 类或实例不存在、槽未声明、关系目标类型不符，或试图预填观测值。
     """
-    instances = {}
+    instances: dict[str, Instance] = {}
     for name, spec in specs.items():
         if not isinstance(spec, dict) or spec.keys() - {"class", "label", "slots"}:
             raise ValueError(f"{name} 实例字段无效")
@@ -134,6 +145,19 @@ def _build_instances(specs: dict, classes: dict[str, OntologyClass]) -> dict[str
         _ensure_named_entries(relations, f"{name} 的关联")
         instances[name] = Instance(classes[class_name], MappingProxyType(dict(relations)), label)
 
+    _ensure_valid_relations(instances)
+    return instances
+
+
+def _ensure_valid_relations(instances: dict[str, Instance]) -> None:
+    """在所有实例登记完毕后按槽声明校验目标，允许前向引用。
+
+    Args:
+        instances: 具有完整类信息的实例索引。
+
+    Raises:
+        ValueError: 预填了观测值、关系槽未声明、目标不存在或类型不符。
+    """
     for name, instance in instances.items():
         for slot, target in instance.relations.items():
             target_class = instance.kind.slots.get(slot)
@@ -143,10 +167,9 @@ def _build_instances(specs: dict, classes: dict[str, OntologyClass]) -> dict[str
                 raise ValueError(f"{name}.{slot} 必须指向一个已登记的实例")
             if not instances[target].kind.is_a(target_class):
                 raise ValueError(f"{name}.{slot} 关联类型不符，需要 {target_class} 实例")
-    return instances
 
 
-def build_ontology(classes: dict, instances: dict) -> Ontology:
+def build_ontology(classes: dict[str, ClassSpec], instances: dict[str, object]) -> Ontology:
     """构建与输入分离的只读本体。动作只声明名称，使用方决定如何解释和授权。
 
     Args:

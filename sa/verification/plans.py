@@ -6,18 +6,22 @@ import re
 import threading
 import tomllib
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 import tomlkit
 
 from ..db import verification_dao
-from ..repositories.catalog import RepositoryCatalog
+from ..repositories.catalog import Repository, RepositoryCatalog
 from . import mumu, resources, skill_files
 from .protocol import (
     BUILDER_SKILL,
     KEY,
     ROLES,
+    PlanStep,
+    SkillDefinition,
     UnconfiguredStep,
     check,
     nonempty,
@@ -26,11 +30,48 @@ from .protocol import (
     skills,
 )
 
+if TYPE_CHECKING:
+    from ..tasks.workspace_tools import WorkspaceTools
+    from ..tasks.workspaces import TaskWorkspaces
+
+
+class _PlanEntry(TypedDict):
+    name: str
+    steps: list[str]
+    enabled: NotRequired[bool]
+
+
+class _PlanDocument(TypedDict):
+    """磁盘上的方案定义，节点 ID 由 steps 的键提供。"""
+
+    project: str | None
+    repository: str
+    default_plan: NotRequired[str]
+    plans: dict[str, _PlanEntry]
+    steps: dict[str, dict[str, str | bool]]
+
+
+class _PlanFile(TypedDict):
+    config: _PlanDocument
+    revision: str
+    toml: str
+
+
+class _PlanOption(TypedDict):
+    id: str
+    name: str
+    busyDevices: list[str]
+    problem: str
+    problemNode: str | None
+    steps: list[str]
+    vacSteps: list[int]
+
+
 DEVICE_FIELDS = {"service", "device", "package", "scheme"}
 RESOURCE_FIELDS = {"devices": "device", "services": "service", "environments": "environment", "skills": "skill"}
 
 
-def selections(steps: list[dict]) -> list[dict]:
+def selections(steps: list[PlanStep]) -> list[dict[str, str]]:
     """从每个仓库唯一的编码节点还原有序选择。
 
     Args:
@@ -45,7 +86,10 @@ def selections(steps: list[dict]) -> list[dict]:
     ]
 
 
-def _expand(group, document, repo, methods, *, freeze=False):
+def _expand(
+    group: dict[str, str], document: _PlanDocument, repo: Repository, methods: dict[str, SkillDefinition], *,
+    freeze: bool = False,
+) -> list[PlanStep]:
     """按仓库校验一次节点协议，并把调度字段与角色的指令分开。
 
     Args:
@@ -101,7 +145,9 @@ def _expand(group, document, repo, methods, *, freeze=False):
     return result
 
 
-def _decode(content: bytes, project: str, repo, methods: dict) -> dict:
+def _decode(
+    content: bytes, project: str | None, repo: Repository, methods: dict[str, SkillDefinition],
+) -> _PlanDocument:
     """校验整个仓库文件，包括共享节点和默认引用。
 
     Args:
@@ -139,7 +185,10 @@ def _decode(content: bytes, project: str, repo, methods: dict) -> dict:
 class RepositoryPlans:
     """只在已注册仓库和 SA 自己的方案目录中读写。"""
 
-    def __init__(self, root: Path, workspaces, workspace, busy_instances):
+    def __init__(
+        self, root: Path, workspaces: "TaskWorkspaces", workspace: "WorkspaceTools | None",
+        busy_instances: Callable[[], set[tuple[str, int]]],
+    ) -> None:
         """连接方案目录与执行端的设备状态。
 
         Args:
@@ -172,7 +221,7 @@ class RepositoryPlans:
             r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])", repo.split(".")[0]), "仓库方案路径无效")
         return path
 
-    def _read(self, project, repo, methods):
+    def _read(self, project: str | None, repo: Repository, methods: dict[str, SkillDefinition]) -> _PlanFile:
         """读取单个方案和编辑版本，防止覆盖另一窗口的修改。
 
         Args:
@@ -188,7 +237,7 @@ class RepositoryPlans:
         config = _decode(content, project, repo, methods)
         return {"config": config, "revision": hashlib.sha256(content).hexdigest(), "toml": content.decode("utf-8-sig")}
 
-    def save_form(self, request: dict) -> dict:
+    def save_form(self, request: dict[str, object]) -> _PlanFile:
         """从工作台表单生成方案文件，预览的 TOML 不作为保存输入。
 
         Args:
@@ -204,7 +253,9 @@ class RepositoryPlans:
         return self.save(request["project"], request["repository"], tomlkit.dumps(config), request["revision"],
                          sync_step=request.get("syncStep"))
 
-    def save(self, project, repository, content, revision, *, sync_step=None):
+    def save(
+        self, project: str, repository: str, content: str, revision: str, *, sync_step: str | None = None,
+    ) -> _PlanFile:
         """校验后在同一目录内原子替换当前仓库方案。
 
         Args:
@@ -246,7 +297,7 @@ class RepositoryPlans:
                 staged.replace(path)
         return self._read(project, repo, methods)
 
-    def _locked_resources(self) -> dict:
+    def _locked_resources(self) -> dict[str, dict[str, list[str]]]:
         """从正在运行的方案快照读取被锁定的配置，与设备是否被独占无关。
 
         Returns:
@@ -265,7 +316,7 @@ class RepositoryPlans:
                     locked["environments"].setdefault(env, set()).add(task_id)
         return {kind: {key: sorted(ids) for key, ids in items.items()} for kind, items in locked.items()}
 
-    def inventory(self) -> dict:
+    def inventory(self) -> dict[str, object]:
         """提供可管理的仓库、方案及资源引用，不暴露远端地址和设备安装路径。
 
         Returns:
@@ -294,7 +345,7 @@ class RepositoryPlans:
                                        for k, v in methods.items()}
         return {"repositories": result, **data}
 
-    def preview_skill(self, request: dict) -> dict:
+    def preview_skill(self, request: dict[str, object]) -> dict[str, object]:
         """校验工作台表单并预览生效的设备授权。
 
         Args:
@@ -305,7 +356,7 @@ class RepositoryPlans:
         """
         return skill_files.configure(self.root, request)
 
-    def save_resource(self, request: dict) -> dict:
+    def save_resource(self, request: dict[str, object]) -> dict[str, object]:
         """保存测试资源，保护开发仓库和正在运行的验证所使用的配置。
 
         Args:
@@ -334,7 +385,7 @@ class RepositoryPlans:
                                catalog=self.workspace.executor.catalog if self.workspace and kind == "environments" else None)
         return self.inventory()
 
-    def preview_resources(self, steps):
+    def preview_resources(self, steps: list[PlanStep]) -> list[str]:
         """只读检查节点资源，返回当前需排队的设备名，不启动 Docker 或模拟器。
 
         Args:
@@ -362,11 +413,23 @@ class RepositoryPlans:
                 raise UnconfiguredStep(step, str(exc)) from exc
         return sorted(waiting)
 
-    def _choice(self, config, key, repo, methods):
-        """逐方案检查，缺少资源时仍允许保存选择和补充说明。"""
+    def _choice(
+        self, config: _PlanDocument, key: str, repo: Repository, methods: dict[str, SkillDefinition],
+    ) -> _PlanOption:
+        """构建单个方案选项，资源缺失时保留选择及出错节点供用户修正。
+
+        Args:
+            config: 该仓库的方案及节点定义。
+            key: 要预览的方案编号。
+            repo: 受测仓库配置。
+            methods: 可用测试 Skill。
+
+        Returns:
+            方案摘要、设备占用情况和可定位的配置错误。
+        """
         entry = config["plans"][key]
         nodes = [config["steps"][node] for node in entry["steps"]]
-        option = {"id": key, "name": entry["name"], "busyDevices": [], "problem": "", "problemNode": None,
+        option: _PlanOption = {"id": key, "name": entry["name"], "busyDevices": [], "problem": "", "problemNode": None,
                   "steps": [s.get("name", ROLES[s["role"]]).strip() for s in nodes],
                   "vacSteps": [i for i, s in enumerate(nodes) if s["role"] == "real_test"]}
         try:
@@ -378,7 +441,7 @@ class RepositoryPlans:
                 option["problemNode"] = exc.node_id
         return option
 
-    def choices(self, project, repositories):
+    def choices(self, project: str | None, repositories: dict[str, Repository]) -> list[dict[str, object]]:
         """只列任务涉及的仓库，单个文件错误不影响其他仓库。
 
         Args:
@@ -407,14 +470,31 @@ class RepositoryPlans:
             result.append(item)
         return result
 
-    def confirmed_steps(self, project, repositories, steps):
-        """确认范围与启动时都按当前配置重新解析，防止静默替换已选节点。"""
+    def confirmed_steps(
+        self, project: str | None, repositories: dict[str, Repository], steps: list[PlanStep],
+    ) -> list[PlanStep]:
+        """按当前仓库配置重新解析选择，确认范围和启动时都需检查。
+
+        Args:
+            project: 项目标识，没有关联项目时为空。
+            repositories: 当前受测范围内的仓库。
+            steps: 用户看到并确认的节点预览。
+
+        Returns:
+            附带执行指令、工具和 VaC 约束的冻结节点。
+
+        Raises:
+            ValueError: 配置无法解析或预览与已选节点不再一致。
+        """
         frozen = self.resolve(project, repositories, selections(steps), freeze=True)
         preview = [{k: v for k, v in step.items() if k not in ("instructions", "tools", "vac")} for step in frozen]
         check(preview == steps, "所选仓库方案已变化，请重新选择并确认")
         return frozen
 
-    def resolve(self, project, repositories, groups, *, freeze=False):
+    def resolve(
+        self, project: str | None, repositories: dict[str, Repository], groups: list[dict[str, str]], *,
+        freeze: bool = False,
+    ) -> list[PlanStep]:
         """按确认顺序解析，每个仓库独立调用角色协议。
 
         Args:

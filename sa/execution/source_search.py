@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 SOURCE_SUFFIXES = {
     ".c", ".cc", ".cpp", ".cs", ".dart", ".h", ".hpp", ".java", ".js", ".jsx",
@@ -65,7 +66,14 @@ def _read_source(root: Path, relative: str) -> bytes | None:
     return None if b"\0" in content else content
 
 
-def search_source(root: Path, query: str, path_filter: str) -> dict:
+class SearchResult(TypedDict):
+    """容器内独立检索程序返回的命中记录及截断标记。"""
+
+    matches: list[dict[str, str | int]]
+    truncated: bool
+
+
+def search_source(root: Path, query: str, path_filter: str) -> SearchResult:
     """按字面量查找声明、引用或控件标识，返回行号及可重验的文件摘要。
 
     Args:

@@ -1,4 +1,4 @@
-"""Local, transactional business state. Native Codex history stays with Codex."""
+"""保存 SA 的本地业务状态，原生会话历史由 Codex 管理。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .conversation_dao import ConversationDAO
 from .event_dao import EventDAO
 from .issue_dao import IssueDAO
 from .recovery import recover_claims
-from .task_views import iter_task_views
+from .task_views import TaskView, iter_task_views
 from .verification_schema import SCHEMA as VERIFICATION_SCHEMA
 from .verification_schema import migrate_acceptance_sets, recover_steps
 
@@ -137,12 +137,47 @@ CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
 
 
 class Store:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path) -> None:
+        """独占数据目录后打开数据库，在同一启动事务内完成迁移和中断恢复。
+
+        Args:
+            directory: 本实例的数据库和进程锁目录。
+
+        Raises:
+            RuntimeError: 已有 SA 后台占用该目录。
+            ValueError: 数据库版本无法识别。
+            sqlite3.Error: 打开数据库、迁移或恢复失败。
+        """
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         self._guard = threading.RLock()
         self._lockfile = (directory / "backend.lock").open("a+b")
         self._closed = False
+        self._acquire_directory_lock()
+
+        try:
+            self._db = sqlite3.connect(directory / "tasks.sqlite3", check_same_thread=False)
+            self._db.row_factory = sqlite3.Row
+            self._db.execute("PRAGMA foreign_keys=ON")
+            self._db.execute("PRAGMA journal_mode=WAL")
+            version = self._db.execute("PRAGMA user_version").fetchone()[0]
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+                raise ValueError("无法识别此 SA 数据库版本")
+            with self.transaction() as db:
+                self._migrate(db, version)
+                db.execute("PRAGMA user_version=10")
+                recover_steps(db, now())
+                recover_claims(db)
+        except BaseException:
+            self.close()
+            raise
+
+    def _acquire_directory_lock(self) -> None:
+        """设备或进程重启后，由操作系统释放的文件锁仍可重新领取。
+
+        Raises:
+            RuntimeError: 数据目录无法独占，关闭本次打开的锁文件。
+        """
         try:
             if os.name == "nt":
                 import msvcrt
@@ -157,94 +192,153 @@ class Store:
             self._lockfile.close()
             raise RuntimeError("此任务目录已有 SA 后台运行") from error
 
-        try:
-            self._db = sqlite3.connect(directory / "tasks.sqlite3", check_same_thread=False)
-            self._db.row_factory = sqlite3.Row
-            self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.execute("PRAGMA journal_mode=WAL")
-            version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
-                raise ValueError("无法识别此 SA 数据库版本")
-            with self.transaction() as db:
-                # 在脚本内显式开启事务，让建表、迁移和版本号更新一起提交或回滚。
-                db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-                if version < 7:
-                    migrate_acceptance_sets(db)
-                if version < 8:
-                    columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
-                    if "guidance_json" not in columns:
-                        db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN guidance_json TEXT")
-                task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
-                if "workspace_kind" not in task_columns:
-                    db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
-                if "merge_mode" not in task_columns:
-                    db.execute("ALTER TABLE tasks ADD COLUMN merge_mode TEXT NOT NULL DEFAULT 'review'")
-                if "worker_type_id" not in task_columns:
-                    db.execute("ALTER TABLE tasks ADD COLUMN worker_type_id TEXT NOT NULL DEFAULT 'codex'")
-                    db.execute("UPDATE tasks SET worker_type_id='demo' WHERE source='demo'")
-                if "worker_config_id" not in task_columns:
-                    db.execute("ALTER TABLE tasks ADD COLUMN worker_config_id TEXT")
-                    db.execute("ALTER TABLE tasks ADD COLUMN worker_type_name TEXT")
-                columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_requests)")}
-                for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
-                                         ("granted_access", "TEXT"),
-                                         ("granted_decision", "TEXT"), ("granted_cursor", "INTEGER"),
-                                         ("request_cursor", "INTEGER NOT NULL DEFAULT 0"),
-                                         ("workspace_kind", "TEXT NOT NULL DEFAULT 'worktree'")):
-                    if name not in columns:
-                        db.execute(f"ALTER TABLE repository_requests ADD COLUMN {name} {definition}")
-                db.execute("UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL")
-                db.execute("UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL")
-                permission_columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_permissions)")}
-                for name in ("read_revision", "write_revision"):
-                    if name not in permission_columns:
-                        db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
-                        db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("PRAGMA user_version=10")
-                recover_steps(db, now())
-                recover_claims(db)
-        except BaseException:
-            self.close()
-            raise
+    @staticmethod
+    def _migrate(db: sqlite3.Connection, version: int) -> None:
+        """在启动事务中补齐旧表字段并回填已授权的仓库信息。
+
+        Args:
+            db: 已启用外键的数据库连接。
+            version: 启动前读取的数据库版本号。
+        """
+        # 在脚本内显式开启事务，让建表、迁移和版本号更新一起提交或回滚。
+        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+        if version < 7:
+            migrate_acceptance_sets(db)
+        if version < 8:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
+            if "guidance_json" not in columns:
+                db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN guidance_json TEXT")
+        task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+        if "workspace_kind" not in task_columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
+        if "merge_mode" not in task_columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN merge_mode TEXT NOT NULL DEFAULT 'review'")
+        if "worker_type_id" not in task_columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN worker_type_id TEXT NOT NULL DEFAULT 'codex'")
+            db.execute("UPDATE tasks SET worker_type_id='demo' WHERE source='demo'")
+        if "worker_config_id" not in task_columns:
+            db.execute("ALTER TABLE tasks ADD COLUMN worker_config_id TEXT")
+            db.execute("ALTER TABLE tasks ADD COLUMN worker_type_name TEXT")
+        Store._migrate_repository_access(db)
+
+    @staticmethod
+    def _migrate_repository_access(db: sqlite3.Connection) -> None:
+        """保留旧版工作区审批结果，并用原权限修订号初始化独立的读写版本。
+
+        Args:
+            db: 启动迁移事务的连接，不能在此单独提交。
+        """
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_requests)")}
+        for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
+                                 ("granted_access", "TEXT"),
+                                 ("granted_decision", "TEXT"), ("granted_cursor", "INTEGER"),
+                                 ("request_cursor", "INTEGER NOT NULL DEFAULT 0"),
+                                 ("workspace_kind", "TEXT NOT NULL DEFAULT 'worktree'")):
+            if name not in columns:
+                db.execute(f"ALTER TABLE repository_requests ADD COLUMN {name} {definition}")
+        db.execute("UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL")
+        db.execute("UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL")
+        permission_columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_permissions)")}
+        for name in ("read_revision", "write_revision"):
+            if name not in permission_columns:
+                db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+                db.execute(f"UPDATE repository_permissions SET {name}=revision")
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
+        """串行使用共享连接，正常退出时提交，异常时回滚。
+
+        Yields:
+            当前业务操作使用的 SQLite 连接。
+        """
         with self._guard, self._db:
             yield self._db
 
     def router_thinking_enabled(self) -> bool:
+        """读取 Router 推理开关。
+
+        Returns:
+            本地保存的设置，尚未设置时默认开启。
+        """
         with self.transaction() as db:
             row = db.execute("SELECT enabled FROM workbench_preferences WHERE name='router_thinking'").fetchone()
         return row is None or bool(row["enabled"])
 
     def set_router_thinking(self, enabled: bool) -> None:
+        """保存 Router 推理偏好。
+
+        Args:
+            enabled: 后续路由是否开启推理。
+        """
         with self.transaction() as db:
             db.execute("""INSERT INTO workbench_preferences(name, enabled) VALUES ('router_thinking', ?)
                        ON CONFLICT(name) DO UPDATE SET enabled=excluded.enabled""", (enabled,))
 
     def listening_since(self, source_instance: str) -> float:
+        """取得信源监听起点，首次访问时持久化当前时间。
+
+        Args:
+            source_instance: 独立记录监听起点的信源实例。
+
+        Returns:
+            该实例开始监听的时间戳。
+        """
         with self.transaction() as db:
             return EventDAO.ensure_listening_since(db, source_instance)
 
     def tracked_issue_codes(self, source_instance: str) -> set[str]:
+        """查询仍需向信源回查的在途工单。
+
+        Args:
+            source_instance: 待同步的信源实例。
+
+        Returns:
+            可能需要更新处理范围或关闭状态的工单编号。
+        """
         with self.transaction() as db:
             return IssueDAO.list_tracked_codes(db, source_instance)
 
     def recorded_event_ids(self, source_instance: str, event_ids: list[str]) -> set[str]:
+        """按信源实例筛出已受理的事件。
+
+        Args:
+            source_instance: 事件所属的信源实例。
+            event_ids: 本次扫描的候选事件编号。
+
+        Returns:
+            已保存的事件编号集合。
+        """
         with self.transaction() as db:
             return EventDAO.find_recorded_ids(db, source_instance, event_ids)
 
     @staticmethod
     def add_message(db: sqlite3.Connection, task_id: str, role: str, text: str) -> str:
+        """在调用方事务中追加消息并分配编号。
+
+        Args:
+            db: 当前业务事务的连接。
+            task_id: 所属任务。
+            role: 消息发送方。
+            text: 需持久化的消息正文。
+
+        Returns:
+            可用于关联附件或问题的消息编号。
+        """
         message_id = identifier()
         ConversationDAO.insert_message(db, message_id, task_id, role, text, now())
         return message_id
 
-    def tasks(self) -> list[dict]:
+    def tasks(self) -> list[TaskView]:
+        """在同一事务中读取已持久化的任务视图。
+
+        Returns:
+            按创建顺序排列的任务，不包含本次执行临时加载的图片。
+        """
         with self.transaction() as db:
             return [view for _, view in iter_task_views(db)]
 
     def close(self) -> None:
+        """关闭数据库并释放目录锁，允许启动失败后重复清理。"""
         with self._guard:
             if self._closed:
                 return

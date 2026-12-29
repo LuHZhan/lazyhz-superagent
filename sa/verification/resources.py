@@ -4,8 +4,10 @@ import hashlib
 import os
 import re
 import tomllib
+from collections.abc import Set as AbstractSet
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TypedDict
 
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
@@ -38,7 +40,17 @@ def _windows_roots() -> list[Path]:
     return roots
 
 
-def _installations(devices: dict) -> dict[str, tuple[Path, str]]:
+class _ResourceInventory(TypedDict):
+    """工作台可见的配置和设备状态，不含本机安装路径。"""
+
+    resourceRevision: str
+    resourceToml: str
+    resources: dict[str, dict[str, dict[str, object]]]
+    busyDevices: list[str]
+    installations: dict[str, str]
+
+
+def _installations(devices: dict[str, dict[str, object]]) -> dict[str, tuple[Path, str]]:
     """合并系统和已登记设备，按本地有效目录去重。
 
     Args:
@@ -63,7 +75,7 @@ def _installations(devices: dict) -> dict[str, tuple[Path, str]]:
     return options
 
 
-def inventory(path: Path, *, busy=frozenset()) -> dict:
+def inventory(path: Path, *, busy: AbstractSet[tuple[str, int]] = frozenset()) -> _ResourceInventory:
     """读取允许浏览的资源字段，安装目录不回传给客户端。
 
     Args:
@@ -105,7 +117,9 @@ def inventory(path: Path, *, busy=frozenset()) -> dict:
             "installations": {key: label for key, (_, label) in options.items()}}
 
 
-def _values(kind: str, fields: dict, data: dict) -> dict:
+def _values(
+    kind: str, fields: dict[str, object], data: dict[str, dict[str, dict[str, object]]],
+) -> dict[str, object]:
     """校验工作台表单并构造受控字段，不允许指定可执行路径或开放网络。
 
     Args:
@@ -146,7 +160,39 @@ def _values(kind: str, fields: dict, data: dict) -> dict:
             "publish_host": "127.0.0.1", "allow_outbound": False, "enabled": enabled}
 
 
-def save(path: Path, request: dict, *, catalog: EnvironmentCatalog | None = None) -> None:
+def _render_update(
+    text: str, kind: str, key: str, values: dict[str, object], *, create: bool,
+) -> str:
+    """在原 TOML 文档中更新指定表，保留其他配置和注释。
+
+    Args:
+        text: 已核对版本的配置原文。
+        kind: 资源表名。
+        key: 资源标识。
+        values: 校验过的修改字段。
+        create: 是否新增资源。
+
+    Returns:
+        可供调用方重新解析并与预期配置比对的 TOML 文本。
+
+    Raises:
+        ValueError: TOML 文档无法安全编辑。
+    """
+    try:
+        doc = tomlkit.parse(text)
+        if "environments" not in doc:
+            doc.add("environments", tomlkit.table())
+        if kind not in doc:
+            doc.add(kind, tomlkit.table())
+        if create:
+            doc[kind].add(key, tomlkit.table())
+        doc[kind][key].update(values)
+        return doc.as_string()
+    except TOMLKitError as error:
+        raise ValueError("无法编辑本机资源配置，请检查 TOML 格式") from error
+
+
+def save(path: Path, request: dict[str, object], *, catalog: EnvironmentCatalog | None = None) -> None:
     """在方案管理锁内更新单项资源，保留注释和表单外配置。
 
     Args:
@@ -189,18 +235,7 @@ def save(path: Path, request: dict, *, catalog: EnvironmentCatalog | None = None
         check(isinstance(source, str) and source in table, "复制来源不存在，请刷新")
         # 进程数、非 root 用户、超时等沿用本机配置，不能通过网页自行指定。
         values = {**table[source], **values}
-    try:
-        doc = tomlkit.parse(text)
-        if "environments" not in doc:
-            doc.add("environments", tomlkit.table())
-        if kind not in doc:
-            doc.add(kind, tomlkit.table())
-        if create:
-            doc[kind].add(key, tomlkit.table())
-        doc[kind][key].update(values)
-        output = doc.as_string()
-    except TOMLKitError as error:
-        raise ValueError("无法编辑本机资源配置，请检查 TOML 格式") from error
+    output = _render_update(text, kind, key, values, create=create)
     data.setdefault(kind, {}).setdefault(key, {}).update(values)
     if "environments" not in data:
         data["environments"] = {}

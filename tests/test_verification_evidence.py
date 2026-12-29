@@ -1,17 +1,33 @@
 """验证节点的举证规则与工作台回看，使用临时 Git、SQLite 和设备替身。"""
 
+import hashlib
 import json
 import unittest
 
 import test_verification as harness
 
 from sa.db import verification_dao as dbs
+from sa.vac.VaCEvidenceManager import review_reports
 from sa.verification.protocol import validate
 from sa.verification.tools import TestTools
 
 
 class EvidenceProtocolTests(unittest.TestCase):
     """区分自定义 Agent 的专项证据与按验收项提交的证据。"""
+
+    def test_incomplete_vac_request_with_valid_digest(self) -> None:
+        """原始请求缺少断言时，即使存储摘要匹配也无法证明核验通过。"""
+        request = {"report_id": "report", "criterion_id": "AC-1", "data": {"steps": [{"action": "tap"}]}}
+        report = {
+            "report_id": "report", "criterion_id": "AC-1", "references": ["request"],
+            "result": "inconclusive", "steps": [], "assertions": [], "summary": "未完成",
+        }
+        rows = []
+        for key, kind, record in (("request", "vac_request", request), ("report", "vac_report", report)):
+            content = json.dumps(record).encode()
+            rows.append({"id": key, "kind": kind, "content": content, "digest": hashlib.sha256(content).hexdigest()})
+        with self.assertRaisesRegex(ValueError, "原始请求"):
+            review_reports(rows, {"result": "inconclusive", "evidence": []}, {"AC-1"})
 
     def test_independent_evidence(self):
         criteria = {"AC-1", "AC-2"}

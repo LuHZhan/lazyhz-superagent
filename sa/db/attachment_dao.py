@@ -2,6 +2,10 @@
 
 import sqlite3
 import uuid
+from typing import Literal
+
+AttachmentKind = Literal["image", "file"]
+AttachmentResult = Literal["ready", "unsupported", "failed"]
 
 
 class AttachmentDAO:
@@ -20,7 +24,7 @@ class AttachmentDAO:
                           "AND reference_key!='overflow'", (task_id,)).fetchall()
 
     @staticmethod
-    def insert_upload(db: sqlite3.Connection, task_id: str, key: str, reference: str, name: str,
+    def insert_upload(db: sqlite3.Connection, task_id: str, *, key: str, reference: str, name: str,
                       mime: str, content: bytes) -> None:
         """保存已经校验的本地图片。
 
@@ -65,8 +69,9 @@ class AttachmentDAO:
                    "AND reference_key=? AND status='failed'", (reference, task_id, key))
 
     @staticmethod
-    def insert_reference(db: sqlite3.Connection, task_id: str, instance: str, key: str, reference: str,
-                         name: str, kind: str, status: str, error: str | None = None) -> None:
+    def insert_reference(db: sqlite3.Connection, task_id: str, instance: str, *, key: str, reference: str,
+                         name: str, kind: AttachmentKind, status: Literal["pending", "unsupported"],
+                         error: str | None = None) -> None:
         """保存信源附件引用或超限提示。
 
         Args:
@@ -161,7 +166,7 @@ class AttachmentDAO:
                              "(SELECT rowid FROM task_attachments WHERE id=?)", (task_id, attachment_id)).fetchone()[0]
 
     @staticmethod
-    def finish_pending(db: sqlite3.Connection, task_id: str, attachment_id: str, *, status: str,
+    def finish_pending(db: sqlite3.Connection, task_id: str, attachment_id: str, *, status: AttachmentResult,
                        mime: str | None, content: bytes | None, error: str | None) -> None:
         """仅在附件仍待处理时写入远端读取结果。
 

@@ -1,14 +1,16 @@
 """VaCRuntime 串联预检、行为执行、统一采集、判定和报告保存。"""
 
 from .VaCCompiler import validate_and_bind
-from .VaCContext import VaCContext
-from .VaCDriver import PreconditionNotMet, VaCDriver, collect_observations
+from .VaCContext import StateValue, VaCContext
+from .VaCDriver import PreconditionNotMet, Snapshot, VaCDriver, collect_observations
 from .VaCEvidenceManager import VaCEvidenceManager
 from .VaCIR import ReportSummary
 from .VaCOracle import VaCOracle
 
 
-def run_check(request: dict, driver: VaCDriver, evidence: VaCEvidenceManager) -> ReportSummary:
+def run_check(
+    request: object, driver: VaCDriver[Snapshot, StateValue], evidence: VaCEvidenceManager,
+) -> ReportSummary:
     """VaCRuntime 按计划执行一次，报告落库成功后才返回。
 
     Args:
@@ -23,7 +25,7 @@ def run_check(request: dict, driver: VaCDriver, evidence: VaCEvidenceManager) ->
         ValueError: 请求无效、授权失效或采集故障，交由测试环节处理。
     """
     plan = validate_and_bind(request, driver)
-    context = VaCContext()
+    context = VaCContext[StateValue]()
     driver.check_active()
     evidence.begin(plan)
     try:

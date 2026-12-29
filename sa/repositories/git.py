@@ -1,4 +1,4 @@
-"""Prepare a linked worktree from the configured, pushed development branch."""
+"""从配置的远端开发分支准备并核对任务工作树。"""
 
 from __future__ import annotations
 
@@ -7,10 +7,11 @@ import hashlib
 import os
 import re
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
@@ -30,6 +31,20 @@ class WorktreeLockBusy(RuntimeError):
 
 def _git(directory: Path, *args: str, input_text: str | None = None,
          missing_ok: bool = False) -> str:
+    """在限定环境中执行 Git，不向工作台转发可能包含凭据的诊断正文。
+
+    Args:
+        directory: 命令执行目录。
+        args: 传给 Git 的固定选项与命令参数。
+        input_text: 可选的标准输入。
+        missing_ok: 允许查询未命中时以退出码 1 返回空字符串。
+
+    Returns:
+        去掉末尾换行的标准输出。
+
+    Raises:
+        ValueError: 执行超时或返回未允许的退出码。
+    """
     env = {key: os.environ[key] for key in (
         "PATH", "SystemRoot", "WINDIR", "COMSPEC", "HOME", "USERPROFILE", "APPDATA",
         "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR", "SSH_AUTH_SOCK", "PROGRAMFILES",
@@ -43,7 +58,7 @@ def _git(directory: Path, *args: str, input_text: str | None = None,
     try:
         # update-ref is a line protocol. Keep LF bytes on Windows as well.
         proc = subprocess.run(command, input=(input_text or "").encode("utf-8"),
-                              capture_output=True, env=env, timeout=90)
+                              capture_output=True, env=env, timeout=90, check=False)
     except subprocess.TimeoutExpired:
         raise ValueError("准备工作区时 Git 超时，请核对网络和仓库状态后重试") from None
     if proc.returncode == 0:
@@ -65,6 +80,18 @@ def _git(directory: Path, *args: str, input_text: str | None = None,
 
 
 def _remote_identity(location: str, directory: Path) -> str:
+    """规范化仓库位置以核对本机 clone 绑定的远端。
+
+    Args:
+        location: 仓库配置或 Git 返回的地址。
+        directory: 解析本地相对路径时的基准目录。
+
+    Returns:
+        可比较的远端地址或本地绝对路径。
+
+    Raises:
+        ValueError: 地址不受支持或含不允许的凭据信息。
+    """
     if location.startswith("-") or "::" in location or any(ord(c) < 32 for c in location):
         raise ValueError("仓库远端需要 HTTPS、SSH 或本地 Git 路径")
     if Path(location).is_absolute():
@@ -82,8 +109,19 @@ def _remote_identity(location: str, directory: Path) -> str:
 
 
 @contextmanager
-def _clone_lock(git_dir: Path, *, blocking: bool = True):
-    # An OS lock is released if SA exits between reserving the branch and checking it out.
+def _clone_lock(git_dir: Path, *, blocking: bool = True) -> Iterator[None]:
+    """按仓库互斥准备分支，进程中断后由操作系统释放文件锁。
+
+    Args:
+        git_dir: 共享的 Git 管理目录。
+        blocking: 是否等待其他准备操作释放锁。
+
+    Yields:
+        可独占准备工作区的时间段。
+
+    Raises:
+        WorktreeLockBusy: 非阻塞申请时已有其他操作占用锁。
+    """
     with (git_dir / "sa-worktrees.lock").open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -115,8 +153,26 @@ def _checkout_options(clone: Path) -> list[str]:
             for arg in ("-c", f"{name}.{setting}")]
 
 
-def inspect_changes(path: Path, branch: str, action: str) -> dict:
-    """Inspect only the bound checkout using a fixed, read-only Git command."""
+class ChangeReport(TypedDict):
+    exitCode: int
+    stdout: str
+    truncated: bool
+
+
+def inspect_changes(path: Path, branch: str, action: str) -> ChangeReport:
+    """核对绑定分支后执行固定的只读 Git 查询。
+
+    Args:
+        path: 当前任务的工作区路径。
+        branch: 任务登记的分支名。
+        action: status 查询工作区状态，diff 查询相对 HEAD 的变更统计。
+
+    Returns:
+        截断到 12000 字符的输出、退出码和截断标记。
+
+    Raises:
+        ValueError: 分支不匹配、命令不受支持或 Git 查询失败。
+    """
     prefix = ["--no-pager", "--no-optional-locks", *_checkout_options(path)]
     if _git(path, *prefix, "symbolic-ref", "--quiet", "HEAD", missing_ok=True) != f"refs/heads/{branch}":
         raise ValueError("工作区当前分支与任务登记不符")
@@ -131,6 +187,18 @@ def inspect_changes(path: Path, branch: str, action: str) -> dict:
 
 
 def _worktree_parent(clone: Path, git_dir: Path) -> Path:
+    """创建本地工作树父目录并加入该 clone 的 Git 排除列表。
+
+    Args:
+        clone: 已核验的专用 clone 根目录。
+        git_dir: 该 clone 的 Git 管理目录。
+
+    Returns:
+        供任务工作树使用的本地目录。
+
+    Raises:
+        ValueError: 目标是路径别名或已纳入版本管理。
+    """
     parent = clone / ".sa-worktrees"
     if parent.resolve() != parent or _git(clone, "ls-files", "--", ".sa-worktrees"):
         raise ValueError("专用 clone 的 .sa-worktrees 必须是未纳入版本管理的本地目录")
@@ -145,6 +213,20 @@ def _worktree_parent(clone: Path, git_dir: Path) -> Path:
 
 
 def _reserve_branch(repo: Repository, branch: str, base_ref: str, path: Path) -> str:
+    """同时创建任务分支和基线引用，重启时优先复用已保留的基线。
+
+    Args:
+        repo: 提供专用 clone 和开发分支的仓库配置。
+        branch: 当前任务的修复分支。
+        base_ref: 保存原始基线提交的引用。
+        path: 准备创建的任务工作树目录。
+
+    Returns:
+        供任务后续核对差异的基线提交。
+
+    Raises:
+        ValueError: 已有分支或目录归属不明、保留引用丢失或 Git 操作失败。
+    """
     clone = repo.clone_path
     branch_ref = f"refs/heads/{branch}"
     base_sha = _git(clone, "rev-parse", "--verify", "--quiet", base_ref, missing_ok=True)
@@ -160,7 +242,6 @@ def _reserve_branch(repo: Repository, branch: str, base_ref: str, path: Path) ->
     _git(clone, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
          "--", repo.remote_url, f"+{source}:{tracking}")
     base_sha = _git(clone, "rev-parse", "--verify", tracking + "^{commit}")
-    # Reserve the source SHA and the task branch together, including across process restarts.
     _git(clone, "update-ref", "--stdin",
          input_text=f"create {base_ref} {base_sha}\ncreate {branch_ref} {base_sha}\n")
     return base_sha
@@ -168,7 +249,21 @@ def _reserve_branch(repo: Repository, branch: str, base_ref: str, path: Path) ->
 
 def prepare_worktree(repo: Repository, task_id: str, issue: str, *,
                      on_locked: Callable[[], None] | None = None) -> Worktree:
-    """Create or verify this task's worktree. The caller must have checked task authorization."""
+    """在专用 clone 中创建或核验当前任务的工作树，调用前由任务服务核对权限。
+
+    Args:
+        repo: 本机已登记的仓库配置。
+        task_id: 用于隔离同一工单不同任务的标识。
+        issue: 用于生成分支名的工单编号。
+        on_locked: 取得 clone 锁后执行的回调，用于再次检查准备条件。
+
+    Returns:
+        任务工作树路径、分支和基线提交。
+
+    Raises:
+        WorktreeLockBusy: 已有其他操作独占该 clone。
+        ValueError: 仓库、分支或工作树归属不符，或 Git 准备失败。
+    """
     clone = repo.clone_path.resolve()
     git_dir = clone / ".git"
     if not clone.is_dir() or not git_dir.is_dir() or git_dir.resolve() != git_dir:
@@ -176,8 +271,7 @@ def prepare_worktree(repo: Repository, task_id: str, issue: str, *,
     if not task_id or not issue:
         raise ValueError("创建 worktree 需要明确的任务 ID 和事项 ID")
 
-    # One task gets identical branch names in each repo and a separate name from other
-    # tasks in the same BUG. External issue text never becomes a path or Git argument.
+    # 同一任务在不同仓库使用同名分支，同一工单的不同任务通过任务摘要隔离。
     token = hashlib.sha256(task_id.encode("utf-8")).hexdigest()
     label = re.sub(r"[^a-zA-Z0-9]+", "-", str(issue)).strip("-")[:32] or "issue"
     name = f"bug-{label}-{token[:12]}"

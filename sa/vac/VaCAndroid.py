@@ -4,7 +4,11 @@ import time
 from collections.abc import Callable
 from typing import NamedTuple, cast
 
-from .VaCBindings import GESTURE_COORDINATE_COUNTS, REQUIRED_TARGET_LINKS
+from .VaCBindings import (
+    GESTURE_COORDINATE_COUNTS,
+    REQUIRED_TARGET_LINKS,
+    DeviceBindings,
+)
 from .VaCContext import DriverState
 from .VaCDriver import ActionHandler, PreconditionNotMet, PropertyReader
 from .VaCEvidenceManager import VaCEvidenceManager
@@ -38,7 +42,7 @@ def _get_element_position(page: Page, target: str) -> ElementPosition:
     return ElementPosition(page.root.get("rotation"), screen_bounds, (left, top))
 
 
-def _is_position_unchanged(page: Page, target: str, state: DriverState) -> bool | None:
+def _is_position_unchanged(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
     """只比较本次显式采集且可比的坐标。
 
     Args:
@@ -49,7 +53,7 @@ def _is_position_unchanged(page: Page, target: str, state: DriverState) -> bool 
     Returns:
         位置是否相同，目标丢失或布局变化时返回 None。
     """
-    before: ElementPosition = state[target]
+    before = state[target]
     try:
         after = _get_element_position(page, target)
     except PreconditionNotMet:
@@ -64,11 +68,11 @@ class AndroidDriver:
 
     def __init__(
         self,
-        config: dict,
-        call: Callable[[str, dict], str | bool],
+        config: DeviceBindings,
+        call: Callable[[str, dict[str, object]], str | bool],
         check_active: Callable[[], None],
         evidence: VaCEvidenceManager,
-    ):
+    ) -> None:
         """构建单次调用的能力表。
 
         Args:
@@ -79,13 +83,13 @@ class AndroidDriver:
         """
         self.config, self.call = config, call
         self.check_active, self.evidence = check_active, evidence
-        self.actions: dict[str, ActionHandler] = {name: self._execute_step for name in config["actions"]}
+        self.actions: dict[str, ActionHandler[ElementPosition]] = {name: self._execute_step for name in config["actions"]}
         self.seen_targets: set[str] = set()
-        self.readers: dict[str, PropertyReader[Page]] = {"visible": self._get_final_visibility}
+        self.readers: dict[str, PropertyReader[Page, ElementPosition]] = {"visible": self._get_final_visibility}
         if "read_position" in self.actions:
             self.readers["position_unchanged"] = _is_position_unchanged
 
-    def _get_final_visibility(self, page: Page, target: str, state: DriverState) -> bool | None:
+    def _get_final_visibility(self, page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
         """区分目标确实不可见和动态标识从未得到确认两种情况。
 
         Args:
@@ -248,12 +252,34 @@ class AndroidDriver:
             raise PreconditionNotMet("前台窗口或软键盘状态不允许返回")
         self._perform_gesture("back", [])
 
-    def _execute_step(self, step: ActionStep, state: DriverState) -> dict:
+    def _swipe_down(self, page: Page, target: str, handle_name: str) -> None:
+        """确认拖动手柄属于弹层且不可滚动后，向弹层底部滑动一次。
+
+        Args:
+            page: 已校验当前屏幕的页面。
+            target: 目标弹层。
+            handle_name: 登记的拖动手柄。
+
+        Raises:
+            PreconditionNotMet: 无法确认手柄归属或缺少向下拖动的空间。
+        """
+        panel = page.find(target)
+        handle = page.find(handle_name)
+        if handle not in panel.iter() or handle.get("scrollable") == "true":
+            raise PreconditionNotMet("无法确认弹层的拖动区域")
+        x, y = center(bounds(handle))
+        _, _, _, panel_bottom = bounds(panel)
+        end_y = panel_bottom - 1
+        if end_y <= y:
+            raise PreconditionNotMet("拖动距离不足")
+        self._perform_gesture("swipe", [x, y, x, end_y])
+
+    def _execute_step(self, step: ActionStep, state: DriverState[ElementPosition]) -> dict[str, object]:
         """组合基础读取与手势，所有分支共用相同驱动和原始证据通道。
 
         Args:
             step: 已通过权限与参数校验的步骤。
-            state: 仅当前请求共享的中间结果。
+            state: 本次核验共享的中间结果，读取位置时原地登记目标基线。
 
         Returns:
             本步采集的事实，纯操作返回空对象。
@@ -290,15 +316,7 @@ class AndroidDriver:
             page.find(target)
             self._press_back()
         elif action == "swipe_down":
-            panel, handle = page.find(target), page.find(spec["handle"])
-            if handle not in panel.iter() or handle.get("scrollable") == "true":
-                raise PreconditionNotMet("无法确认弹层的拖动区域")
-            x, y = center(bounds(handle))
-            _, _, _, panel_bottom = bounds(panel)
-            end_y = panel_bottom - 1
-            if end_y <= y:
-                raise PreconditionNotMet("拖动距离不足")
-            self._perform_gesture("swipe", [x, y, x, end_y])
+            self._swipe_down(page, target, spec["handle"])
         elif action == "open_dialog":
             if page.visible(target) is not False:
                 raise PreconditionNotMet("无法确认弹层初始关闭")

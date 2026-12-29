@@ -1,7 +1,6 @@
-"""Resolve CODING materials through its official download API, never browser cookies.
+"""通过 CODING 官方下载接口取得材料，不使用浏览器 Cookie。
 
-Source URLs are private references. Callers must expose a local material URL rather
-than these references or the short-lived COS signatures returned by CODING.
+来源地址与临时签名只在信源内部使用，工作台仅提供本机材料地址。
 """
 
 from __future__ import annotations
@@ -11,8 +10,8 @@ import re
 import unicodedata
 from html import unescape
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, NotRequired, TypedDict
+from urllib.parse import SplitResult, urlsplit
 
 from sa.errors import BackendError
 from sa.tasks.materials import raster_mime
@@ -53,37 +52,67 @@ class _Images(HTMLParser):
             self.images.append((attributes.get("alt") or "", attributes["src"]))
 
 
-def discover_materials(description: str, comment: str = "") -> list[dict]:
-    """Parse references without I/O. The source later adds issueCode/commentId.
+class MaterialReference(TypedDict):
+    """正文中的附件引用。信源在受理时补充缺陷编号和可选评论编号。"""
 
-    imageCount describes the unique image references in that one body. It is
-    checked against fresh API data before mapping a singleton KM image. Ordinary
-    file links remain visible metadata; this version downloads raster images only.
+    name: str
+    sourceUrl: str
+    kind: str
+    origin: str
+    ordinal: int
+    imageCount: int
+    issueCode: NotRequired[str]
+    commentId: NotRequired[str]
+    error: NotRequired[str]
+
+
+def _extract_links(raw: str) -> list[tuple[str, str, str]]:
+    """解析一段正文，维持 Markdown 直链、引用式图片、HTML 图片的原有顺序。
+
+    Args:
+        raw: 单段缺陷描述或评论正文。
+
+    Returns:
+        候选附件的类别、显示名称和原始地址，交由调用方在该段内去重。
     """
-    result: list[dict] = []
+    # 示例代码中的链接不应作为缺陷证据下载。
+    text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1[^\n]*$", "", raw)
+    text = re.sub(r"`[^`\n]*`", "", text)
+    found: list[tuple[str, str, str]] = []
+    for match in _LINK.finditer(text):
+        kind = "image" if match[1] else "file"
+        url = unescape(match[3] or match[4])
+        if kind == "file" and not re.search(r"/files/|\.(?:pdf|txt|log|zip|json|csv)(?:[?#]|$)", url, re.IGNORECASE):
+            continue
+        found.append((kind, match[2], url))
+        if len(found) > MAX_REFERENCES:
+            break
+    definitions = {m[1].strip().casefold(): m[2] for m in _DEFINITION.finditer(text)}
+    for match in _REFERENCE.finditer(text):
+        url = definitions.get((match[2] or match[1]).strip().casefold())
+        if url:
+            found.append(("image", match[1], unescape(url)))
+        if len(found) > MAX_REFERENCES:
+            break
+    html = _Images()
+    html.feed(text)
+    found.extend(("image", name, url) for name, url in html.images)
+    return found
+
+
+def discover_materials(description: str, comment: str = "") -> list[MaterialReference]:
+    """在描述和评论内分别去重，记录每段原文的图片总数以供下载时核对。
+
+    Args:
+        description: 缺陷描述。
+        comment: 可选的评论原文。
+
+    Returns:
+        按出现顺序排列的引用，超过数量上限时末项记录原因。
+    """
+    result: list[MaterialReference] = []
     for origin, raw in (("description", description), ("comment", comment)):
-        # Literal examples are not attached evidence.
-        text = re.sub(r"(?ms)^\s*(```|~~~).*?^\s*\1[^\n]*$", "", raw)
-        text = re.sub(r"`[^`\n]*`", "", text)
-        found: list[tuple[str, str, str]] = []
-        for match in _LINK.finditer(text):
-            kind = "image" if match[1] else "file"
-            url = unescape(match[3] or match[4])
-            if kind == "file" and not re.search(r"/files/|\.(?:pdf|txt|log|zip|json|csv)(?:[?#]|$)", url, re.I):
-                continue
-            found.append((kind, match[2], url))
-            if len(found) > MAX_REFERENCES:
-                break
-        definitions = {m[1].strip().casefold(): m[2] for m in _DEFINITION.finditer(text)}
-        for match in _REFERENCE.finditer(text):
-            url = definitions.get((match[2] or match[1]).strip().casefold())
-            if url:
-                found.append(("image", match[1], unescape(url)))
-            if len(found) > MAX_REFERENCES:
-                break
-        html = _Images()
-        html.feed(text)
-        found.extend(("image", name, url) for name, url in html.images)
+        found = _extract_links(raw)
         seen: set[str] = set()
         unique = []
         for kind, name, url in found:
@@ -104,7 +133,18 @@ def discover_materials(description: str, comment: str = "") -> list[dict]:
     return result
 
 
-def _url(value: object):
+def _url(value: object) -> SplitResult:
+    """解析候选附件地址，拒绝内嵌凭据、片段和异常端口。
+
+    Args:
+        value: 原文引用或信源返回的下载地址。
+
+    Returns:
+        解析后的地址，调用方仍须核对允许的来源和主机。
+
+    Raises:
+        MaterialError: 地址不符合下载约束。
+    """
     if not isinstance(value, str) or not value or len(value) > 16_000 or "\\" in value:
         raise MaterialError("附件地址无效，未下载。")
     if any(c.isspace() or ord(c) < 32 for c in value):
@@ -118,7 +158,7 @@ def _url(value: object):
         raise MaterialError("附件地址无效，未下载。") from None
 
 
-def _api(config: CodingConfig, action: str, **params: object) -> dict:
+def _api(config: CodingConfig, action: str, **params: object) -> dict[str, object]:
     # Local import avoids a cycle when CodingSource imports discovery.
     from .source import CodingSource
 
@@ -128,7 +168,7 @@ def _api(config: CodingConfig, action: str, **params: object) -> dict:
         raise MaterialError("CODING 无法提供附件下载信息，请核对令牌权限和附件是否仍可访问。") from None
 
 
-def _urls(payload: dict, key: str) -> list[str]:
+def _urls(payload: dict[str, object], key: str) -> list[str]:
     values = payload.get(key)
     if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
         raise MaterialError("CODING 附件下载信息格式无法确认，未下载。")
@@ -140,7 +180,19 @@ def _same_reference(left: str, right: str) -> bool:
     return (a.scheme, a.hostname, a.path) == (b.scheme, b.hostname, b.path)
 
 
-def _download_url(config: CodingConfig, reference: dict) -> str:
+def _download_url(config: CodingConfig, reference: MaterialReference) -> str:
+    """按文件编号、COS 原始路径或单张知识库图片核对下载地址。
+
+    Args:
+        config: 受信任的 CODING 团队配置。
+        reference: 来自缺陷描述或评论的持久化引用。
+
+    Returns:
+        待校验存储域名的下载地址。
+
+    Raises:
+        MaterialError: 来源不受支持或无法确认附件归属。
+    """
     source = _url(reference.get("sourceUrl"))
     endpoint = _url(config.endpoint)
     same_team = ((not source.scheme and not source.netloc and source.path.startswith("/"))
@@ -169,35 +221,64 @@ def _download_url(config: CodingConfig, reference: dict) -> str:
         if len(matches) == 1:
             return matches[0]
         raise MaterialError("无法核对附件与 BUG 的对应关系，未下载。")
-    # The API provides arrays, not original-reference mappings. Never assume
-    # their order corresponds to Markdown or to an individual comment.
+    # API 只提供地址列表，不能按下标推断图片在 Markdown 或某条评论中的位置。
     if len(values) != 1 or reference.get("imageCount") != 1:
         raise MaterialError("CODING 未提供多张图片与原文的对应关系，无法安全匹配此图片。")
     if origin == "description":
         detail = _api(config, "DescribeIssue", IssueCode=int(code)).get("Issue")
         if not isinstance(detail, dict) or str(detail.get("Code")) != code:
             raise MaterialError("无法核对图片所属 BUG，未下载。")
-        current = [ref for ref in discover_materials(str(detail.get("Description") or "")) if ref["kind"] == "image"]
+        references = discover_materials(str(detail.get("Description") or ""))
+        current = [ref for ref in references if ref["kind"] == "image"]
     else:
-        comment_id = str(reference.get("commentId", ""))
-        if not comment_id.isascii() or not comment_id.isdecimal():
-            raise MaterialError("附件缺少可核对的评论编号，未下载。")
-        comments = _api(config, "DescribeIssueCommentList", IssueCode=int(code)).get("CommentList")
-        if not isinstance(comments, list) or any(not isinstance(row, dict) for row in comments):
-            raise MaterialError("无法核对图片所属评论，未下载。")
-        current = []
-        for comment in comments:
-            images = [ref for ref in discover_materials("", str(comment.get("RawContent") or "")) if ref["kind"] == "image"]
-            if images and str(comment.get("CommentId")) != comment_id:
-                raise MaterialError("CODING 未提供评论图片与原评论的对应关系，无法安全匹配此图片。")
-            current.extend(images)
+        current = _list_comment_images(config, code, str(reference.get("commentId", "")))
     if len(current) != 1 or current[0]["sourceUrl"] != reference["sourceUrl"]:
         raise MaterialError("图片原文已经变化或对应关系无法确认，未下载。")
     return values[0]
 
 
-def fetch_material(config: CodingConfig, reference: dict) -> tuple[str, bytes]:
-    """Return verified raster bytes; credentials/signatures never leave this call."""
+def _list_comment_images(config: CodingConfig, code: str, comment_id: str) -> list[MaterialReference]:
+    """重新读取评论，确认所有图片都来自待核对的那条评论。
+
+    Args:
+        config: CODING 访问配置。
+        code: 已校验的缺陷编号。
+        comment_id: 原始附件引用记录的评论编号。
+
+    Returns:
+        当前评论中的图片引用。
+
+    Raises:
+        MaterialError: 评论编号或响应无效，或其他评论也有图片导致地址归属不明。
+    """
+    if not comment_id.isascii() or not comment_id.isdecimal():
+        raise MaterialError("附件缺少可核对的评论编号，未下载。")
+    comments = _api(config, "DescribeIssueCommentList", IssueCode=int(code)).get("CommentList")
+    if not isinstance(comments, list) or any(not isinstance(row, dict) for row in comments):
+        raise MaterialError("无法核对图片所属评论，未下载。")
+    current = []
+    for comment in comments:
+        references = discover_materials("", str(comment.get("RawContent") or ""))
+        images = [ref for ref in references if ref["kind"] == "image"]
+        if images and str(comment.get("CommentId")) != comment_id:
+            raise MaterialError("CODING 未提供评论图片与原评论的对应关系，无法安全匹配此图片。")
+        current.extend(images)
+    return current
+
+
+def fetch_material(config: CodingConfig, reference: MaterialReference) -> tuple[str, bytes]:
+    """核对工单、原文和下载地址后读取受支持的图片，禁止转发凭据到其他站点。
+
+    Args:
+        config: 当前项目的信源凭据和访问入口。
+        reference: 受理时保存的附件来源。
+
+    Returns:
+        已检查的图片类型及内容。
+
+    Raises:
+        MaterialError: 附件归属无法核对、下载失败或内容不受支持。
+    """
     if reference.get("kind") != "image":
         raise MaterialError("当前仅自动读取 PNG、JPEG、GIF 和 WebP 图片，其他附件尚未读取。")
     target = _url(_download_url(config, reference))

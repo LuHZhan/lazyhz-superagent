@@ -1,6 +1,21 @@
 """任务消息与讨论串关联的读写。"""
 
 import sqlite3
+from typing import NotRequired, TypedDict
+
+
+class Handoff(TypedDict):
+    runId: str
+    commits: dict[str, str]
+
+
+class MessageView(TypedDict):
+    id: str
+    role: str
+    text: str
+    at: str
+    attachmentIds: NotRequired[list[str]]
+    handoff: NotRequired[Handoff]
 
 
 class ConversationDAO:
@@ -14,7 +29,7 @@ class ConversationDAO:
         return db.execute("SELECT id,role,text,at FROM messages WHERE task_id=? ORDER BY rowid", (task_id,)).fetchall()
 
     @staticmethod
-    def list_supplements(db: sqlite3.Connection, task_id: str, instruction: str) -> list[dict]:
+    def list_supplements(db: sqlite3.Connection, task_id: str, instruction: str) -> list[dict[str, str]]:
         """读取验证输入和工作台判断版本变化所用的补充消息。
 
         Args:
@@ -43,7 +58,7 @@ class ConversationDAO:
                        [(message_id, key) for key in dict.fromkeys(keys)])
 
     @staticmethod
-    def messages_with_attachments(db: sqlite3.Connection, task_id: str) -> list[dict]:
+    def messages_with_attachments(db: sqlite3.Connection, task_id: str) -> list[MessageView]:
         """返回对话及每条消息关联的本任务附件 ID。合并任务后按去重键找目标附件。
 
         Args:
@@ -53,7 +68,7 @@ class ConversationDAO:
         Returns:
             按发送顺序排列的消息，未记录关联的历史消息不推断附件归属。
         """
-        messages = {row["id"]: dict(row) for row in ConversationDAO.list_messages(db, task_id)}
+        messages: dict[str, MessageView] = {row["id"]: MessageView(**dict(row)) for row in ConversationDAO.list_messages(db, task_id)}
         links = db.execute(
             """SELECT m.id, a.id FROM messages m
                JOIN message_attachments l ON m.id=l.message_id
@@ -71,7 +86,13 @@ class ConversationDAO:
 
     @staticmethod
     def transfer_history(db: sqlite3.Connection, draft: str, target: str) -> None:
-        """合并重复讨论串，并将草稿消息转到目标任务。"""
+        """将消息转到目标任务，并按讨论串去重合并关联关系。
+
+        Args:
+            db: 当前事务。
+            draft: 合并后不再保留讨论串的草稿。
+            target: 接收消息和讨论串的目标任务。
+        """
         db.execute("""INSERT OR IGNORE INTO threads(task_id,source_instance,thread_id)
                    SELECT ?,source_instance,thread_id FROM threads WHERE task_id=?""", (target, draft))
         db.execute("DELETE FROM threads WHERE task_id=?", (draft,))

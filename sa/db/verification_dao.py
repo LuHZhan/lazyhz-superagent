@@ -3,9 +3,14 @@
 import hashlib
 import json
 from sqlite3 import Connection, Row
+from typing import NotRequired, TypedDict
 
 from ..vac.VaCEvidenceManager import review_reports
 from ..verification.protocol import (
+    Criterion,
+    CriterionDraft,
+    PlanStep,
+    StepOutput,
     check,
     check_failure,
     encode,
@@ -16,6 +21,71 @@ from ..verification.protocol import (
 from .conversation_dao import ConversationDAO
 from .store import identifier, now
 from .verification_schema import is_verification_locked
+
+
+class Requirement(TypedDict):
+    requirement: str
+    supplements: list[dict[str, str]]
+
+
+class VerificationJob(TypedDict):
+    """已领取的节点，带本轮冻结的计划和节点输入。"""
+
+    id: str
+    task_id: str
+    run_id: str
+    step_id: str
+    step_index: int
+    role: str
+    input_json: str
+    plan_snapshot_json: str
+
+
+class _HistoryEntry(TypedDict):
+    id: str
+    status: str
+    started_at: str
+    finished_at: str | None
+
+
+class RunView(TypedDict):
+    """工作台可见的运行详情，不含内部设备配置。"""
+
+    id: str
+    status: str
+    error: str | None
+    stale: bool
+    commits: dict[str, str]
+    skipped: list[str]
+    attempts: list[dict[str, object]]
+    criteria: list[Criterion]
+    prompts: dict[str, str]
+    builderPrompts: dict[str, str]
+    testPaths: list[dict[str, object]] | None
+    steps: list[PlanStep]
+    artifacts: list[dict[str, object]]
+    waitingDevice: NotRequired[bool]
+
+
+class VerificationSnapshot(TypedDict):
+    """持久化视图，验证服务按当前权限补充预览和可选方案。"""
+
+    taskId: str
+    criteria: list[Criterion]
+    revision: int
+    confirmed: bool
+    steps: list[PlanStep]
+    planRevision: int
+    locked: bool
+    history: list[_HistoryEntry]
+    run: RunView | None
+    project: NotRequired[str | None]
+    choices: NotRequired[list[dict[str, object]]]
+    selections: NotRequired[list[dict[str, str]]]
+    prompts: NotRequired[dict[str, str]]
+    builderPrompts: NotRequired[dict[str, str]]
+    pathNotice: NotRequired[str]
+    testPaths: NotRequired[list[dict[str, object]]]
 
 
 def get_task_row(db: Connection, task_id: str) -> Row:
@@ -50,7 +120,7 @@ def list_running_plans(db: Connection) -> list[Row]:
     ).fetchall()
 
 
-def get_plan(db: Connection, task_id: str) -> tuple[list[dict], int]:
+def get_plan(db: Connection, task_id: str) -> tuple[list[PlanStep], int]:
     """读取任务保存的测试计划，未选择时不生成节点。
 
     Args:
@@ -69,7 +139,7 @@ def get_plan(db: Connection, task_id: str) -> tuple[list[dict], int]:
     return json.loads(row["steps_json"]), row["revision"]
 
 
-def get_criteria(db: Connection, task_id: str) -> tuple[list[dict], int, bool]:
+def get_criteria(db: Connection, task_id: str) -> tuple[list[Criterion], int, bool]:
     """按清单顺序读取任务的验收条件。
 
     Args:
@@ -116,7 +186,7 @@ def ensure_editable(db: Connection, task_id: str) -> None:
 def save_criteria_draft(
     db: Connection,
     task_id: str,
-    items: list[dict],
+    items: list[CriterionDraft],
     *,
     revision: int | None = None,
 ) -> None:
@@ -137,7 +207,7 @@ def save_criteria_draft(
 def confirm_criteria(
     db: Connection,
     task_id: str,
-    items: list[dict],
+    items: list[CriterionDraft],
     *,
     revision: int | None = None,
 ) -> None:
@@ -158,7 +228,7 @@ def confirm_criteria(
 def _save_criteria(
     db: Connection,
     task_id: str,
-    items: list[dict],
+    items: list[CriterionDraft],
     *,
     confirm: bool,
     revision: int | None,
@@ -184,6 +254,49 @@ def _save_criteria(
         "请填写 1–100 条验收条件后再确认",
     )
 
+    criteria_rows, remaining = _prepare_criteria(db, task_id, items, existing_items)
+
+    saved = db.execute(
+        """
+        INSERT INTO task_acceptance_sets(task_id, revision, confirmed_at) VALUES(?,?,?)
+        ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision, confirmed_at=excluded.confirmed_at
+        WHERE task_acceptance_sets.revision=?
+    """,
+        (task_id, current_revision + 1, now() if confirm else None, current_revision),
+    )
+    check(saved.rowcount == 1, "清单已有更新，请刷新")
+    # 提交列表中未出现的旧 ID 对应本次删除的验收项。
+    db.executemany(
+        "UPDATE task_acceptance_criteria SET deleted=1 WHERE task_id=? AND id=?",
+        [(task_id, criterion_id) for criterion_id in remaining],
+    )
+    db.executemany(
+        """
+        INSERT INTO task_acceptance_criteria(task_id, id, description, "index", guidance_json) VALUES(?,?,?,?,?)
+        ON CONFLICT(task_id,id) DO UPDATE SET description=excluded.description, "index"=excluded."index",
+            guidance_json=excluded.guidance_json
+    """,
+        criteria_rows,
+    )
+
+
+def _prepare_criteria(
+    db: Connection, task_id: str, items: list[CriterionDraft], existing_items: list[Criterion],
+) -> tuple[list[tuple[str, str, str, int, str | None]], list[str]]:
+    """分配不重复的验收项编号，原文修改后丢弃不再适用的标注。
+
+    Args:
+        db: 当前保存事务。
+        task_id: 清单所属任务。
+        items: 用户提交的有序清单。
+        existing_items: 已核对版本的旧清单。
+
+    Returns:
+        待写入的行和本次删除的编号，保留原顺序。
+
+    Raises:
+        ValueError: 提交的编号、正文或标注无效。
+    """
     remaining = {item["id"]: item["description"] for item in existing_items}
     # 包含已删除的 AC-N，编号有空缺的旧库也不能复用历史编号。
     last_criterion_number = db.execute(
@@ -211,29 +324,7 @@ def _save_criteria(
                 guidance = None
         annotation = encode(validate_guidance(guidance)) if guidance is not None else None
         criteria_rows.append((task_id, criterion_id, description, index, annotation))
-
-    saved = db.execute(
-        """
-        INSERT INTO task_acceptance_sets(task_id, revision, confirmed_at) VALUES(?,?,?)
-        ON CONFLICT(task_id) DO UPDATE SET revision=excluded.revision, confirmed_at=excluded.confirmed_at
-        WHERE task_acceptance_sets.revision=?
-    """,
-        (task_id, current_revision + 1, now() if confirm else None, current_revision),
-    )
-    check(saved.rowcount == 1, "清单已有更新，请刷新")
-    # 提交列表中未出现的旧 ID 对应本次删除的验收项。
-    db.executemany(
-        "UPDATE task_acceptance_criteria SET deleted=1 WHERE task_id=? AND id=?",
-        [(task_id, criterion_id) for criterion_id in remaining],
-    )
-    db.executemany(
-        """
-        INSERT INTO task_acceptance_criteria(task_id, id, description, "index", guidance_json) VALUES(?,?,?,?,?)
-        ON CONFLICT(task_id,id) DO UPDATE SET description=excluded.description, "index"=excluded."index",
-            guidance_json=excluded.guidance_json
-    """,
-        criteria_rows,
-    )
+    return criteria_rows, list(remaining)
 
 
 def transfer_draft(db: Connection, draft_task_id: str, target_task_id: str) -> None:
@@ -256,7 +347,7 @@ def transfer_draft(db: Connection, draft_task_id: str, target_task_id: str) -> N
     save_criteria_draft(db, target_task_id, draft_items)
 
 
-def build_requirement(db: Connection, task: Row) -> dict:
+def build_requirement(db: Connection, task: Row) -> Requirement:
     """组装验证所需的原始需求和用户补充说明。
 
     Args:
@@ -308,14 +399,24 @@ def get_latest_attempt(db: Connection, run_id: str) -> Row | None:
     ).fetchone()
 
 
-def read_artifact(db, task_id, key):
+def read_artifact(db: Connection, task_id: str, key: str) -> Row | None:
+    """按任务查询材料，其他任务的材料不可见。
+
+    Args:
+        db: 当前事务。
+        task_id: 授权范围内的任务。
+        key: 材料 ID。
+
+    Returns:
+        内容和媒体类型，未匹配时返回 None。
+    """
     return db.execute(
         "SELECT content,mime_type FROM verification_artifacts WHERE task_id=? AND id=?",
         (task_id, key),
     ).fetchone()
 
 
-def _evidence_version(run, step):
+def _evidence_version(run: Row, step: Row) -> str:
     """仓库计划只绑定当前仓库的受测版本，旧任务沿用整轮版本。
 
     Args:
@@ -392,55 +493,87 @@ def save_artifact(
     return key
 
 
-def advance_run(db: Connection, run: Row, index: int) -> tuple[str, dict] | None:
-    """创建指定节点的尝试，计划执行完毕时按验收覆盖情况结束本轮验证。
+class _PriorStep(TypedDict):
+    """下游节点可见的同仓库验证摘要。"""
+
+    step_id: str
+    role: str
+    result: str
+    summary: str
+    covered_criteria: list[str]
+    artifacts: list[str]
+
+
+def _collect_progress(
+    db: Connection, run_id: str, steps: list[PlanStep], repository_id: str | None,
+) -> tuple[list[_PriorStep], set[str]]:
+    """整轮汇总验收覆盖情况，只交接相同仓库的已通过节点。
 
     Args:
-        db: 当前事务。
-        run: 当前验证运行。
-        index: 目标节点序号，到达末尾时汇总覆盖情况。
+        db: 推进验证节点的事务。
+        run_id: 当前运行 ID。
+        steps: 冻结的节点配置，按节点序号索引。
+        repository_id: 目标节点所属仓库，未分仓库时为空。
 
     Returns:
-        若等待人工验收，返回新尝试的 ID 和节点配置，否则返回 None。
+        下游可见的有序摘要和本轮已覆盖的所有验收项 ID。
     """
-    steps = json.loads(run["plan_snapshot_json"])
-    context = json.loads(run["context_json"])
-    prior_steps, covered_ids = [], set()
-    repository_id = steps[index].get("repository_id") if index < len(steps) else None
-    # 覆盖范围按整轮汇总，传给下游的摘要与产物只来自同仓库的已通过节点。
+    prior_steps: list[_PriorStep] = []
+    covered_ids: set[str] = set()
     for previous in db.execute(
         "SELECT * FROM verification_steps WHERE run_id=? AND result='pass' ORDER BY step_index",
-        (run["id"],),
+        (run_id,),
     ):
         output = json.loads(previous["output_json"])
         step_criteria_ids = json.loads(previous["covered_ac_json"])
         covered_ids.update(step_criteria_ids)
-        if steps[previous["step_index"]].get("repository_id") == repository_id:
-            prior_steps.append(
-                {
-                    "step_id": previous["step_id"],
-                    "role": previous["role"],
-                    "result": "pass",
-                    "summary": output["summary"],
-                    "covered_criteria": step_criteria_ids,
-                    "artifacts": output["artifacts"],
-                }
-            )
-    if index == len(steps):
-        missing_ids = [
-            item["id"] for item in context["acceptance_criteria"] if item["id"] not in covered_ids
-        ]
-        db.execute(
-            "UPDATE verification_runs SET status=?,error=?,finished_at=? WHERE id=?",
-            (
-                "blocked_uncovered" if missing_ids else "verified",
-                "未覆盖 " + "、".join(missing_ids) if missing_ids else None,
-                now(),
-                run["id"],
-            ),
+        if steps[previous["step_index"]].get("repository_id") != repository_id:
+            continue
+        prior_steps.append(
+            {
+                "step_id": previous["step_id"],
+                "role": previous["role"],
+                "result": "pass",
+                "summary": output["summary"],
+                "covered_criteria": step_criteria_ids,
+                "artifacts": output["artifacts"],
+            }
         )
-        return
-    step = steps[index]
+    return prior_steps, covered_ids
+
+
+def _finish_coverage(db: Connection, run_id: str, missing_ids: list[str]) -> None:
+    """写入整轮验证结论，有未覆盖项时保留阻塞原因。
+
+    Args:
+        db: 推进最后一个节点的事务。
+        run_id: 已走完所有节点的运行 ID。
+        missing_ids: 按清单顺序排列的未覆盖验收项。
+    """
+    db.execute(
+        "UPDATE verification_runs SET status=?,error=?,finished_at=? WHERE id=?",
+        (
+            "blocked_uncovered" if missing_ids else "verified",
+            "未覆盖 " + "、".join(missing_ids) if missing_ids else None,
+            now(),
+            run_id,
+        ),
+    )
+
+
+def _build_step_input(run: Row, step: PlanStep, prior_steps: list[_PriorStep]) -> str:
+    """从冻结的上下文组装节点输入，过滤工作台信息和其他仓库的交接材料。
+
+    Args:
+        run: 当前运行记录。
+        step: 目标节点的计划配置。
+        prior_steps: 已按仓库筛选的上游结果。
+
+    Returns:
+        本次尝试的输入 JSON，原运行快照保持不变。
+    """
+    context = json.loads(run["context_json"])
+    repository_id = step.get("repository_id")
     commits = json.loads(run["repo_commits_json"])
     # 标注只供用户选方案，不能成为测试输入、执行依据或通过证据。
     for criterion in context["acceptance_criteria"]:
@@ -477,6 +610,33 @@ def advance_run(db: Connection, run: Row, index: int) -> tuple[str, dict] | None
         context["package"] = step["package"]
     if clarification := context.pop("clarification", None):
         context["supplements"].append(clarification)
+    return encode(context)
+
+
+def advance_run(db: Connection, run: Row, index: int) -> tuple[str, PlanStep] | None:
+    """创建指定节点的尝试，计划执行完毕时按验收覆盖情况结束本轮验证。
+
+    Args:
+        db: 当前事务。
+        run: 当前验证运行。
+        index: 目标节点序号，到达末尾时汇总覆盖情况。
+
+    Returns:
+        若等待人工验收，返回新尝试的 ID 和节点配置，否则返回 None。
+    """
+    steps = json.loads(run["plan_snapshot_json"])
+    repository_id = steps[index].get("repository_id") if index < len(steps) else None
+    prior_steps, covered_ids = _collect_progress(db, run["id"], steps, repository_id)
+    if index == len(steps):
+        context = json.loads(run["context_json"])
+        missing_ids = [
+            item["id"] for item in context["acceptance_criteria"] if item["id"] not in covered_ids
+        ]
+        _finish_coverage(db, run["id"], missing_ids)
+        return None
+
+    step = steps[index]
+    input_json = _build_step_input(run, step, prior_steps)
     is_human = step["role"] == "human"
     attempt_id = identifier()
     db.execute(
@@ -490,14 +650,14 @@ def advance_run(db: Connection, run: Row, index: int) -> tuple[str, dict] | None
             step["role"],
             1,
             "waiting_human" if is_human else "pending",
-            encode(context),
+            input_json,
             now() if is_human else None,
         ),
     )
     return (attempt_id, step) if is_human else None
 
 
-def check_output(db: Connection, run: Row, step: Row, output: dict) -> list:
+def check_output(db: Connection, run: Row, step: Row, output: StepOutput) -> list[str]:
     """复核输出和证据，不修改执行进度。
 
     Args:
@@ -546,8 +706,8 @@ def check_output(db: Connection, run: Row, step: Row, output: dict) -> list:
 
 
 def accept_step_result(
-    db: Connection, run: Row, step: Row, output: dict
-) -> tuple[str, tuple[str, dict] | None]:
+    db: Connection, run: Row, step: Row, output: StepOutput,
+) -> tuple[str, tuple[str, PlanStep] | None]:
     """复核输出和证据，完成本次尝试并推进节点或更新整轮状态。
 
     Args:
@@ -592,7 +752,59 @@ def accept_step_result(
     ).fetchone()[0], waiting
 
 
-def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None = None) -> dict:
+def _list_attempts(db: Connection, run_id: str) -> list[dict[str, object]]:
+    """按创建顺序还原每次尝试的输入、结果和覆盖项。
+
+    Args:
+        db: 工作台读取事务。
+        run_id: 已按任务核对的运行 ID。
+
+    Returns:
+        还原 JSON 字段后的尝试记录。
+    """
+    rows = db.execute("SELECT * FROM verification_steps WHERE run_id=? ORDER BY rowid", (run_id,))
+    attempts = []
+    for row in rows:
+        item = dict(row)
+        for key in ("input", "output", "covered_ac"):
+            item[key] = json.loads(item.pop(key + "_json") or "null")
+        attempts.append(item)
+    return attempts
+
+
+def _list_artifacts(db: Connection, run_id: str) -> list[dict[str, object]]:
+    """核对摘要后只内联小型记录，截图和原始日志另行按任务读取。
+
+    Args:
+        db: 工作台读取事务。
+        run_id: 已按任务核对的运行 ID。
+
+    Returns:
+        证据元数据、允许内联的内容或损坏标记。
+    """
+    artifacts = []
+    for artifact_row in db.execute(
+        """SELECT id,attempt_id,kind,mime_type,summary,summary_error,digest,commit_id,
+            tool,success,created_at,length(content) AS size,
+            CASE WHEN kind IN ('vac_request','vac_step','vac_report','vac_error','device_session')
+                 THEN content END AS detail FROM verification_artifacts
+            WHERE run_id=? ORDER BY rowid""",
+        (run_id,),
+    ):
+        item = dict(artifact_row)
+        content = item.pop("detail")
+        if content is not None:
+            if hashlib.sha256(content).hexdigest() == item["digest"]:
+                item["detail"] = json.loads(content)
+            else:
+                item["damaged"] = True
+        artifacts.append(item)
+    return artifacts
+
+
+def build_verification_snapshot(
+    db: Connection, task_id: str, run_id: str | None = None,
+) -> VerificationSnapshot:
     """返回工作台视图，不下发冻结的内部设备配置。
 
     Args:
@@ -614,7 +826,7 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
             (task_id,),
         )
     ]
-    data = {
+    data: VerificationSnapshot = {
         "taskId": task_id,
         "criteria": items,
         "revision": criteria_revision,
@@ -627,9 +839,31 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
     }
     if not history:
         return data
+    data["run"] = _build_run_view(db, task, run_id or history[0]["id"], criteria_revision, plan_revision)
+    return data
+
+
+def _build_run_view(
+    db: Connection, task: Row, run_id: str, criteria_revision: int, plan_revision: int,
+) -> RunView:
+    """组装选中运行的历史快照，标记过期状态并去掉内部设备和授权配置。
+
+    Args:
+        db: 与工作台清单共用的读事务。
+        task: 当前任务。
+        run_id: 要查看的验证运行。
+        criteria_revision: 当前验收清单版本。
+        plan_revision: 当前验证方案版本。
+
+    Returns:
+        带尝试记录和材料列表的运行详情。
+
+    Raises:
+        ValueError: 指定运行不属于当前任务。
+    """
     row = db.execute(
         "SELECT * FROM verification_runs WHERE task_id=? AND id=?",
-        (task_id, run_id or history[0]["id"]),
+        (task["id"], run_id),
     ).fetchone()
     check(row, "找不到验证运行")
     context = json.loads(row["context_json"])
@@ -640,14 +874,14 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
         or task["status"] != "completed"
         or build_requirement(db, task)["supplements"] != context["supplements"]
     )
-    run = {
+    return {
         "id": row["id"],
         "status": row["status"],
         "error": row["error"],
         "stale": stale,
         "commits": json.loads(row["repo_commits_json"]),
         "skipped": context.get("skipped", []),
-        "attempts": [],
+        "attempts": _list_attempts(db, row["id"]),
         "criteria": context["acceptance_criteria"],
         "prompts": {s["id"]: s["instructions"] for s in plan_snapshot if s["role"] != "human"},
         "builderPrompts": {s["id"]: s["builder_instructions"] for s in plan_snapshot if s.get("ontology")},
@@ -660,36 +894,22 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
             }
             for s in plan_snapshot
         ],
+        "artifacts": _list_artifacts(db, row["id"]),
     }
-    for r in db.execute(
-        "SELECT * FROM verification_steps WHERE run_id=? ORDER BY rowid", (row["id"],)
-    ):
-        item = dict(r)
-        for key in ("input", "output", "covered_ac"):
-            item[key] = json.loads(item.pop(key + "_json") or "null")
-        run["attempts"].append(item)
-    # 只内联展示步骤和判定所需的小记录。截图、原始界面树和日志按任务授权单独读取。
-    run["artifacts"] = []
-    for artifact_row in db.execute(
-        """SELECT id,attempt_id,kind,mime_type,summary,summary_error,digest,commit_id,
-            tool,success,created_at,length(content) AS size,
-            CASE WHEN kind IN ('vac_request','vac_step','vac_report','vac_error','device_session')
-                 THEN content END AS detail FROM verification_artifacts
-            WHERE run_id=? ORDER BY rowid""",
-        (row["id"],),
-    ):
-        item = dict(artifact_row)
-        content = item.pop("detail")
-        if content is not None:
-            if hashlib.sha256(content).hexdigest() == item["digest"]:
-                item["detail"] = json.loads(content)
-            else:
-                item["damaged"] = True
-        run["artifacts"].append(item)
-    return data | {"run": run}
 
 
-def save_plan(db, task_id, clean, revision):
+def save_plan(db: Connection, task_id: str, clean: list[PlanStep], revision: int | None) -> None:
+    """核对任务和计划版本后替换计划。
+
+    Args:
+        db: 当前事务。
+        task_id: 所属任务。
+        clean: 已校验的节点。
+        revision: 用户编辑时的版本，省略时沿用当前版本。
+
+    Raises:
+        ValueError: 任务已锁定或版本过期。
+    """
     ensure_editable(db, task_id)
     _, version = get_plan(db, task_id)
     check(revision is None or revision == version, "测试计划已变化，请刷新")
@@ -699,7 +919,18 @@ def save_plan(db, task_id, clean, revision):
     )
 
 
-def save_summary(db, attempt, ref, summary, error):
+def save_summary(
+    db: Connection, attempt: str, ref: str, summary: str | None, error: str | None,
+) -> None:
+    """更新指定尝试的材料摘要。
+
+    Args:
+        db: 当前事务。
+        attempt: 节点尝试 ID。
+        ref: 材料 ID。
+        summary: 成功生成的摘要。
+        error: 生成失败时的说明。
+    """
     db.execute(
         """UPDATE verification_artifacts SET summary=?,summary_error=?
                   WHERE id=? AND attempt_id=?""",
@@ -707,7 +938,7 @@ def save_summary(db, attempt, ref, summary, error):
     )
 
 
-def development_message(db, task_id):
+def development_message(db: Connection, task_id: str) -> Row | None:
     """读取用作本轮开发交接的回复。
 
     Args:
@@ -730,7 +961,7 @@ def create_run(
     *,
     plan_revision: int,
     criteria_revision: int,
-    plan_snapshot: list[dict],
+    plan_snapshot: list[PlanStep],
     repo_commits: dict[str, str],
 ) -> None:
     """创建验证运行，记录启动时的计划、验收清单版本和受测提交。
@@ -751,7 +982,15 @@ def create_run(
     )
 
 
-def start_steps(db, task_id, run_id, context):
+def start_steps(db: Connection, task_id: str, run_id: str, context: dict[str, object]) -> None:
+    """保存本轮上下文并推进到首个节点。
+
+    Args:
+        db: 创建运行的事务。
+        task_id: 受测任务。
+        run_id: 刚创建的运行。
+        context: 验收与交接快照。
+    """
     db.execute(
         "UPDATE verification_runs SET context_json=? WHERE id=?",
         (encode(context), run_id),
@@ -759,25 +998,34 @@ def start_steps(db, task_id, run_id, context):
     advance_run(db, get_latest_run(db, task_id), 0)
 
 
-def claim_step(db, run_id=None):
-    """共享设备会话时，仅领取当前运行中刚入队的下一步。"""
+def claim_step(db: Connection, run_id: str | None = None) -> VerificationJob | None:
+    """原子领取一个待执行节点，共享设备时限制在指定运行内。
+
+    Args:
+        db: 调度事务。
+        run_id: 设备交接的运行 ID，普通调度时不限制。
+
+    Returns:
+        领取的节点，没有候选或已被领取时返回 None。
+    """
     row = db.execute(
         """SELECT s.*,v.task_id,v.plan_snapshot_json FROM verification_steps s
                       JOIN verification_runs v ON s.run_id=v.id WHERE s.status='pending'
                       AND v.status='running' AND (? IS NULL OR v.id=?) ORDER BY s.rowid LIMIT 1""",
         (run_id, run_id),
     ).fetchone()
-    if (
-        row
-        and db.execute(
-            "UPDATE verification_steps SET status='running',started_at=? WHERE id=? AND status='pending'",
-            (now(), row["id"]),
-        ).rowcount
-    ):
-        return dict(row)
+    if not row:
+        return None
+    claimed = db.execute(
+        "UPDATE verification_steps SET status='running',started_at=? WHERE id=? AND status='pending'",
+        (now(), row["id"]),
+    ).rowcount
+    if not claimed:
+        return None
+    return VerificationJob(**dict(row))
 
 
-def record_error(db, job, attempt, error):
+def record_error(db: Connection, job: VerificationJob | Row, attempt: str, error: Exception) -> bool:
     """仅对仍在执行的节点记录故障，已取消或已结束的尝试保持原状。
 
     Args:
@@ -804,7 +1052,15 @@ def record_error(db, job, attempt, error):
     return False
 
 
-def record_session(db, attempt, session, turn):
+def record_session(db: Connection, attempt: str, session: str, turn: str | None) -> None:
+    """保存验证节点的原生会话回执。
+
+    Args:
+        db: 当前事务。
+        attempt: 节点尝试 ID。
+        session: 后端会话。
+        turn: 原生回合，发送前为空。
+    """
     db.execute(
         "UPDATE verification_steps SET native_session=?,native_turn=? WHERE id=?",
         (session, turn, attempt),
@@ -851,8 +1107,16 @@ def is_human_step_submitted(
     ).fetchone() is not None
 
 
-def finish_inconclusive(db, run_id):
-    """保留待定结论，在新一轮创建的同一事务中解除原运行的锁。"""
+def finish_inconclusive(db: Connection, run_id: str) -> None:
+    """在创建新运行的同一事务中结束待定运行，保留原结论。
+
+    Args:
+        db: 新一轮验证的启动事务。
+        run_id: 待解除占用的旧运行标识。
+
+    Raises:
+        ValueError: 原运行已经结束或不再是待定状态。
+    """
     check(
         db.execute(
             """UPDATE verification_runs SET finished_at=? WHERE id=? AND status='inconclusive'
@@ -863,7 +1127,7 @@ def finish_inconclusive(db, run_id):
     )
 
 
-def read_handoff(db, task_id, run, key, attempt):
+def read_handoff(db: Connection, task_id: str, run: Row, key: str, attempt: str) -> Row | None:
     """仅向当前节点提供自身记录和本仓库已交接的材料。
 
     Args:
@@ -895,14 +1159,30 @@ def read_handoff(db, task_id, run, key, attempt):
     ).fetchone()
 
 
-def advance_version(db, commits, run):
+def advance_version(db: Connection, commits: dict[str, str], run: Row) -> None:
+    """写入补测后重新核对的受测提交。
+
+    Args:
+        db: 当前事务。
+        commits: 每个仓库的提交 ID。
+        run: 被更新的运行。
+    """
     db.execute(
         "UPDATE verification_runs SET repo_commits_json=? WHERE id=?",
         (encode(commits), run["id"]),
     )
 
 
-def ready_repositories(db, task):
+def ready_repositories(db: Connection, task: Row) -> dict[str, Row]:
+    """读取已准备的仓库，调用方仍需检查当前授权。
+
+    Args:
+        db: 当前事务。
+        task: 受测任务。
+
+    Returns:
+        仓库 ID 到申请记录的映射。
+    """
     return {
         r["repo_id"]: r
         for r in db.execute(

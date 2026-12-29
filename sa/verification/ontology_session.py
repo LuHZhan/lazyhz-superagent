@@ -8,9 +8,12 @@ from copy import deepcopy
 from ..db import ontology_dao, verification_dao
 from ..execution.source_search import validate_query
 from ..ontology import SourceIndex, VersionCatalog
+from ..ontology.versions import Definition
 from ..repositories.catalog import Repository
 from ..tasks.permissions import config_identity
-from .protocol import check, encode
+from ..workers.runtime import WorkerInput
+from ..workers.tools import ToolDefinition
+from .protocol import PlanStep, check, encode
 from .tools import STRING, TestTools, definition
 from .vac_ontology import (
     VaCOntologySnapshot,
@@ -20,7 +23,7 @@ from .vac_ontology import (
 )
 
 
-def get_ontology_scope(project: str, repository: Repository, step: dict) -> str:
+def get_ontology_scope(project: str, repository: Repository, step: PlanStep) -> str:
     """仓库重新登记、包名或预设改变时必须重新建立可信的控件映射。
 
     Args:
@@ -41,7 +44,7 @@ def get_ontology_scope(project: str, repository: Repository, step: dict) -> str:
 class OntologySession:
     """单次建模的临时证据表与可复用页面。与 Tester 分开注册工具。"""
 
-    def __init__(self, tools: TestTools, scope: str):
+    def __init__(self, tools: TestTools, scope: str) -> None:
         """固定本次可见的历史基线和受测版本，后续发布按此基线比较。
 
         Args:
@@ -72,7 +75,7 @@ class OntologySession:
             context["preset"] = self.tools.config["vac"]
         return encode(context)
 
-    def definitions(self, task: dict) -> list[dict]:
+    def definitions(self, task: WorkerInput) -> list[ToolDefinition]:
         """除 Tester 的读取工具外，提供字面量检索和历史定义查询。
 
         Args:
@@ -87,7 +90,7 @@ class OntologySession:
             definition("vac_ontology_read", "查询历史页面并复核来源，空串列出版本", screen=STRING),
         ]
 
-    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+    def call(self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
         """授权受测仓库的检索，其他读取仍经过已有的工具分派。
 
         Args:
@@ -130,7 +133,7 @@ class OntologySession:
                 self.tools.attempt, environment, mounts, self.repo_id, paths,
             )
 
-    def _read_page(self, screen: str) -> dict:
+    def _read_page(self, screen: str) -> dict[str, object]:
         """相同提交直接使用，不同提交复核所有引用文件，不复用失效定位。
 
         Args:
@@ -152,7 +155,7 @@ class OntologySession:
             return {"screen": screen, "version": version, "reusable": False, "changed": changed}
         return {"version": version, "reusable": True, "page": page}
 
-    def _resolve_page(self, candidate: dict) -> dict:
+    def _resolve_page(self, candidate: dict[str, object]) -> Definition:
         """校验版本引用或将当前临时证据编号归一为来源。
 
         Args:
@@ -168,7 +171,7 @@ class OntologySession:
             return self.history.get_verified(screen, candidate["version"])
         return ground_instances(candidate, self.sources)
 
-    def publish(self, proposal: dict) -> VaCOntologySnapshot:
+    def publish(self, proposal: dict[str, object]) -> VaCOntologySnapshot:
         """先验证所有页面，再由 SA 只读观测，最后在同一事务内发布和存档。
 
         Args:

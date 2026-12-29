@@ -3,13 +3,20 @@
 import re
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import TypedDict
 
 from ..ontology import Ontology, SourceIndex, build_ontology
-from ..vac.VaCBindings import READ_ACTIONS, REQUIRED_TARGET_LINKS
+from ..ontology.versions import Definition
+from ..vac.VaCBindings import (
+    READ_ACTIONS,
+    REQUIRED_TARGET_LINKS,
+    DeviceBindings,
+    Target,
+)
 from ..vac.VaCDriver import PreconditionNotMet
 from ..vac.VaCIR import VaCIR
 from ..vac.VaCPage import Page
-from .protocol import check, nonempty
+from .protocol import PlanStep, check, nonempty
 from .vac_targets import BUILTIN_ACTIONS, bind_targets
 
 PROPERTIES = {"visible", "position_unchanged"}
@@ -17,13 +24,25 @@ LINKS = set(REQUIRED_TARGET_LINKS.values())
 INTERACTIONS = set(BUILTIN_ACTIONS) - READ_ACTIONS
 
 
+class CoverageLink(TypedDict):
+    """验收项在本轮核验中对应的页面、目标和触发动作。"""
+
+    screen: str
+    target: str
+    trigger: str
+
+
+class _VersionedLink(CoverageLink):
+    version: int
+
+
 @dataclass(frozen=True)
 class BoundPage:
     """将可复用的页面定义、只读本体与本次授权的设备绑定放在一起。"""
 
-    definition: dict
+    definition: Definition
     model: Ontology
-    bindings: dict
+    bindings: DeviceBindings
 
     def observe(self, xml: str) -> dict[str, bool | None]:
         """仅在确认页面时标出能定位的控件，未展开与未定位都不能证明不存在。
@@ -49,11 +68,11 @@ class VaCOntologySnapshot:
 
     pages: dict[str, BoundPage]
     versions: dict[str, int]
-    observations: dict[str, dict]
-    coverage: dict[str, dict]
+    observations: dict[str, dict[str, bool | None]]
+    coverage: dict[str, CoverageLink]
     gaps: dict[str, str]
 
-    def read(self, screen: str) -> dict:
+    def read(self, screen: str) -> dict[str, object]:
         """查询本次固定版本，不把其他任务的验收要求或界面树交给 Tester。
 
         Args:
@@ -72,7 +91,7 @@ class VaCOntologySnapshot:
             "observed": self.observations[screen],
         })
 
-    def bindings_for(self, criterion: str) -> dict:
+    def bindings_for(self, criterion: str) -> DeviceBindings:
         """按已关联的验收项取出控件配置。缺少证据的验收项不能调用驱动。
 
         Args:
@@ -84,7 +103,7 @@ class VaCOntologySnapshot:
         check(criterion in self.coverage, f"{criterion} 缺少已核对的本体依据")
         return self.pages[self.coverage[criterion]["screen"]].bindings
 
-    def validate_plan(self, criterion: str, plan: VaCIR) -> dict:
+    def validate_plan(self, criterion: str, plan: VaCIR) -> _VersionedLink:
         """在任何操作前核对本项，并生成跟随验收请求存档的关联信息。
 
         Args:
@@ -121,7 +140,7 @@ def _matches_literal(selector: str, excerpt: str, resource_id: bool) -> bool:
     return resource_id and re.search(r"(?:@\+?id/|\bR\.id\.)" + re.escape(token) + r"(?![\w.-])", excerpt) is not None
 
 
-def ground_instances(page: dict, sources: SourceIndex) -> dict:
+def ground_instances(page: dict[str, object], sources: SourceIndex) -> Definition:
     """核对 Android 控件的字面量，将临时来源编号换成可复核的文件位置。
 
     Args:
@@ -175,12 +194,14 @@ def _ensure_capabilities(model: Ontology, allowed: set[str]) -> None:
             check(not link or link in kind.slots, f"{name} 的 {action} 缺少 {link} 槽")
 
 
-def _build_targets(model: Ontology, instances: dict, preset: dict | None) -> dict:
+def _build_targets(
+    model: Ontology, definition: Definition, preset: DeviceBindings | None,
+) -> dict[str, Target]:
     """把已核对的实例关系和选择器转换为驱动目标，逐项限制在项目预设内。
 
     Args:
         model: 可查询实例及其继承动作的本体。
-        instances: 含来源与 Android 标识的实例原文。
+        definition: 含来源与 Android 标识的实例原文。
         preset: 冻结的项目 Skill 绑定，未设置时只受平台限制。
 
     Returns:
@@ -192,7 +213,7 @@ def _build_targets(model: Ontology, instances: dict, preset: dict | None) -> dic
     targets = {}
     selectors = set()
     for name, instance in model.instances.items():
-        item = instances[name]
+        item = definition["instances"][name]
         field = "id" if "id" in item else "description"
         selector = (field, item[field])
         check(selector not in selectors, f"{name} 与另一个实例共用同一标识")
@@ -210,7 +231,7 @@ def _build_targets(model: Ontology, instances: dict, preset: dict | None) -> dic
     return targets
 
 
-def compile_page(page: dict, step: dict) -> BoundPage:
+def compile_page(page: Definition, step: PlanStep) -> BoundPage:
     """将带有来源的页面拆成本体语义和设备定位，再按本次权限绑定。
 
     Args:
@@ -241,7 +262,7 @@ def compile_page(page: dict, step: dict) -> BoundPage:
     }
     model = build_ontology(classes, instances)
     _ensure_capabilities(model, allowed)
-    targets = _build_targets(model, page["instances"], preset)
+    targets = _build_targets(model, page, preset)
     actions = {action for item in model.instances.values() for action in item.kind.actions}
     check(actions, "本体页面至少需要一个可用的读取或操作动作")
     bindings = bind_targets(step["package"], screen, targets, actions=actions)
@@ -254,7 +275,9 @@ def compile_page(page: dict, step: dict) -> BoundPage:
     return BoundPage(definition, model, bindings)
 
 
-def check_coverage(coverage: dict, gaps: dict, criteria: dict, pages: dict[str, BoundPage]) -> None:
+def check_coverage(
+    coverage: dict[str, CoverageLink], gaps: dict[str, str], criteria: dict[str, str], pages: dict[str, BoundPage],
+) -> None:
     """核对当前需求的覆盖范围，不把本次任务的预期写进可复用的页面。
 
     Args:
@@ -280,7 +303,7 @@ def check_coverage(coverage: dict, gaps: dict, criteria: dict, pages: dict[str, 
     check(used == pages.keys(), "不能发布与本次验收无关的页面")
 
 
-def check_plan(plan: VaCIR, page: BoundPage, link: dict) -> None:
+def check_plan(plan: VaCIR, page: BoundPage, link: CoverageLink) -> None:
     """核对已通过 VaC 预检的动作类型、核对对象与最终观测之间的关系。
 
     Args:

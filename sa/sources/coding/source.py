@@ -1,4 +1,4 @@
-"""Read CODING defect comments through the project's Open API."""
+"""同步 CODING 缺陷和评论，在工作台批准或直接受理时提交统一事件。"""
 
 from __future__ import annotations
 
@@ -10,14 +10,15 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from sa.db.store import Store
 from sa.errors import BackendError
 from sa.sources.pipeline import SourcePipeline
-from sa.sources.trigger import Trigger
+from sa.sources.trigger import IssueLabel, Trigger
 
-from .attachments import discover_materials, fetch_material
+from .attachments import MaterialReference, discover_materials, fetch_material
 from .env import project_values
 from .inbox import DefectInbox, approval_event, defect_url
 from .token import load_coding_token
@@ -28,6 +29,14 @@ def _ids(value: str) -> frozenset[str]:
 
 
 def command(raw: str) -> str | None:
+    """识别以独立 @SA 标记开头的非空指令。
+
+    Args:
+        raw: 未经解析的评论正文。
+
+    Returns:
+        去掉标记的指令，未命中或没有正文时返回 None。
+    """
     parts = raw.strip().split(maxsplit=1)
     if len(parts) == 2 and parts[0].lower() == "@sa":
         return parts[1]
@@ -41,6 +50,17 @@ def _identifier(value: object, name: str) -> str:
 
 
 def _created_at(value: object) -> float:
+    """统一解析评论时间，用于核对监听起点和指令顺序。
+
+    Args:
+        value: 信源返回的 Unix 秒、毫秒或带时区的 ISO 时间。
+
+    Returns:
+        以秒为单位的 Unix 时间戳。
+
+    Raises:
+        ValueError: 缺少明确时区或时间格式无效。
+    """
     if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
         timestamp = int(value)
         return timestamp / 1000 if timestamp >= 10**12 else float(timestamp)
@@ -54,17 +74,32 @@ def _created_at(value: object) -> float:
     raise ValueError("CODING CreatedAt 需要 Unix 时间或含时区的 ISO 时间")
 
 
-def _rows(value: object, name: str) -> list[dict]:
+class _Command(NamedTuple):
+    """已核对作者和时间的指令，字段顺序也决定同一时间的草稿选择。"""
+
+    created: float
+    event_id: str
+    instruction: str
+
+
+def _rows(value: object, name: str) -> list[dict[str, object]]:
     if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
         raise ValueError(f"CODING 的 {name} 不是列表，请核对 API 返回结构")
     return value
 
 
-def _labels(value: object) -> list[dict]:
-    """Optional issue metadata is evidence, never a repository or permission grant."""
+def _labels(value: object) -> list[IssueLabel]:
+    """从可选的工单元数据提取标签，标签只提供线索，不能授予权限。
+
+    Args:
+        value: 接口返回的 Labels 字段。
+
+    Returns:
+        按 ID 去重的有效标签，不可用时返回空列表。
+    """
     if not isinstance(value, list):
         return []
-    labels = {}
+    labels: dict[str, IssueLabel] = {}
     for row in value:
         if not isinstance(row, dict) or not isinstance(row.get("Name"), str):
             continue
@@ -87,6 +122,11 @@ class CodingConfig:
     username: str = ""
 
     def __post_init__(self) -> None:
+        """在发起请求前核对服务地址、处理人范围和必需的项目设置。
+
+        Raises:
+            ValueError: 地址、账号或项目配置无法满足监听约束。
+        """
         url = urlsplit(self.endpoint)
         if (url.scheme != "https" or not (url.hostname or "").endswith(".coding.net")
                 or url.username is not None or url.password is not None or url.fragment
@@ -104,11 +144,32 @@ class CodingConfig:
         return f"coding:{urlsplit(self.endpoint).hostname}/{self.project}"
 
 
+def _attachment_refs(code: str, description: str, comment: str, comment_id: str | None) -> list[dict[str, object]]:
+    """将正文和评论附件绑定到原始工单，防止下载时按错误来源核对。
+
+    Args:
+        code: 缺陷编号。
+        description: 工单描述。
+        comment: 原评论中的指令，没有草稿时为空字符串。
+        comment_id: 对应的评论标识，无评论时为 None。
+
+    Returns:
+        可保存到统一输入事件的信源引用，仅评论附件携带评论标识。
+    """
+    references: list[dict[str, object]] = []
+    for item in discover_materials(description, comment):
+        reference: dict[str, object] = {**item, "issueCode": code}
+        if item["origin"] == "comment" and comment_id is not None:
+            reference["commentId"] = comment_id
+        references.append(reference)
+    return references
+
+
 class CodingSource:
     PAGE_SIZE = 100
 
     def __init__(self, config: CodingConfig, store: Store, service: SourcePipeline,
-                 *, reload_accounts: Callable[[], CodingConfig] | None = None, inbox: DefectInbox | None = None):
+                 *, reload_accounts: Callable[[], CodingConfig] | None = None, inbox: DefectInbox | None = None) -> None:
         self.config = config
         self.store = store
         self.service = service
@@ -119,6 +180,21 @@ class CodingSource:
     @classmethod
     def from_env(cls, env: Mapping[str, str], store: Store, service: SourcePipeline,
                  *, project_root: Path | None = None, inbox: DefectInbox | None = None) -> CodingSource | None:
+        """按项目配置创建信源，轮询或批准受理时重新读取账号范围。
+
+        Args:
+            env: 进程环境变量。
+            store: 持久化监听起点和已受理事件的存储。
+            service: 统一输入管线。
+            project_root: 读取项目配置和令牌的目录，省略时使用当前目录。
+            inbox: 工作台收件箱，省略时直接受理有效评论。
+
+        Returns:
+            已绑定账号策略的信源，未配置 CODING 项目时返回 None。
+
+        Raises:
+            ValueError: 已启用项目但令牌或账号设置无效。
+        """
         root = (project_root or Path.cwd()).resolve()
         settings = project_values(env, root, "CODING_PROJECT", "CODING_ENDPOINT", "CODING_CLOSED_STATUS_IDS")
         project = settings["CODING_PROJECT"]
@@ -151,10 +227,34 @@ class CodingSource:
     def close(self) -> None:
         self._stopped.set()
 
-    def fetch_attachment(self, reference: dict) -> tuple[str, bytes]:
+    def fetch_attachment(self, reference: MaterialReference) -> tuple[str, bytes]:
+        """使用当前信源身份核对附件出处并读取内容。
+
+        Args:
+            reference: 受理时固定的缺陷或评论附件引用。
+
+        Returns:
+            图片的 MIME 类型和文件内容。
+
+        Raises:
+            MaterialError: 来源、下载地址或内容无法核验。
+        """
         return fetch_material(self.config, reference)
 
-    def _call(self, action: str, **params: object) -> dict:
+    def _call(self, action: str, **params: object) -> dict[str, object]:
+        """向当前项目发送一次 CODING 请求，网络失败后由下一轮轮询决定是否再试。
+
+        Args:
+            action: 本次 Open API 操作。
+            params: 该操作需要的业务参数。
+
+        Returns:
+            拆除 Response 外层后的响应对象。
+
+        Raises:
+            RuntimeError: 连接中断、HTTP 状态异常或信源返回错误。
+            ValueError: 响应无法解析为 JSON。
+        """
         url = urlsplit(self.config.endpoint)
         authorization = f"token {self.config.token}"
         if self.config.username:
@@ -180,9 +280,14 @@ class CodingSource:
         return payload
 
     def poll(self) -> None:
+        """按同一份账号配置扫描工单，先同步状态和收件箱，再读取评论并回查遗漏的在途工单。
+
+        Raises:
+            RuntimeError: 信源调用失败，单个工单失败时继续处理其余工单后再报告。
+            ValueError: 分页、账号或工单字段无效。
+        """
         if self._stopped.is_set():
             return
-        # One validated account policy covers every page and comment in this scan.
         config = self._reload_accounts() if self._reload_accounts else self.config
         self.config = config
         instance = config.source_instance
@@ -215,7 +320,7 @@ class CodingSource:
                 self._scan_issue(config, code, issue, since)
             except (RuntimeError, ValueError) as error:
                 first_error = first_error or error
-        # Missing from a filtered page is not proof of reassignment.
+        # 筛选结果缺少工单不能证明已经转派，必须逐一回查仍有任务的工单。
         for code in sorted(outstanding):
             if self._stopped.is_set():
                 return
@@ -226,7 +331,18 @@ class CodingSource:
         if first_error:
             raise first_error
 
-    def _list_issues(self, config: CodingConfig) -> Iterator[tuple[str, dict]]:
+    def _list_issues(self, config: CodingConfig) -> Iterator[tuple[str, dict[str, object]]]:
+        """遍历处理人范围内的缺陷，跨页按编号去重，遇到缺页或重复页时停止。
+
+        Args:
+            config: 本轮固定的账号及处理人范围。
+
+        Yields:
+            首次出现的缺陷编号及列表记录。
+
+        Raises:
+            ValueError: 缺少分页对象、页码不匹配或分页未推进。
+        """
         page = 1
         seen_codes: set[str] = set()
         conditions = [{"Key": "ASSIGNEE", "Value": ",".join(sorted(config.assignees))}]
@@ -261,7 +377,19 @@ class CodingSource:
                 return
             page += 1
 
-    def _issue_details(self, code: str) -> dict:
+    def _issue_details(self, code: str) -> dict[str, object]:
+        """核对返回的工单编号并将处理人统一为列表接口使用的标识。
+
+        Args:
+            code: 需要再次核对的工单编号。
+
+        Returns:
+            补充 AssigneeId 后的工单详情，未分配时该值为 None。
+
+        Raises:
+            ValueError: 工单编号不匹配或缺少有效处理人字段。
+            RuntimeError: 远程调用失败。
+        """
         detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
         if not isinstance(detail, dict) or _identifier(detail.get("Code"), "Code") != code:
             raise ValueError(f"CODING 工单详情与请求的 BUG {code} 不符")
@@ -278,12 +406,30 @@ class CodingSource:
         self._observe_issue(config, code, self._issue_details(code))
 
     @staticmethod
-    def _title(issue: dict, code: str) -> str:
+    def _title(issue: dict[str, object], code: str) -> str:
         return str(issue.get("Name") or issue.get("Title") or f"BUG {code}")
 
     def approve(self, code: str, draft_id: str | None, instruction: str, *,
                 workspace_kind: str = "clone", merge_mode: str = "review", criteria_draft: str = "",
                 worker_type_id: str | None = None) -> str:
+        """按最新工单详情复核受理范围，已批准的缺陷直接返回原任务。
+
+        Args:
+            code: 待批准的缺陷编号。
+            draft_id: 预填指令对应的评论标识，没有草稿时为空。
+            instruction: 本人最终批准的任务指令。
+            workspace_kind: 任务使用的工作区模式。
+            merge_mode: 任务的交付方式。
+            criteria_draft: 同时保存的验收草稿。
+            worker_type_id: 新建任务选择的 Worker 类型，省略时使用默认类型。
+
+        Returns:
+            已受理的任务 ID。
+
+        Raises:
+            ValueError: 收件箱不可用、草稿变化或缺陷已关闭或转出。
+            BackendError: 无法向信源核对最新状态。
+        """
         if self.inbox is None:
             raise ValueError("当前信源未启用工作台审批")
         config = self._reload_accounts() if self._reload_accounts else self.config
@@ -307,9 +453,9 @@ class CodingSource:
         if status in config.closed_statuses:
             raise ValueError("缺陷已关闭，不能启动任务")
         description = str(detail.get("Description", defect["description"]) or "")
-        attachments = [{**reference, "issueCode": code,
-                        **({"commentId": draft.event_id} if reference["origin"] == "comment" and draft else {})}
-                       for reference in discover_materials(description, draft.content if draft else "")]
+        attachments = _attachment_refs(
+            code, description, draft.content if draft else "", draft.event_id if draft else None,
+        )
         return self.service.accept(Trigger(
             source="coding", source_instance=instance, event_id=approval_event(code),
             thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(detail, code),
@@ -319,7 +465,20 @@ class CodingSource:
             worker_type_id=worker_type_id,
         ))
 
-    def _observe_issue(self, config: CodingConfig, code: str, issue: dict) -> bool:
+    def _observe_issue(self, config: CodingConfig, code: str, issue: dict[str, object]) -> bool:
+        """核验工单字段并同步处理范围和关闭状态。
+
+        Args:
+            config: 当前信源实例的账号与关闭状态配置。
+            code: 工单编号。
+            issue: 已规范化处理人字段的工单。
+
+        Returns:
+            处理人是否在监听范围内，关闭状态独立同步。
+
+        Raises:
+            ValueError: 编号、处理人或状态标识无效。
+        """
         if not code.isascii() or not code.isdigit():
             raise ValueError("CODING 工单编号 Code 应为数字")
         if "AssigneeId" not in issue:
@@ -330,8 +489,20 @@ class CodingSource:
         self.service.observe_issue(config.source_instance, code, in_scope, status in config.closed_statuses)
         return in_scope
 
-    def _scan_issue(self, config: CodingConfig, code: str, issue: dict, since: float) -> None:
-        instance = config.source_instance
+    def _list_commands(self, config: CodingConfig, code: str, since: float) -> list[_Command]:
+        """仅从指定作者在扫描起点之后发布的评论中提取指令。
+
+        Args:
+            config: 本轮轮询使用的账号配置。
+            code: 缺陷编号。
+            since: 排除该时间及更早的评论。
+
+        Returns:
+            按接口返回顺序排列的有效指令。
+
+        Raises:
+            ValueError: 作者、时间、原文或指令编号无法核对。
+        """
         payload = self._call("DescribeIssueCommentList", IssueCode=int(code))
         events = []
         for comment in _rows(payload.get("CommentList"), "CommentList"):
@@ -346,42 +517,65 @@ class CodingSource:
             instruction = command(raw)
             if instruction:
                 event_id = _identifier(comment.get("CommentId"), "CommentId")
-                events.append((created, event_id, instruction))
+                events.append(_Command(created, event_id, instruction))
+        return events
+
+    def _command_labels(
+        self, code: str, issue: dict[str, object], *, has_new_command: bool,
+    ) -> list[IssueLabel]:
+        """列表缺少标签且确有新指令时才请求详情。
+
+        Args:
+            code: 用于比对详情的缺陷编号。
+            issue: 当前工单。
+            has_new_command: 是否需要为未受理指令补充线索。
+
+        Returns:
+            可用标签。补充请求失败不影响指令受理。
+        """
+        if "Labels" in issue or not has_new_command:
+            return _labels(issue.get("Labels"))
+        try:
+            detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
+            if isinstance(detail, dict) and _identifier(detail.get("Code"), "Code") == code:
+                return _labels(detail.get("Labels"))
+        except (RuntimeError, ValueError):
+            return []
+        return []
+
+    def _scan_issue(self, config: CodingConfig, code: str, issue: dict[str, object], since: float) -> None:
+        """收件箱只预填最新未处理指令，直接受理模式按时间顺序逐条去重。
+
+        Args:
+            config: 本轮账号和信源范围。
+            code: 缺陷编号。
+            issue: 当前工单的列表或详情数据。
+            since: 本轮扫描起点。
+        """
+        instance = config.source_instance
+        events = self._list_commands(config, code, since)
         if not events:
             return
-        recorded = self.store.recorded_event_ids(instance, [event_id for _, event_id, _ in events])
+        recorded = self.store.recorded_event_ids(instance, [event.event_id for event in events])
+        pending = [event for event in events if event.event_id not in recorded]
         if self.inbox is not None:
-            # Review drafts use only the latest eligible comment. A confirmed task
-            # continues on its own workbench thread.
-            latest = max((event for event in events if event[1] not in recorded), default=None)
-            if latest:
-                created, event_id, instruction = latest
+            if pending:
+                latest = max(pending)
                 self.inbox.suggest(Trigger(
-                    source="coding", source_instance=instance, event_id=event_id,
+                    source="coding", source_instance=instance, event_id=latest.event_id,
                     thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(issue, code),
-                    actor_id=config.author, content=instruction,
-                ), created)
+                    actor_id=config.author, content=latest.instruction,
+                ), latest.created)
             return
-        labels = _labels(issue.get("Labels"))
-        if "Labels" not in issue and any(event_id not in recorded for _, event_id, _ in events):
-            # Only fetch metadata for new commands. Never add a detail request to every poll row.
-            try:
-                detail = self._call("DescribeIssue", IssueCode=int(code)).get("Issue")
-                if isinstance(detail, dict) and _identifier(detail.get("Code"), "Code") == code:
-                    labels = _labels(detail.get("Labels"))
-            except (RuntimeError, ValueError):
-                # Missing optional clues must not prevent accepting an otherwise valid command.
-                # [] means no available label evidence, not a claim that CODING has no labels.
-                labels = []
-        for _, event_id, instruction in sorted(events, key=lambda event: event[0]):
+
+        labels = self._command_labels(code, issue, has_new_command=bool(pending))
+        for _, event_id, instruction in sorted(pending, key=lambda event: event.created):
             if self._stopped.is_set():
                 return
             if event_id in recorded:
                 continue
             description = str(issue.get("Description") or "")
-            attachments = [{**reference, "issueCode": code,
-                            **({"commentId": event_id} if reference["origin"] == "comment" else {})}
-                           for reference in discover_materials(description, instruction)]
+            attachments = _attachment_refs(code, description, instruction, event_id)
             self.service.accept(Trigger(
                 source="coding", source_instance=instance, event_id=event_id,
                 thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(issue, code),

@@ -4,18 +4,42 @@ import fnmatch
 import os
 import re
 import tempfile
+from collections.abc import Collection
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from sqlite3 import Connection, Row
+from typing import TYPE_CHECKING, TypedDict
 
 from ..db.verification_dao import ready_repositories
 from ..errors import FatalToolError
 from ..repositories.git import _checkout_options, _git, inspect_changes
 from .protocol import check
 
+if TYPE_CHECKING:
+    from ..tasks.workspace_tools import WorkspaceTools
 
-def allowed_path(path, patterns):
-    """按目录段匹配 glob，** 可以跨零至多个目录。"""
+
+class TestPaths(TypedDict):
+    """展示仓库配置的测试目录和本次任务实际可写的范围。"""
+
+    id: str
+    patterns: list[str]
+    directories: list[str]
+    writeDenied: bool
+    writable: bool
+
+
+def allowed_path(path: str, patterns: Collection[str]) -> None:
+    """按目录段匹配 glob，** 可以跨零至多个目录。
+
+    Args:
+        path: 请求写入的仓库相对路径。
+        patterns: 当前节点生效的测试路径白名单。
+
+    Raises:
+        ValueError: 路径无效或没有命中任何授权规则。
+    """
     check(isinstance(path, str) and path and not any(c in path for c in "\\:\0*?[]\n\r"), "测试路径无效")
     parts = path.split("/")
     check(len(parts) <= 64 and all(p and p == p.strip() and not p.endswith(".") and p.lower() != ".git"
@@ -23,7 +47,7 @@ def allowed_path(path, patterns):
           for p in parts), "测试路径无效")
 
     @cache
-    def matches(i, rest):
+    def matches(i: int, rest: tuple[str, ...]) -> bool:
         if not rest:
             return i == len(parts)
         if rest[0] == "**":
@@ -44,25 +68,62 @@ class Candidate:
 
     @property
     def patterns(self) -> tuple[str, ...]:
-        """任务明确禁止修改时，节点开关不能恢复测试写入。"""
+        """按任务权限限制测试写入，节点开关不能覆盖明确的写入禁止。
+
+        Returns:
+            已授权的路径模式，禁止写入时为空。
+        """
         return () if self.write_denied else self.test_paths
 
-    def head(self):
+    def head(self) -> str:
+        """核对任务分支及工作区状态。
+
+        Returns:
+            当前任务分支的 HEAD 提交。
+
+        Raises:
+            ValueError: 分支不属于任务、工作区不干净或无法读取提交。
+        """
         check(re.fullmatch(r"sa/bug-[A-Za-z0-9-]+-[a-f0-9]{12}", self.branch), "仅接受 SA 任务分支")
         check(not inspect_changes(self.path, self.branch, "status")["stdout"], "请先在开发环节提交任务分支改动")
         return _git(self.path, "rev-parse", "--verify", "HEAD^{commit}")
 
-    def diff(self, commit):
+    def diff(self, commit: str) -> str:
+        """读取基线与指定提交间的差异，不调用外部 diff 或文本转换工具。
+
+        Args:
+            commit: 要核对的受测提交。
+
+        Returns:
+            包含二进制变更的 Git 差异。
+        """
         return _git(self.path, "diff", "--no-ext-diff", "--no-textconv", "--binary", self.base, commit, "--")
 
-    def export(self, destination):
-        """只导出 Git 索引内文件，不暴露管理目录、凭据和被忽略的本地文件。"""
+    def export(self, destination: Path) -> None:
+        """只导出 Git 索引内文件，不暴露管理目录和被忽略的本地文件。
+
+        Args:
+            destination: 当前验证尝试使用的导出目录。
+        """
         destination.mkdir(parents=True, exist_ok=True)
         _git(self.path, *_checkout_options(self.path), "checkout-index", "--all", "--force",
              "--prefix=" + destination.as_posix() + "/")
 
-    def write_test(self, path, text, expected):
-        """仅替换一个被授权的测试文件，限定提交路径，绝不推送。"""
+    def write_test(self, path: str, text: str, expected: str) -> str:
+        """核对版本后仅替换并提交一个获准的测试文件，不向远端推送。
+
+        Args:
+            path: 需匹配测试写入范围的仓库相对路径。
+            text: 测试文件完整正文。
+            expected: 本次执行授权绑定的提交。
+
+        Returns:
+            重新核实的 HEAD，内容不变时仍为原提交。
+
+        Raises:
+            ValueError: 路径、版本、授权或工作区不符合写入条件。
+            FatalToolError: 暂存或提交失败，只有 HEAD 未变化时才尝试还原。
+        """
         allowed_path(path, self.patterns)
         check(isinstance(text, str) and len(text) <= 256_000, "需要测试文件内容，最多 256000 字符")
         check(self.head() == expected, "开发版本已变化")
@@ -97,7 +158,7 @@ class Candidate:
         return self.head()
 
 
-def describe_paths(repos: dict[str, Candidate], write: bool) -> list[dict]:
+def describe_paths(repos: dict[str, Candidate], write: bool) -> list[TestPaths]:
     """列出已有测试目录及配置的写入规则，目录存在不授予写权限。
 
     Args:
@@ -116,7 +177,9 @@ def describe_paths(repos: dict[str, Candidate], write: bool) -> list[dict]:
     return result
 
 
-def candidates(workspace, db, task, selected=None):
+def candidates(
+    workspace: "WorkspaceTools | None", db: Connection, task: Row, selected: Collection[str] | None = None,
+) -> dict[str, Candidate]:
     """复用有效读取授权，独立核对测试写入范围。
 
     Args:

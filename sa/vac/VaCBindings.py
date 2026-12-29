@@ -1,6 +1,7 @@
 """校验平台绑定或项目预设的 Android 目标与动作权限。"""
 
 import re
+from typing import NotRequired, TypedDict
 
 from .VaCCompiler import STEP_LIMIT
 
@@ -24,7 +25,30 @@ LINKS = REQUIRED_TARGET_LINKS
 ACTIONS = SUPPORTED_ACTIONS
 
 
-def _ensure_valid_target(name: str, spec: dict, targets: dict) -> None:
+class Target(TypedDict, total=False):
+    """目标必须指定一种定位方式，关联字段按动作要求填写。"""
+
+    id: str
+    description: str
+    outside: str
+    handle: str
+    entry: str
+    detail: str
+    container: str
+
+
+class DeviceBindings(TypedDict):
+    """Skill 或仓库方案授予的目标和动作范围。"""
+
+    package: str
+    screen: str
+    targets: dict[str, Target]
+    actions: list[str]
+    region: NotRequired[list[int]]
+    dynamic: NotRequired[bool]  # 仅在 SA 校验动态目标后添加，Skill 不可自行声明。
+
+
+def _ensure_valid_target(name: str, spec: object, targets: dict[str, Target]) -> None:
     """确认控件使用唯一一种定位方式，且所需关联指向其他已登记目标。
 
     Args:
@@ -49,7 +73,7 @@ def _ensure_valid_target(name: str, spec: dict, targets: dict) -> None:
         raise ValueError("VaC 目标需要唯一 resource-id 或 content-desc，关联目标须已登记")
 
 
-def check_bindings(config: dict, tools: list[str]) -> None:
+def check_bindings(config: DeviceBindings, tools: list[str]) -> None:
     """检查控件的标识绑定与底层权限，禁止从模型输入提升权限。
 
     Args:
@@ -98,22 +122,22 @@ def check_bindings(config: dict, tools: list[str]) -> None:
             raise ValueError("VaC 原始坐标操作需要有效的授权区域 region")
 
 
-def device_schema(config: dict) -> dict:
-    """根据授权生成动作和最终断言的 JSON Schema。
+def _action_schemas(config: DeviceBindings) -> list[dict[str, object]]:
+    """按授权动作生成可执行的步骤，跳过缺少关联目标的动作。
 
     Args:
-        config: 已冻结的设备能力。
+        config: 通过绑定校验的设备授权。
 
     Returns:
-        核验请求的步骤与断言参数定义。
+        逐个动作生成的 JSON Schema，保留声明顺序。
 
     Raises:
-        ValueError: 没有符合授权和控件关联要求的动作。
+        ValueError: 没有可以执行的动作。
     """
     targets = config["targets"]
-    step_schemas = []
+    step_schemas: list[dict[str, object]] = []
     for action in config["actions"]:
-        fields = {"action": {"type": "string", "enum": [action]}}
+        fields: dict[str, object] = {"action": {"type": "string", "enum": [action]}}
         if action not in GESTURE_COORDINATE_COUNTS:
             required_link = REQUIRED_TARGET_LINKS.get(action)
             allowed_targets = [
@@ -134,6 +158,23 @@ def device_schema(config: dict) -> dict:
         })
     if not step_schemas:
         raise ValueError("VaC 没有绑定可执行的目标")
+    return step_schemas
+
+
+def device_schema(config: DeviceBindings) -> dict[str, object]:
+    """根据授权生成动作和最终断言的 JSON Schema。
+
+    Args:
+        config: 已冻结的设备能力。
+
+    Returns:
+        核验请求的步骤与断言参数定义。
+
+    Raises:
+        ValueError: 没有符合授权和控件关联要求的动作。
+    """
+    targets = config["targets"]
+    step_schemas = _action_schemas(config)
 
     allowed_properties = ["visible"]
     if "read_position" in config["actions"]:

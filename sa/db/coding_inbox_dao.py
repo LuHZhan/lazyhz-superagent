@@ -3,13 +3,17 @@
 import json
 import sqlite3
 from dataclasses import asdict
+from typing import TYPE_CHECKING
 
 from ..sources.trigger import Trigger
+
+if TYPE_CHECKING:
+    from ..sources.coding.inbox import Defect
 
 
 class CodingInboxDAO:
     @staticmethod
-    def sync_defects(db: sqlite3.Connection, instance: str, defects: list[dict]) -> None:
+    def sync_defects(db: sqlite3.Connection, instance: str, defects: list["Defect"]) -> None:
         """刷新信源的可见缺陷，保留历史草稿。
 
         Args:

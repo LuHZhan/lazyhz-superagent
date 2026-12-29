@@ -2,15 +2,17 @@
 
 from pathlib import Path
 
-from ..vac.VaCBindings import LINKS
-from .protocol import check, nonempty
+from ..vac.VaCBindings import LINKS, DeviceBindings
+from ..vac.VaCEvidenceManager import EvidenceEntry
+from ..vac.VaCIR import ReportSummary, Verdict
+from .protocol import PlanStep, StepOutput, Uncertainty, check, nonempty
 from .vac_ontology import VaCOntologySnapshot
 from .vac_targets import BUILTIN_ACTIONS, bind_targets
 
 CAPABILITIES = Path(__file__).resolve().parents[1] / "vac"
 
 
-def read_capability(key: str, preset: dict | None = None) -> str:
+def read_capability(key: str, preset: DeviceBindings | None = None) -> str:
     """按内置能力和节点授权读取索引或一项说明，不接受文件路径。
 
     Args:
@@ -41,8 +43,8 @@ def read_capability(key: str, preset: dict | None = None) -> str:
 
 
 def bind_rules(
-    payload: dict, step: dict, criteria: list[str], ontology: VaCOntologySnapshot | None = None,
-) -> list[tuple[str, dict, dict]]:
+    payload: dict[str, object], step: PlanStep, criteria: list[str], ontology: VaCOntologySnapshot | None = None,
+) -> list[tuple[str, DeviceBindings, dict[str, object]]]:
     """按当前节点的定位方式选定控件，留给驱动预检后再执行。
 
     Args:
@@ -81,9 +83,18 @@ def bind_rules(
     return result
 
 
-def build_result(reports: list[dict], criteria: dict[str, str]) -> dict:
-    """只按本次报告生成节点结论。失败优先，缺证待定，其余未测试项留给全链汇总。"""
-    evidence, tested, refs = [], set(), []
+def build_result(reports: list[ReportSummary], criteria: dict[str, str]) -> StepOutput:
+    """从本次报告生成节点结论，失败优先，缺证待定。
+
+    Args:
+        reports: 已执行的检查报告摘要。
+        criteria: 本次验收项及其描述。
+
+    Returns:
+        逐项附有报告引用的结论，未测试项留给全链汇总。
+    """
+    evidence: list[EvidenceEntry] = []
+    tested, refs = set(), []
     for report in reports:
         key = report["criterion_id"]
         tested.add(key)
@@ -91,9 +102,9 @@ def build_result(reports: list[dict], criteria: dict[str, str]) -> dict:
         evidence.append({"criterion_id": key, "expected": criteria[key], "observed": report["summary"],
                          "references": [report["report_id"]]})
     outcomes = {r["result"] for r in reports}
-    verdict = "fail" if "fail" in outcomes else "inconclusive" if "inconclusive" in outcomes else "pass"
+    verdict: Verdict = "fail" if "fail" in outcomes else "inconclusive" if "inconclusive" in outcomes else "pass"
     summary = "\n".join(f"{r['criterion_id']} {r['summary']}" for r in reports)
-    uncertainty = None
+    uncertainty: Uncertainty | None = None
     if verdict == "inconclusive":
         uncertainty = {"reason": summary, "references": refs, "resume_condition": "核对页面标记、控件和场景前提后重新验证"}
     return {"result": verdict, "description": f"VaC 核验了 {len(tested)} 个验收项", "summary": summary,

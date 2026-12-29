@@ -3,13 +3,14 @@
 from copy import deepcopy
 from typing import cast
 
-from .VaCDriver import VaCDriver
+from .VaCContext import StateValue
+from .VaCDriver import Snapshot, VaCDriver
 from .VaCIR import VaCIR
 
 STEP_LIMIT = 32
 
 
-def validate_and_bind(request: dict, driver: VaCDriver) -> VaCIR:
+def validate_and_bind(request: object, driver: VaCDriver[Snapshot, StateValue]) -> VaCIR:
     """预检所有行为与断言依赖，保留原始步骤和预期的顺序。
 
     Args:

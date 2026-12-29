@@ -4,6 +4,7 @@ import re
 from collections.abc import Sequence
 from xml.etree import ElementTree as ET
 
+from .VaCBindings import DeviceBindings
 from .VaCDriver import PreconditionNotMet
 
 Bounds = tuple[int, int, int, int]
@@ -60,7 +61,7 @@ def contains(rect: Sequence[int], x: int, y: int) -> bool:
 class Page:
     """单次 UI 树采集，只在已绑定的包和页面内判定目标状态。"""
 
-    def __init__(self, xml: str, config: dict):
+    def __init__(self, xml: str, config: DeviceBindings) -> None:
         """解析 ADB 输出，忽略结束标签后的工具提示。
 
         Args:

@@ -2,9 +2,7 @@
 
 import re
 
-
-# Keep implicit or compound permissions for the task's one-time confirmation.
-# Match a complete clause: an occurrence inside a question, quotation or negation is not a grant.
+# 只匹配完整的肯定指令，避免把疑问、引用或否定中的关键词当成授权。
 _REPAIR_VERB = r"(?:请(?:你)?\s*)?(?:帮我\s*)?(?:继续\s*)?(?:修复|修好|修一下|修|解决|fix)\s*"
 _REPAIR = re.compile(
     _REPAIR_VERB +
@@ -44,13 +42,43 @@ _REPLY_SCOPE = re.compile(
 )
 
 
-def allows_repository(instructions: list[str], repo_id: str, role: str) -> bool:
-    """A narrow positive decision; unknown language requires a repository-specific answer.
+def _allows_clause(clause: str, repo_id: str, role: str) -> bool:
+    """检查单句是否明确允许修复问题或修改目标仓库。
 
-    Callers must pass only authenticated owner instructions for this task. A later
-    general request does not silently release an earlier explicit restriction.
+    Args:
+        clause: 已去除首尾空白的单句。
+        repo_id: 需要写入的仓库。
+        role: 已规范化的仓库职责。
+
+    Returns:
+        单句明确匹配时返回 True，范围不明时需要单独确认。
     """
-    authorized = False
+    if _REPAIR.fullmatch(clause):
+        return True
+    symptom = _REPAIR_SYMPTOM.fullmatch(clause)
+    if symptom and not _SCOPE_OR_CONDITION.search(symptom["subject"]):
+        return True
+    match = _TARGET.fullmatch(clause)
+    if not match:
+        return False
+    target = match[1].strip()
+    if target.startswith("`") and target.endswith("`"):
+        target = target[1:-1]
+    return target == repo_id or _ROLES.get(target.casefold()) == role
+
+
+def allows_repository(instructions: list[str], repo_id: str, role: str) -> bool:
+    """逐句核对已认证用户的指令，后续宽泛请求不能解除早先的明确限制。
+
+    Args:
+        instructions: 当前任务中来自用户的指令。
+        repo_id: 待检查写权限的仓库。
+        role: 仓库职责。
+
+    Returns:
+        有非空指令且所有非空分句均允许写入时返回 True。
+    """
+    has_instruction = False
     role = _ROLES.get(role.casefold(), role.casefold())
     for instruction in instructions:
         text = re.sub(r"^@SA(?=\s|$)", "", instruction.strip(), flags=re.IGNORECASE)
@@ -59,34 +87,26 @@ def allows_repository(instructions: list[str], repo_id: str, role: str) -> bool:
             clause = clause.strip()
             if not clause:
                 continue
-            if _REPAIR.fullmatch(clause):
-                authorized = True
-                continue
-            symptom = _REPAIR_SYMPTOM.fullmatch(clause)
-            if symptom and not _SCOPE_OR_CONDITION.search(symptom["subject"]):
-                authorized = True
-                continue
-            match = _TARGET.fullmatch(clause)
-            if not match:
+            if not _allows_clause(clause, repo_id, role):
                 return False
-            target = match[1].strip()
-            if target.startswith("`") and target.endswith("`"):
-                target = target[1:-1]
-            if target != repo_id and _ROLES.get(target.casefold()) != role:
-                return False
-            authorized = True
-    return authorized
+            has_instruction = True
+    return has_instruction
 
 
 def reply_allows_repository(text: str, repo_id: str, role: str) -> bool:
-    """Veto a write narrowed by an owner reply; True can never grant a new write.
+    """仅核对答复是否收紧已有写权限，普通事实补充不改变授权。
 
-    Facts such as chapter numbers, logs and reproduction details leave the task
-    scope intact. Apply explicit scope clauses separately from neighboring facts.
+    Args:
+        text: 已认证用户在原任务中的答复。
+        repo_id: 待检查的仓库。
+        role: 仓库职责。
+
+    Returns:
+        答复没有排除当前仓库时返回 True，不能据此授予新权限。
     """
     for fragment in re.split(r"[,，;；。\n]+", text):
         clause = fragment.strip().rstrip("。.！!").strip()
-        if _TARGET.fullmatch(clause) or _REPLY_SCOPE.search(clause):
-            if not allows_repository([clause], repo_id, role):
-                return False
+        mentions_scope = _TARGET.fullmatch(clause) or _REPLY_SCOPE.search(clause)
+        if mentions_scope and not allows_repository([clause], repo_id, role):
+            return False
     return True

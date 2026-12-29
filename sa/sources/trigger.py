@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TypedDict
+
+
+class IssueLabel(TypedDict):
+    """来自信源的标签，仅用于描述问题。"""
+
+    id: str
+    name: str
+    color: str
 
 
 @dataclass(frozen=True)
@@ -18,8 +27,8 @@ class Trigger:
     task_id: str | None = None
     reply_to: str | None = None
     description: str = ""
-    attachments: list[dict] = field(default_factory=list)
-    labels: list[dict] = field(default_factory=list)
+    attachments: list[dict[str, object]] = field(default_factory=list)
+    labels: list[IssueLabel] = field(default_factory=list)
     workspace_kind: str | None = None
     merge_mode: str = "review"
     criteria_draft: str = ""

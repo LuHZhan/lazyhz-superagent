@@ -16,9 +16,12 @@ import secrets
 import time
 import uuid
 import webbrowser
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socket import socket
+from typing import NotRequired, Protocol, TypedDict
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import jwt
@@ -56,8 +59,73 @@ STOP_MESSAGES = {
 }
 
 
-def _suspension_error(state: dict) -> AuthError:
-    """重建暂停错误时只恢复静态诊断，旧状态缺少诊断就保留未知。"""
+class _Registration(TypedDict):
+    """已验证的身份。退出后保留账号和授权范围，清除可用凭据。"""
+
+    subject: str
+    email: str
+    scopes: list[str]
+    access_token: NotRequired[str]
+    refresh_token: NotRequired[str]
+    id_token: NotRequired[str]
+    expires_at: NotRequired[float]
+    earliest_refresh_at: NotRequired[float]
+    refresh_pending: NotRequired[bool]
+
+
+class _PendingRegistration(TypedDict):
+    client_id: str
+    host_id: str
+
+
+class _AuthState(TypedDict):
+    """持久化的认证状态，仅在持有凭据锁时读写。"""
+
+    version: int
+    host_id: str
+    registrations: dict[str, _Registration]
+    active: str | None
+    suspended: str | None
+    auth_epoch: int
+    pending_registration: NotRequired[_PendingRegistration]
+    suspension_diagnostic: NotRequired[dict[str, str]]
+
+
+class AuthStatus(TypedDict):
+    """允许展示给本机用户的认证摘要，不含可用于登录的凭据。"""
+
+    authenticated: bool
+    planAuthorized: bool
+    suspended: bool
+    reason: str | None
+    diagnostic: dict[str, str] | None
+    email: str
+    subject: str
+    registrationId: str | None
+    expiresAt: float | None
+    authEpoch: int
+
+
+class _LogoutStatus(AuthStatus):
+    remoteRevocationConfirmed: bool
+    message: str
+
+
+class _AuthRequest(Protocol):
+    def __call__(
+        self, method: str, path: str, fields: dict[str, str] | None = None, /,
+    ) -> dict[str, object]: ...
+
+
+def _suspension_error(state: _AuthState) -> AuthError:
+    """根据已持久化的原因恢复暂停提示，旧记录缺少诊断时不推断。
+
+    Args:
+        state: 已确认暂停的本地授权状态。
+
+    Returns:
+        只含静态提示和允许的诊断码的认证异常。
+    """
     reason = state["suspended"]
     diagnostic = safe_diagnostic(state.get("suspension_diagnostic"))
     message = STOP_MESSAGES.get(reason, STOP_MESSAGES["auth_required"])
@@ -84,14 +152,26 @@ class AccessGrant:
 class _HttpFailure(AuthError):
     """只保留 HTTP 状态和允许识别的错误码，不传播服务端原始响应。"""
 
-    def __init__(self, status: int, code: str = ""):
+    def __init__(self, status: int, code: str = "") -> None:
         self.status = status
         self.provider_code = code if code in TERMINAL_REFRESH | {"invalid_client", "access_denied"} else ""
         super().__init__(f"OpenAI 授权服务返回 HTTP {status}，已停止本次请求。", code="auth_http_error")
 
 
-def _request(method: str, path: str, fields: dict | None = None) -> dict:
-    """访问固定官方 HTTPS 入口，不跟随重定向、不自动发现代理、不记录正文。"""
+def _request(method: str, path: str, fields: dict[str, str] | None = None) -> dict[str, object]:
+    """访问固定的官方 HTTPS 入口，不跟随重定向、不自动重试或记录正文。
+
+    Args:
+        method: 与固定端点配对的请求方法。
+        path: 认证服务的授权端点路径。
+        fields: 可选的表单字段，仅用于本次请求。
+
+    Returns:
+        成功响应中的 JSON 对象，空响应返回空对象。
+
+    Raises:
+        AuthError: 入口无效、网络中断、服务拒绝或响应不符合预期。
+    """
     if (method, path) not in {("GET", JWKS), ("GET", DISCOVERY), ("POST", TOKEN), ("POST", REVOKE)}:
         raise AuthError("拒绝访问非官方认证入口。", code="invalid_endpoint")
     connection = http.client.HTTPSConnection("auth.openai.com", timeout=20)
@@ -129,7 +209,18 @@ def _request(method: str, path: str, fields: dict | None = None) -> dict:
 
 
 def _token(value: object, *, field: str | None = None) -> str:
-    """检查凭据的长度与字符范围；这里只验证格式，不验证身份或权限。"""
+    """检查凭据的长度和字符范围，身份和权限由后续步骤核验。
+
+    Args:
+        value: 服务返回的候选凭据。
+        field: 对应的令牌字段名，仅用于生成安全诊断。
+
+    Returns:
+        通过格式检查的凭据原文。
+
+    Raises:
+        AuthError: 凭据为空、过长或包含非法字符。
+    """
     if not isinstance(value, str) or not value or len(value) > 65536 or any(not 33 <= ord(c) <= 126 for c in value):
         raise AuthError("OpenAI 返回的凭据格式无效。", code="invalid_response",
                         diagnostic={"stage": "token_response", "reason": field} if field else None)
@@ -137,20 +228,69 @@ def _token(value: object, *, field: str | None = None) -> str:
 
 
 def _registration(value: object) -> str:
-    """检查已签发的 client ID；初次注册入口 dynamic_agent_client 不能当作它使用。"""
+    """校验已签发的客户端注册 ID，排除初次注册使用的固定入口。
+
+    Args:
+        value: 服务端响应或本地存储中的注册标识。
+
+    Returns:
+        格式有效的客户端注册 ID。
+
+    Raises:
+        AuthError: 标识的前缀、长度或字符范围不合法。
+    """
     if (not isinstance(value, str) or not value.startswith("oaiapp_") or len(value) > 256
             or not value.isascii() or not all(c.isalnum() or c in "_-" for c in value)):
         raise AuthError("OpenAI 未返回有效的客户端注册 ID。", code="invalid_response")
     return value
 
 
-def _validate_id(token: str, client_id: str, *, nonce: str | None = None,
-                 subject: str | None = None, request=_request) -> dict:
-    """验证 ID token，成功后才返回可用于绑定账号的 claims。
+def _identity_error(error: Exception, stage: str) -> AuthError:
+    """将身份验证失败转换为静态诊断，避免泄露令牌和原始响应。
 
-    client_id 必须是本次注册的 ID；nonce 绑定本次浏览器授权；
-    subject 用于重登或续期时防止旧注册被替换为另一个账号。
-    不根据 token 内的 jku/x5u 地址取公钥，也不由 token 自行决定允许的算法。
+    Args:
+        error: 校验过程中的原始异常。
+        stage: 没有专用错误码时使用的校验阶段。
+
+    Returns:
+        仅含白名单原因的认证错误。
+    """
+    reason = stage
+    for error_type, category in (
+        (jwt.InvalidSignatureError, "signature"),
+        (jwt.ExpiredSignatureError, "expired"),
+        (jwt.ImmatureSignatureError, "not_yet_valid"),
+        (jwt.InvalidAudienceError, "audience"),
+        (jwt.InvalidIssuerError, "issuer"),
+        (jwt.MissingRequiredClaimError, "missing_claim"),
+        (jwt.InvalidIssuedAtError, "issued_at"),
+    ):
+        if isinstance(error, error_type):
+            reason = category
+            break
+    return AuthError(f"OpenAI 身份校验失败 [{reason}]，未激活此账号。"
+                    "此错误仅表示本次身份校验未通过，请勿关闭校验后重试。",
+                    code="invalid_identity", diagnostic={"stage": "id_token", "reason": reason})
+
+
+def _validate_id(
+    token: str, client_id: str, *, nonce: str | None = None, subject: str | None = None,
+    request: _AuthRequest = _request,
+) -> dict[str, object]:
+    """按固定的官方密钥来源和算法验证 ID token，再核对账号绑定。
+
+    Args:
+        token: 本次返回的 ID token。
+        client_id: 当前应用注册 ID。
+        nonce: 新登录时绑定浏览器授权的随机值。
+        subject: 重登或续期时原账号的身份标识。
+        request: 获取官方公钥的请求函数。
+
+    Returns:
+        已通过校验的身份声明。
+
+    Raises:
+        AuthError: 取公钥失败或身份校验未通过。
     """
     reason = "token_format"
     try:
@@ -184,8 +324,8 @@ def _validate_id(token: str, client_id: str, *, nonce: str | None = None,
         # 多接收方或显式带有 azp 时，授权方也必须是本应用，避免串用其他应用的 token。
         reason = "authorized_party"
         audience = claims["aud"]
-        if (((isinstance(audience, list) and len(audience) > 1) or "azp" in claims)
-                and claims.get("azp") != client_id):
+        multiple_audiences = isinstance(audience, list) and len(audience) > 1
+        if (multiple_audiences or "azp" in claims) and claims.get("azp") != client_id:
             raise ValueError("authorized party")
         reason = "subject"
         if not isinstance(claims["sub"], str) or not claims["sub"]:
@@ -199,54 +339,87 @@ def _validate_id(token: str, client_id: str, *, nonce: str | None = None,
             raise ValueError("subject")
         return claims
     except (jwt.PyJWTError, ValueError, TypeError, KeyError) as exc:
-        # 只输出静态原因码，便于排查 audience 等兼容问题；不输出 claims 或原异常文本。
-        for error_type, category in (
-            (jwt.InvalidSignatureError, "signature"),
-            (jwt.ExpiredSignatureError, "expired"),
-            (jwt.ImmatureSignatureError, "not_yet_valid"),
-            (jwt.InvalidAudienceError, "audience"),
-            (jwt.InvalidIssuerError, "issuer"),
-            (jwt.MissingRequiredClaimError, "missing_claim"),
-            (jwt.InvalidIssuedAtError, "issued_at"),
-        ):
-            if isinstance(exc, error_type):
-                reason = category
-                break
-        raise AuthError(f"OpenAI 身份校验失败 [{reason}]，未激活此账号。"
-                        "此错误仅表示本次身份校验未通过，请勿关闭校验后重试。",
-                        code="invalid_identity", diagnostic={"stage": "id_token", "reason": reason}) from None
+        raise _identity_error(exc, reason) from None
 
 
-def _wait_callback(parameters: dict, *, open_browser, timeout: float) -> dict:
-    """启动本机回调服务并等待一次有效授权结果，此阶段尚未证明登录成功。
+def _parse_callback_query(query: str, expected_state: str) -> dict[str, str] | None:
+    """校验回调与本次登录的关联，拒绝可能被不同解析器歧义解释的重复字段。
 
-    parameters 会写入实际监听端口对应的 redirect_uri，随后兑换授权码时复用原值。
-    open_browser 可注入指定浏览器或测试替身；默认选择由 login() 提供。
+    Args:
+        query: 浏览器回调的原始查询字符串。
+        expected_state: 本次发起登录时生成的随机值。
+
+    Returns:
+        每个字段恰好对应一个值的参数表。无效回调返回 None，继续等待。
     """
-    result: dict = {}
+    try:
+        fields = parse_qs(query, keep_blank_values=True, max_num_fields=16)
+    except ValueError:
+        return None
+    if any(len(values) != 1 for values in fields.values()):
+        return None
+    state = fields.get("state")
+    if not state or not state[0].isascii() or not hmac.compare_digest(state[0], expected_state):
+        return None
+    return {key: values[0] for key, values in fields.items()}
+
+
+def _callback_parameters(
+    request: BaseHTTPRequestHandler, expected_state: str, received: bool,
+) -> dict[str, str] | None:
+    """仅解析首次有效的本机回调，拒绝绝对 URL 和端口不匹配的请求。
+
+    Args:
+        request: 本地 HTTP 服务收到的请求。
+        expected_state: 当前登录发起时生成的状态值。
+        received: 是否已接收过有效回调。
+
+    Returns:
+        通过请求来源与状态校验的参数，其他请求返回空值。
+    """
+    parts = urlsplit(request.path)
+    expected_host = f"127.0.0.1:{request.server.server_port}"
+    local_callback = (
+        request.client_address[0] == "127.0.0.1"
+        and request.headers.get("Host") == expected_host
+        and parts.path == "/auth/callback"
+        and not parts.scheme and not parts.netloc and not parts.fragment
+        and len(request.path) < 16384
+    )
+    if not local_callback or received:
+        return None
+    return _parse_callback_query(parts.query, expected_state)
+
+
+def _wait_callback(
+    parameters: dict[str, str], *, open_browser: Callable[[str], bool], timeout: float,
+) -> dict[str, str]:
+    """启动本机回调服务并等待一次有效授权结果，此时尚未验证身份。
+
+    Args:
+        parameters: 授权请求参数，原地写入实际监听端口对应的 redirect_uri 供兑换时复用。
+        open_browser: 打开授权页并报告是否成功的函数。
+        timeout: 等待回调的秒数。
+
+    Returns:
+        包含授权码且匹配本次登录的回调参数。
+
+    Raises:
+        AuthError: 浏览器无法打开、超时、授权被拒绝或回调缺少授权码。
+    """
+    result: dict[str, str] = {}
 
     class Callback(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
+        def log_message(self, *_args: object) -> None:
             pass  # 禁用 HTTP 默认访问日志，防止回调 URL 中的授权码等信息进入日志。
 
-        def do_GET(self):
+        def do_GET(self) -> None:
+            """只接收首次有效的本地回调，拒绝绝对 URL 或不同端口的请求。"""
             self.connection.settimeout(2)
-            parts = urlsplit(self.path)
-            expected_host = f"127.0.0.1:{self.server.server_port}"
-            # 只接受当前 loopback 地址与固定路径，不允许绝对 URL 或覆盖已收到的结果。
-            valid = (self.client_address[0] == "127.0.0.1" and self.headers.get("Host") == expected_host
-                     and parts.path == "/auth/callback" and not parts.scheme and not parts.netloc
-                     and not parts.fragment and len(self.path) < 16384 and not result)
-            try:
-                query = parse_qs(parts.query, keep_blank_values=True, max_num_fields=16)
-            except ValueError:
-                query = {}
-            state = query.get("state", [])
-            # state 随机值绑定本次请求；重复参数可能被不同解析器解释为不同值，统一拒绝。
-            valid = valid and len(state) == 1 and state[0].isascii() and hmac.compare_digest(state[0], parameters["state"])
-            valid = valid and all(len(items) == 1 for items in query.values())
-            if valid:
-                result.update({key: values[0] for key, values in query.items()})
+            params = _callback_parameters(self, parameters["state"], bool(result))
+            valid = params is not None
+            if params is not None:
+                result.update(params)
             # 浏览器收到 200 只代表回调已接收，身份验证与凭据保存仍由 login() 继续完成。
             body = ("授权回调已收到，SA 将继续校验身份；最终登录结果请查看启动 SA 的终端。"
                     if valid else "无效的授权回调。").encode("utf-8")
@@ -265,12 +438,12 @@ def _wait_callback(parameters: dict, *, open_browser, timeout: float) -> dict:
     class Server(HTTPServer):
         allow_reuse_address = False
 
-        def get_request(self):
+        def get_request(self) -> tuple[socket, tuple[str, int]]:
             connection, address = super().get_request()
             connection.settimeout(2)
             return connection, address
 
-        def handle_error(self, request, client_address):
+        def handle_error(self, request: socket, client_address: tuple[str, int]) -> None:
             pass  # 不把请求和不可信回调数据打印到终端；上层仍会得到超时或授权错误。
 
     # 端口 0 由操作系统分配可用端口；先开始监听，再让浏览器访问授权页。
@@ -295,14 +468,23 @@ def _wait_callback(parameters: dict, *, open_browser, timeout: float) -> dict:
 class SiwcAuth:
     """管理受保护的账号注册记录，串行修改凭据并向调用方提供授权状态。"""
 
-    def __init__(self, root: Path, *, request=None, clock=time.time):
+    def __init__(
+        self, root: Path, *, request: _AuthRequest | None = None, clock: Callable[[], float] = time.time,
+    ) -> None:
         # 网络请求与时间可注入，使回归测试不依赖真实账号，也无需等待令牌自然到期。
         self.store = CredentialStore(root)
         self._request = request or _request
         self._clock = clock
 
-    def _state(self) -> dict:
-        """读取或初始化本地状态并检查结构；调用方必须先持有 store.lock()。"""
+    def _state(self) -> _AuthState:
+        """在凭据锁内读取状态，首次使用时持久化本机身份。
+
+        Returns:
+            核对过注册记录并过滤诊断字段的凭据状态。
+
+        Raises:
+            AuthError: 本机身份、授权版本或注册记录无效。
+        """
         state = self.store.read()
         if state is None:
             # host_id 随首次状态一起持久化；后续登录复用，不能每次启动都生成新主机身份。
@@ -348,11 +530,17 @@ class SiwcAuth:
         return state
 
     @staticmethod
-    def _summary(state: dict) -> dict:
+    def _summary(state: _AuthState) -> AuthStatus:
         """构造不含 token 的本地摘要。
 
         authenticated 只表示本地存在 access token，不证明它未过期、未被远端撤销，
-        也不证明模型可调用；实际取用还须经过 access() 的检查。
+        也不证明模型可调用。实际取用还须经过 access() 的检查。
+
+        Args:
+            state: 在凭据锁内读取的授权状态。
+
+        Returns:
+            当前账号的本地授权摘要。
         """
         record = state["registrations"].get(state.get("active"), {})
         return {"authenticated": bool(record.get("access_token")),
@@ -363,13 +551,26 @@ class SiwcAuth:
                 "registrationId": state.get("active"), "expiresAt": record.get("expires_at"),
                 "authEpoch": state["auth_epoch"]}
 
-    def status(self) -> dict:
-        """查看本地摘要，不请求 OpenAI、不续期；首次调用可能初始化本地元数据。"""
+    def status(self) -> AuthStatus:
+        """查看本地授权状态，不访问网络，首次读取时可能初始化元数据。
+
+        Returns:
+            不含凭据的状态摘要。
+        """
         with self.store.lock():
             return self._summary(self._state())
 
     def check_active(self, registration_id: str, subject: str, authorization_epoch: int | None = None) -> None:
-        """复核 Worker 绑定的账号及授权版本，不刷新 token，也不发起网络请求。"""
+        """复核 Worker 的账号及授权版本，不续期也不请求网络。
+
+        Args:
+            registration_id: 执行开始时绑定的注册标识。
+            subject: 已校验的账号主体。
+            authorization_epoch: 执行开始时的授权版本，省略时仅核对身份及可用性。
+
+        Raises:
+            AuthError: 账号已更换、权限已暂停或版本已发生变化。
+        """
         with self.store.lock():
             state = self._state()
             current = self._summary(state)
@@ -380,9 +581,24 @@ class SiwcAuth:
                     or (authorization_epoch is not None and current["authEpoch"] != authorization_epoch)):
                 raise AuthError("运行期间 SA 授权或账号已改变，已停止使用旧会话。", code="auth_changed")
 
-    def _record(self, response: dict, client: str, *, nonce: str | None = None,
-                previous: dict | None = None) -> dict:
-        """将 token 响应验证并转换为待保存记录；本方法本身不写磁盘。"""
+    def _record(
+        self, response: dict[str, object], client: str, *, nonce: str | None = None,
+        previous: _Registration | None = None,
+    ) -> _Registration:
+        """校验令牌响应并构建新记录，交由调用方在锁内保存。
+
+        Args:
+            response: 授权码兑换或续期响应。
+            client: 当前注册标识。
+            nonce: 首次授权时绑定的随机数。
+            previous: 续期前的已验证记录，首次授权时为空。
+
+        Returns:
+            校验后的账号、令牌和下次允许续期的时间。
+
+        Raises:
+            AuthError: 身份、凭据或有效期无法验证。
+        """
         previous = previous or {}
         if not isinstance(response, dict):
             raise AuthError("OpenAI 授权响应格式无效。", code="invalid_response",
@@ -426,12 +642,25 @@ class SiwcAuth:
                 "scopes": sorted(set(scope.split())), "expires_at": self._clock() + min(expires, 3600),
                 "earliest_refresh_at": earliest, "refresh_pending": False}
 
-    def login(self, open_browser=webbrowser.open, *, timeout: float = 300, new_account: bool = False) -> dict:
+    def login(
+        self, open_browser: Callable[[str], bool] = webbrowser.open, *,
+        timeout: float = 300, new_account: bool = False,
+    ) -> AuthStatus:
         """完成一次用户主动授权；身份校验成功且本地状态未被其他操作改变后才激活账号。
 
         new_account=False 时优先复用当前账号，没有当前账号时复用尚未完成校验的注册 ID。
         pending_registration 只表示官方已签发 client ID，绝不表示账号已验证或已登录。
-        返回的是状态摘要，不能作为真实模型调用成功的证明。
+        Args:
+            open_browser: 在本地打开授权页面的回调。
+            timeout: 等待回调的秒数，最长 600 秒。
+            new_account: 为 True 时发起新的账号注册，不复用当前账号。
+
+        Returns:
+            已激活账号的本地摘要，不代表模型调用已成功。
+
+        Raises:
+            ValueError: 等待时间超出允许范围。
+            AuthError: 授权或身份校验失败，或当前授权状态已改变。
         """
         if not 0 < timeout <= 600:
             raise ValueError("登录等待时间必须大于 0 且不超过 600 秒")
@@ -491,12 +720,47 @@ class SiwcAuth:
                 self.store.write(state)
                 return self._summary(state)
 
+    def _suspend_after_refresh_failure(self, state: _AuthState, record: _Registration, exc: AuthError) -> None:
+        """在凭据锁内保存暂停原因并推进授权版本，只在凭据明确失效时删除令牌。
+
+        Args:
+            state: 当前授权状态，原地更新后写入受保护存储。
+            record: 正在续期的注册记录，与 state 共享同一对象。
+            exc: 续期请求或响应校验抛出的认证错误。
+
+        Raises:
+            AuthError: 无法持久化暂停状态。
+        """
+        # 明确失效时清除可用凭据；其他不确定结果保留记录但暂停使用。
+        reason = "refresh_uncertain"
+        if isinstance(exc, _HttpFailure) and exc.provider_code in TERMINAL_REFRESH:
+            for key in ("access_token", "refresh_token", "id_token"):
+                record.pop(key, None)
+            reason = "auth_required"
+        elif isinstance(exc, _HttpFailure) and exc.provider_code == "invalid_client":
+            reason = "invalid_client"
+        elif exc.code in ("invalid_identity", "invalid_response"):
+            reason = "invalid_response"
+        state["suspended"] = reason
+        diagnostic = safe_diagnostic(exc.diagnostic)
+        if diagnostic:
+            state["suspension_diagnostic"] = diagnostic
+        else:
+            state.pop("suspension_diagnostic", None)
+        state["auth_epoch"] += 1
+        self.store.write(state)
+
     def access(self) -> AccessGrant:
         """为一次 Worker 执行获取可用凭据，必要时在锁内续期。
 
         同一注册的多个 Worker 共用续期结果；refresh token 始终留在认证模块。
         暂停、无订阅权限或刷新结果不明确时直接拒绝，不自动换账号重试。
-        返回值是当时的授权快照；运行时仍须调用 check_active() 感知后续授权变化。
+
+        Returns:
+            当时的授权快照，运行时仍须调用 check_active() 感知后续授权变化。
+
+        Raises:
+            AuthError: 授权不可用或无法安全完成续期。
         """
         with self.store.lock():
             state = self._state()
@@ -529,24 +793,7 @@ class SiwcAuth:
                         "refresh_token": record["refresh_token"], "resource": RESOURCE})
                     replacement = self._record(response, client, previous=record)
                 except AuthError as exc:
-                    # 明确失效时清除可用凭据；其他不确定结果保留记录但暂停使用。
-                    reason = "refresh_uncertain"
-                    if isinstance(exc, _HttpFailure) and exc.provider_code in TERMINAL_REFRESH:
-                        for key in ("access_token", "refresh_token", "id_token"):
-                            record.pop(key, None)
-                        reason = "auth_required"
-                    elif isinstance(exc, _HttpFailure) and exc.provider_code == "invalid_client":
-                        reason = "invalid_client"
-                    elif exc.code in ("invalid_identity", "invalid_response"):
-                        reason = "invalid_response"
-                    state["suspended"] = reason
-                    diagnostic = safe_diagnostic(exc.diagnostic)
-                    if diagnostic:
-                        state["suspension_diagnostic"] = diagnostic
-                    else:
-                        state.pop("suspension_diagnostic", None)
-                    state["auth_epoch"] += 1
-                    self.store.write(state)
+                    self._suspend_after_refresh_failure(state, record, exc)
                     raise _suspension_error(state) from None
                 # 原子保存轮换后的整组凭据；正常续期保持 auth_epoch，不打断原账号任务。
                 state["registrations"][client] = record = replacement
@@ -556,7 +803,11 @@ class SiwcAuth:
             return AccessGrant(record["access_token"], client, record["subject"], state["auth_epoch"])
 
     def suspend(self, reason: str) -> None:
-        """持久化暂停原因并推进授权版本，由运行时观察变化后停止本机执行。"""
+        """在锁内保存暂停原因并推进授权版本，运行时据此停止旧回合。
+
+        Args:
+            reason: 已确认的授权错误类别，未识别的值按需要重新授权处理。
+        """
         if reason not in SUSPENSIONS:
             reason = "auth_required"
         with self.store.lock():
@@ -566,11 +817,21 @@ class SiwcAuth:
             state["auth_epoch"] += 1
             self.store.write(state)
 
-    def resume_after_rate_limit(self, expected_epoch: int) -> dict:
+    def resume_after_rate_limit(self, expected_epoch: int) -> AuthStatus:
         """仅供用户明确确认后调用：解除本地额度暂停，不验证远端额度、不请求或重放任务。
 
-        expected_epoch 绑定用户看到的暂停版本，避免迟到确认覆盖后来的退出、重登或拒绝。
-        过期凭据仍由下一次正常 access() 处理；这里不刷新、不改变账号或授权范围。
+        过期凭据仍由下一次正常 access() 处理。
+
+        Args:
+            expected_epoch: 用户确认时对应的授权版本。
+
+        Returns:
+            已解除本地暂停的账号摘要。
+
+        Raises:
+            TypeError: 版本号不是整数。
+            ValueError: 版本号为负数。
+            AuthError: 版本已变更或账号不具备恢复条件。
         """
         if isinstance(expected_epoch, bool) or not isinstance(expected_epoch, int):
             raise TypeError("expected_epoch 必须是整数")
@@ -595,11 +856,14 @@ class SiwcAuth:
             self.store.write(state)
             return self._summary(state)
 
-    def logout(self) -> dict:
-        """先禁止本地继续使用，再尝试远端撤销；远端请求失败也清除本地 token。
+    def logout(self) -> _LogoutStatus:
+        """先暂停本地授权，再尝试远端撤销。未能确认远端撤销时仍清除本地令牌。
 
-        本函数持有凭据锁，其他进程需等锁释放后才能读取新状态；
-        本地退出不代表远端撤销已确认，也不能撤回已经发送的模型请求。
+        Returns:
+            退出后的账号摘要、远端撤销确认标记和提示信息。
+
+        Raises:
+            AuthError: 受保护存储不可用。
         """
         with self.store.lock():
             state = self._state()

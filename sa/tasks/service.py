@@ -1,4 +1,4 @@
-"""Task ownership and durable input delivery."""
+"""任务受理、分派、输入投递和中断恢复。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import threading
 import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from time import monotonic
 
 from ..db import verification_dao as verification_records
@@ -17,20 +18,21 @@ from ..db.conversation_dao import ConversationDAO
 from ..db.delivery_dao import DeliveryDAO
 from ..db.event_dao import EventDAO
 from ..db.issue_dao import IssueDAO
-from ..db.permission_dao import PermissionDAO
+from ..db.permission_dao import PermissionBatch, PermissionDAO
 from ..db.store import Store, identifier, now
 from ..db.task_dao import TaskDAO
-from ..db.task_views import build_task_view, iter_task_views
+from ..db.task_views import TaskView, build_task_view, iter_task_views
 from ..db.verification_schema import is_verification_locked
 from ..db.workspace_dao import WorkspaceDAO
 from ..errors import BackendError
-from ..observability import safe_emit
+from ..observability import TraceSink, safe_emit
 from ..repositories import RepositoryCatalog
 from ..routing.router import Router, RoutingDecision
 from ..sources.coding.inbox import approval_event
 from ..sources.trigger import Trigger
 from ..workers.catalog import DEFAULT_WORKER_TYPE_ID, WorkerTypeCatalog
-from ..workers.runtime import DeliveryUncertain, WorkerOutput
+from ..workers.permissions import PermissionResult
+from ..workers.runtime import DeliveryUncertain, WorkerInput, WorkerOutput
 from ..workers.tools import WorkerIdentity
 from ..workers.worker import Workers
 from .materials import LocalImage, TaskMaterials
@@ -42,7 +44,7 @@ from .workspaces import PREPARE, TaskWorkspaces
 @dataclass(frozen=True)
 class Run:
     id: str
-    task: dict
+    task: TaskView
     event: Trigger
     text: str
 
@@ -68,6 +70,40 @@ def _get_accepted_task_id(db: sqlite3.Connection, trigger: Trigger) -> str | Non
     return old["task_id"]
 
 
+def _build_worker_input(view: TaskView) -> WorkerInput:
+    """按执行契约摘取当前任务字段，不向 Runtime 传递工作台历史和操作记录。
+
+    Args:
+        view: 已按当前仓库配置补充有效权限和申请进度的任务视图。
+
+    Returns:
+        供执行或只读核对的输入。执行前单独加载最新材料，恢复时无需重新下载。
+
+    Raises:
+        BackendError: 任务缺少可核对的委派身份。
+    """
+    binding = WorkerIdentity.from_task(view).as_binding()
+    return {
+        **binding,
+        "workerTypeId": view["workerTypeId"],
+        "workerConfigId": view.get("workerConfigId"),
+        "runId": view["runId"],
+        "threadId": view["threadId"],
+        "issue": view["issue"],
+        "title": view["title"],
+        "description": view["description"],
+        "instruction": view["instruction"],
+        "labels": view["labels"],
+        "workspaceKind": view["workspaceKind"],
+        "repositoryCatalog": view.get("repositoryCatalog", []),
+        "repositoryRequests": view.get("repositoryRequests", []),
+        "permissions": [
+            {"repositoryId": item["repositoryId"], "read": item["read"], "write": item["write"]}
+            for item in view["permissions"]
+        ],
+    }
+
+
 def _get_block_reason(db: sqlite3.Connection, instance: str, issue: str, initial: bool = False) -> str | None:
     """查询指定 BUG 的任务阻塞原因。
 
@@ -87,10 +123,36 @@ def _get_block_reason(db: sqlite3.Connection, instance: str, issue: str, initial
     return check_block_reason(status.in_scope, status.closed, initial)
 
 
+def _is_delivery_uncertain(error: Exception, delivery: sqlite3.Row) -> bool:
+    """判断失败后能否排除 Worker 已收到输入的可能。
+
+    Args:
+        error: 本次材料准备、执行或输出校验抛出的异常。
+        delivery: 同一事务内读取的当前尝试的原生会话和回合记录。
+
+    Returns:
+        可能已送达时返回 True，必须先核对原回合，不能直接重发。
+    """
+    if isinstance(error, DeliveryUncertain) or delivery["native_turn"] is not None:
+        return True
+    # 后端可明确报告发送前失败。内部异常在会话已登记后无法提供相同保证。
+    return not isinstance(error, BackendError) and delivery["native_session"] is not None
+
+
 class TaskService:
     def __init__(self, store: Store, router: Router, workers: Workers,
-                 repositories: RepositoryCatalog | None = None, *, trace=None,
-                 get_worker_types: Callable[[], WorkerTypeCatalog] = WorkerTypeCatalog.codex):
+                 repositories: RepositoryCatalog | None = None, *, trace: TraceSink | None = None,
+                 get_worker_types: Callable[[], WorkerTypeCatalog] = WorkerTypeCatalog.codex) -> None:
+        """装配任务受理、权限、材料和投递依赖，路由线程由调度器启动。
+
+        Args:
+            store: 持久化任务和事件的本地存储。
+            router: 未单独配置信源路由时使用的分派器。
+            workers: 按委派身份持有执行实例的注册表。
+            repositories: 本机授权仓库目录，未启用仓库能力时为空。
+            trace: 可选的执行事件观察器。
+            get_worker_types: 事务外读取当前可用的 Worker 类型。
+        """
         self.store = store
         self.trace = trace
         self.timing = TaskTiming()
@@ -101,7 +163,7 @@ class TaskService:
         self.workspaces = TaskWorkspaces(store, repositories)
         self.verification = None
         self.materials = TaskMaterials(store)
-        # The routing thread owns dispatch order; producers only persist inputs and signal it.
+        # 受理方只负责保存输入并唤醒路由线程，分派顺序由路由线程控制。
         self.route_ready = threading.Event()
 
     def sync_issue_status(self, source_instance: str, issue: str, in_scope: bool, closed: bool) -> None:
@@ -124,7 +186,7 @@ class TaskService:
                 TaskDAO.hold_by_issue(db, source_instance, issue, reason)
         self.timing.observe_issue(self.store, self.trace, source_instance, issue)
 
-    def list_tasks(self) -> list[dict]:
+    def list_tasks(self) -> list[TaskView]:
         """列出所有任务，并为每个任务补充 Worker 执行上下文。
 
         Returns:
@@ -147,6 +209,16 @@ class TaskService:
         return tasks
 
     def apply_repository_decision(self, task_id: str, question: str, decision: str) -> None:
+        """按问题提交仓库决定，事务提交后只为发生变化的决定记录事件。
+
+        Args:
+            task_id: 仓库申请所属任务。
+            question: 待答复的申请问题编号。
+            decision: 本人通过工作台提交的决定。
+
+        Raises:
+            ValueError: 申请已失效或决定不符合当前授权范围。
+        """
         with self.store.transaction() as db:
             before = WorkspaceDAO.get_request_decision(db, task_id, question)
             self.workspaces.decide(db, task_id, question, decision)
@@ -156,6 +228,19 @@ class TaskService:
             self.timing.observe(self.store, self.trace, task_id, reason="repository_decision")
 
     def accept(self, trigger: Trigger, *, editing: object = None, uploads: list[LocalImage] | None = None) -> str:
+        """接收事件，将新任务或回复及其材料保存在同一事务中。
+
+        Args:
+            trigger: 带来源标识的事件。
+            editing: 本地回复携带的编辑计时信息。
+            uploads: 本地用户提交的图片。
+
+        Returns:
+            新建或已接收过的任务 ID。
+
+        Raises:
+            ValueError: 事件无效或相同标识对应不同内容。
+        """
         received_at = now()
         if not all(isinstance(v, str) and v.strip() for v in
                    (trigger.source, trigger.source_instance, trigger.event_id, trigger.thread_id,
@@ -169,7 +254,9 @@ class TaskService:
                 raise ValueError("图片上传只接受本地任务回复")
             trigger = replace(trigger, attachments=self.materials.upload_refs(uploads))
         is_reply = is_local and bool(trigger.reply_to)
-        kind = "reply" if is_reply else "input" if is_local else "accepted"
+        kind = "accepted"
+        if is_local:
+            kind = "reply" if is_reply else "input"
         worker_input = trigger.content
         if trigger.workspace_kind not in (None, "clone", "worktree") or trigger.merge_mode not in ("review", "auto"):
             raise ValueError("工作区模式或 MR 交付方式无效")
@@ -191,25 +278,7 @@ class TaskService:
                     worker_input = self._build_permission_reply_input(db, trigger, task_id)
                 priority = 1
             else:
-                if trigger.task_id or trigger.reply_to:
-                    raise ValueError("外部指令须由 Router 确定归属")
-                worker_type_id = worker_types.ensure_available(trigger.worker_type_id)
-                worker_type = worker_types.get(worker_type_id)
-                task_id = identifier()
-                blocked = _get_block_reason(db, trigger.source_instance, trigger.issue, initial=True)
-                if trigger.source == "coding" and trigger.event_id == approval_event(trigger.issue):
-                    visible = IssueDAO.is_visible_in_inbox(db, trigger.source_instance, trigger.issue)
-                    if blocked or not visible:
-                        raise ValueError(blocked or "缺陷已离开当前监听范围，请刷新后查看")
-                TaskDAO.create(db, task_id, trigger, worker_type_id=worker_type_id,
-                               worker_type_name=worker_type.name, worker_config_id=worker_type.config_id,
-                               stage="skipped" if blocked else "route",
-                               status="paused" if blocked else "queued", error=blocked)
-                if trigger.criteria_draft:
-                    if not isinstance(trigger.criteria_draft, str):
-                        raise ValueError("验收条件应为每行一条的文本")
-                    items = [{"description": line.strip()} for line in trigger.criteria_draft.splitlines() if line.strip()]
-                    verification_records.save_criteria_draft(db, task_id, items)
+                task_id = self._create_incoming_task(db, trigger, worker_types)
                 priority = 0
             if uploads:
                 keys = self.materials.add_uploads(db, task_id, trigger.attachments, uploads)
@@ -232,9 +301,56 @@ class TaskService:
         return task_id
 
     @staticmethod
+    def _create_incoming_task(db: sqlite3.Connection, trigger: Trigger, worker_types: WorkerTypeCatalog) -> str:
+        """检查新任务的来源和监听范围，在路由前保存验收草稿。
+
+        Args:
+            db: 接收事件的事务。
+            trigger: 尚未归属已有任务的指令。
+            worker_types: 当前可用的 Worker 目录。
+
+        Returns:
+            新建的任务 ID。
+
+        Raises:
+            ValueError: 来源指定了归属、缺陷不可见或验收条件格式无效。
+        """
+        if trigger.task_id or trigger.reply_to:
+            raise ValueError("外部指令须由 Router 确定归属")
+        worker_type_id = worker_types.ensure_available(trigger.worker_type_id)
+        worker_type = worker_types.get(worker_type_id)
+        task_id = identifier()
+        blocked = _get_block_reason(db, trigger.source_instance, trigger.issue, initial=True)
+        if trigger.source == "coding" and trigger.event_id == approval_event(trigger.issue):
+            visible = IssueDAO.is_visible_in_inbox(db, trigger.source_instance, trigger.issue)
+            if blocked or not visible:
+                raise ValueError(blocked or "缺陷已离开当前监听范围，请刷新后查看")
+        TaskDAO.create(db, task_id, trigger, worker_type_id=worker_type_id,
+                       worker_type_name=worker_type.name, worker_config_id=worker_type.config_id,
+                       stage="skipped" if blocked else "route",
+                       status="paused" if blocked else "queued", error=blocked)
+        if trigger.criteria_draft:
+            if not isinstance(trigger.criteria_draft, str):
+                raise ValueError("验收条件应为每行一条的文本")
+            items = [{"description": line.strip()} for line in trigger.criteria_draft.splitlines() if line.strip()]
+            verification_records.save_criteria_draft(db, task_id, items)
+        return task_id
+
+    @staticmethod
     def _build_permission_reply_input(db: sqlite3.Connection, trigger: Trigger, task_id: str) -> str:
-        # The permission interpreter runs outside the execution session.
-        # A reply to its question must carry the instruction it held back.
+        """将权限澄清与尚未传给执行会话的原指令关联，普通问题直接使用答复。
+
+        Args:
+            db: 受理答复的事务。
+            trigger: 本人提交的答复事件。
+            task_id: 已核对的任务编号。
+
+        Returns:
+            待投递给执行会话的完整正文。
+
+        Raises:
+            ValueError: 无法还原被权限澄清暂时拦下的指令。
+        """
         question = PermissionDAO.get_applied_question(db, task_id, trigger.reply_to)
         if question is None:
             return trigger.content
@@ -247,6 +363,18 @@ class TaskService:
 
     @staticmethod
     def _follow_up(db: sqlite3.Connection, trigger: Trigger) -> str:
+        """复核会话、验证占用和工单状态，将可继续的原任务重新排队。
+
+        Args:
+            db: 受理后续指令的事务。
+            trigger: 关联原任务的本地指令。
+
+        Returns:
+            已重新排队的任务 ID。
+
+        Raises:
+            ValueError: 任务不可继续、已进入验证或工单受阻。
+        """
         task_id = trigger.task_id
         if not task_id:
             raise ValueError("请在原任务内发送后续指令")
@@ -263,6 +391,18 @@ class TaskService:
 
     @staticmethod
     def _reply(db: sqlite3.Connection, trigger: Trigger) -> str:
+        """核对答复与待处理问题的绑定，按原阶段恢复路由或执行。
+
+        Args:
+            db: 受理该答复的事务。
+            trigger: 带任务和原问题编号的本地答复。
+
+        Returns:
+            已接受答复的任务 ID。
+
+        Raises:
+            ValueError: 问题已变化或必须通过专用仓库审批入口处理。
+        """
         task_id = trigger.task_id
         if not task_id or not trigger.reply_to:
             raise ValueError("答复必须关联任务和原问题")
@@ -322,10 +462,35 @@ class TaskService:
                       data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)})
             self.timing.observe(self.store, self.trace, task_id, reason="router_failed")
             return True
-        target = task_id
+        reply = (routed_event["source_instance"], routed_event["event_id"]) if len(events) > 1 else None
+        target, applied, decision = self._apply_routing(
+            task_id, decision, request.content, reply, explicit_worker=original.worker_type_id is not None,
+        )
+        safe_emit(self.trace, "router.completed", component="router", task_id=task_id, run_id=routing_id,
+                  data={"decision": asdict(decision), "applied": applied, "targetTaskId": target,
+                        "durationMs": round((monotonic() - started) * 1000)})
+        self.timing.observe(self.store, self.trace, target, reason="router_completed")
+        return True
+
+    def _apply_routing(
+        self, task_id: str, decision: RoutingDecision, content: str, reply: tuple[str, str] | None,
+        *, explicit_worker: bool,
+    ) -> tuple[str, bool, RoutingDecision]:
+        """在路由返回后重新核对任务状态，再等待澄清、合并输入或分配 Worker。
+
+        Args:
+            task_id: 等待分派的任务。
+            decision: 已检查过候选范围的路由决定。
+            content: 包含原指令和澄清答复的完整输入。
+            reply: 澄清事件的信源实例和事件编号，首次分派时为空。
+            explicit_worker: 创建请求是否显式指定了执行类型。
+
+        Returns:
+            最终归属的任务 ID，是否已应用及最终路由决定。
+        """
         with self.store.transaction() as db:
             row = TaskDAO.get_by_id(db, task_id)
-            if decision.action == "existing" and original.worker_type_id is not None:
+            if decision.action == "existing" and explicit_worker:
                 existing = TaskDAO.get_by_id(db, decision.task_id)
                 different_type = existing["worker_type_id"] != row["worker_type_id"]
                 different_config = (existing["worker_config_id"] is not None and row["worker_config_id"] is not None
@@ -340,28 +505,19 @@ class TaskService:
                         "如需沿用原类型，请在已有任务中补充指令。",
                     )
             if row["status"] != "queued":
-                applied = False
-            elif decision.action == "clarify":
-                applied = True
+                return task_id, False, decision
+            if decision.action == "clarify":
                 question = self.store.add_message(db, task_id, "assistant", decision.summary)
                 TaskDAO.wait_for_clarification(db, task_id, question)
-            else:
-                applied = True
-                # The clarification and the original instruction are delivered in a single Turn.
-                if len(events) > 1:
-                    EventDAO.consolidate_clarification(
-                        db, task_id, routed_event["source_instance"], routed_event["event_id"], request.content
-                    )
-                if decision.action == "existing":
-                    target = decision.task_id
-                    self._merge_input(db, task_id, target)
-                else:
-                    TaskDAO.assign_worker(db, target, worker_id=identifier(), assignment_id=identifier())
-        safe_emit(self.trace, "router.completed", component="router", task_id=task_id, run_id=routing_id,
-                  data={"decision": asdict(decision), "applied": applied, "targetTaskId": target,
-                        "durationMs": round((monotonic() - started) * 1000)})
-        self.timing.observe(self.store, self.trace, target, reason="router_completed")
-        return True
+                return task_id, True, decision
+            if reply is not None:
+                source, event_id = reply
+                EventDAO.consolidate_clarification(db, task_id, source, event_id, content)
+            if decision.action == "existing":
+                self._merge_input(db, task_id, decision.task_id)
+                return decision.task_id, True, decision
+            TaskDAO.assign_worker(db, task_id, worker_id=identifier(), assignment_id=identifier())
+            return task_id, True, decision
 
     @staticmethod
     def _merge_input(db: sqlite3.Connection, draft: str, target: str) -> None:
@@ -395,6 +551,17 @@ class TaskService:
         TaskDAO.requeue_after_merge(db, target)
 
     def retry(self, task_id: str) -> str:
+        """仅对明确失败的任务重新排队，路由阶段同时唤醒 Router。
+
+        Args:
+            task_id: 请求重试的任务。
+
+        Returns:
+            已重新排队的任务 ID。
+
+        Raises:
+            ValueError: 任务不存在或上次投递尚未确认失败。
+        """
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
             if not task or task["status"] != "failed":
@@ -407,6 +574,18 @@ class TaskService:
         return task_id
 
     def reconcile(self, task_id: str) -> bool:
+        """优先核对权限批次，再只读查询执行回合，写入前复核任务归属。
+
+        Args:
+            task_id: 需要核对未知结果的任务。
+
+        Returns:
+            原投递已确认且结果已落库时为 True，无法确认时不会重新发送。
+
+        Raises:
+            ValueError: 任务不存在。
+            BackendError: 绑定身份或后端输出无效。
+        """
         permission_result = self._reconcile_permissions(task_id)
         if permission_result is not None:
             return permission_result
@@ -426,7 +605,8 @@ class TaskService:
         if receipt is not None:
             output = WorkerOutput(**json.loads(receipt))
         elif event["native_turn"]:
-            output = self.workers.get(snapshot).recover(snapshot, event["native_session"], event["native_turn"])
+            worker_input = _build_worker_input(snapshot)
+            output = self.workers.get(worker_input).recover(worker_input, event["native_session"], event["native_turn"])
         else:
             return False
         if output is None:
@@ -458,16 +638,36 @@ class TaskService:
         return True
 
     def retry_interrupted(self, task_id: str, expected_turn_id: str) -> str:
-        """Continue only after the caller obtains an explicit user retry decision.
+        """仅在本人确认后继续中断回合，保留旧投递，用内部事件避免重复解释权限。
 
-        This is deliberately separate from reconcile and the scheduler. Preserve
-        the old attempt and use an internal input so interpreted permissions are
-        neither replayed nor expanded.
+        Args:
+            task_id: 待继续的任务。
+            expected_turn_id: 本人明确选择继续的原生回合标识。
+
+        Returns:
+            已重新排队的任务 ID。
+
+        Raises:
+            ValueError: 回合不匹配、已有副作用或核对期间任务和权限发生变化。
+            BackendError: 后端无法确认原回合仅包含用户输入。
         """
         if not isinstance(expected_turn_id, str) or not expected_turn_id.strip():
             raise ValueError("必须指定本人确认继续的原生回合 ID")
 
-        def capture_retry_snapshot(db: sqlite3.Connection) -> tuple[sqlite3.Row, sqlite3.Row, dict, dict]:
+        def capture_retry_snapshot(
+            db: sqlite3.Connection,
+        ) -> tuple[sqlite3.Row, sqlite3.Row, TaskView, dict[str, object]]:
+            """核对重发前提并保留两次事务之间必须保持不变的业务记录。
+
+            Args:
+                db: 读取重试依据的当前事务。
+
+            Returns:
+                任务、唯一待核对事件、工作台视图和用于比较的快照。
+
+            Raises:
+                ValueError: 任务不可继续或原回合已有操作和权限变更。
+            """
             task = TaskDAO.get_by_id(db, task_id)
             if (not task or task["status"] != "uncertain" or task["stage"] != "work"
                     or task["run_id"] is not None or not task["worker_id"] or not task["assignment_id"]
@@ -495,7 +695,9 @@ class TaskService:
 
         with self.store.transaction() as db:
             _, event, view, before = capture_retry_snapshot(db)
-        if self.workers.get(view).confirm_interrupted(view, event["native_session"], expected_turn_id) is not True:
+        worker_input = _build_worker_input(view)
+        worker = self.workers.get(worker_input)
+        if worker.confirm_interrupted(worker_input, event["native_session"], expected_turn_id) is not True:
             raise BackendError("原回合尚未确认中断、历史不完整或已有执行内容，不能重新发送")
         with self.store.transaction() as db:
             task, event, _, current = capture_retry_snapshot(db)
@@ -509,6 +711,14 @@ class TaskService:
         return task_id
 
     def _reconcile_permissions(self, task_id: str) -> bool | None:
+        """在事务外只读核对权限回合，重新检查批次状态后才应用结果。
+
+        Args:
+            task_id: 可能存在未知权限投递的任务。
+
+        Returns:
+            成功处理时为 True，仍无法确认时为 False，没有待核对的权限批次时为 None。
+        """
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
             if not task or task["status"] != "uncertain":
@@ -542,12 +752,25 @@ class TaskService:
             EventDAO.set_run_state(db, task_id, batch["run_id"], "done" if question else "ready",
                                    expected="uncertain")
             reason = task["hold_reason"] or _get_block_reason(db, task["source_instance"], task["issue"])
-            status = "paused" if reason else ("waiting" if question else "queued")
+            if reason:
+                status = "paused"
+            elif question:
+                status = "waiting"
+            else:
+                status = "queued"
             TaskDAO.apply_run_result(db, task_id, status=status, question_id=question, error=reason)
         self.timing.observe(self.store, self.trace, task_id, reason="permissions_reconciled")
         return True
 
     def claim(self, allow_new: bool) -> Run | None:
+        """在同一事务中领取事件和任务，提交后才记录排队结束时间。
+
+        Args:
+            allow_new: 为 False 时只领取高优先级续聊事件。
+
+        Returns:
+            包含任务快照、原事件和投递正文的尝试，队列没有可领取事件时为 None。
+        """
         with self.store.transaction() as db:
             event = EventDAO.get_next_ready(db, allow_new)
             if not event:
@@ -567,6 +790,11 @@ class TaskService:
         return run
 
     def execute(self, run: Run) -> None:
+        """执行已领取的任务，所有退出分支均观察最终状态。
+
+        Args:
+            run: 当前运行，权限变更时会原地刷新其中的工作区信息。
+        """
         try:
             self._execute(run)
         finally:
@@ -574,78 +802,133 @@ class TaskService:
             self.timing.observe(self.store, self.trace, run.task["id"], reason="execution_returned")
 
     def _execute(self, run: Run) -> None:
+        """先解决授权和工作区准备，再执行并提交当前回合。
+
+        Args:
+            run: 已领取的尝试，权限解释可能刷新其中的任务视图。
+        """
         if not self.resolve_permissions(run):
             return
         if run.event.source_instance == PREPARE:
             self.workspaces.prepare(run)
             return
-        task_id = run.task["id"]
-
-        def save_session(session_id: str, native_turn_id: str | None = None) -> None:
-            if not isinstance(session_id, str) or not session_id.strip():
-                raise BackendError("未取得有效 Worker 会话标识")
-            if native_turn_id is not None and (not isinstance(native_turn_id, str) or not native_turn_id.strip()):
-                raise DeliveryUncertain("原生回合标识无法核对")
-            with self.store.transaction() as db:
-                row = TaskDAO.get_by_id(db, task_id)
-                if row["session_id"] and row["session_id"] != session_id:
-                    raise BackendError("返回的 Worker 会话与原任务不一致")
-                if row["run_id"] != run.id or (native_turn_id is None and row["status"] != "running"):
-                    raise BackendError("任务已暂停，停止投递")
-                TaskDAO.save_session(db, task_id, session_id)
-                EventDAO.save_session(db, task_id, run.id, session_id, native_turn_id)
-            safe_emit(self.trace, "worker.session", component="worker", task_id=task_id,
-                      run_id=run.id, session_id=session_id, turn_id=native_turn_id)
 
         try:
-            self.materials.prepare(task_id)
-            manifest, images = self.materials.worker_input(task_id)
-            run.task["attachments"], run.task["inputImages"] = manifest, images
-            worker = self.workers.get(run.task)
-            started = monotonic()
-            safe_emit(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
-                      session_id=run.task.get("threadId"),
-                      data={"text": run.text, "backend": worker.runtime_name,
-                            "assignmentId": run.task.get("assignmentId")})
-            returned = False
-            try:
-                answer = worker.execute(run.task, run.text, save_session)
-                self._validate_output(answer)
-                returned = True
-            finally:
-                # 本地调用已结束不等于模型成功，也不意味着随后结果一定被业务采用。
-                safe_emit(self.trace, "worker.ended", component="worker", task_id=task_id, run_id=run.id,
-                          session_id=run.task.get("threadId"),
-                          data={"durationMs": round((monotonic() - started) * 1000),
-                                "status": "returned" if returned else "error", "boundary": "runtime_call"})
-        except Exception as error:  # noqa: BLE001 - Preserve uncertain delivery for every backend failure.
-            with self.store.transaction() as db:
-                task = TaskDAO.get_run_delivery(db, task_id, run.id)
-                if task is None or task["run_id"] != run.id:
-                    return
-                internal = not isinstance(error, BackendError)
-                uncertain = (isinstance(error, DeliveryUncertain) or task["native_turn"] is not None
-                             or (internal and task["native_session"] is not None))
-                if internal:
-                    frame = traceback.extract_tb(error.__traceback__)[-1]
-                    logging.getLogger(__name__).error(
-                        "Worker %s at %s:%d (%s), task %s",
-                        type(error).__name__, frame.filename, frame.lineno, frame.name, task_id)
-                    detail = "请核对原回合的投递结果" if uncertain else "本轮输入尚未投递"
-                    message = f"Worker 内部错误（{type(error).__name__}），{detail}"
-                else:
-                    message = str(error)
-                if task["status"] != "running" and not uncertain:
-                    EventDAO.set_delivery_state(db, run.event.source_instance, run.event.event_id, "superseded")
-                    TaskDAO.release_run(db, task_id)
-                    return
-                EventDAO.set_delivery_state(db, run.event.source_instance, run.event.event_id,
-                                            "uncertain" if uncertain else "ready")
-                TaskDAO.end_run(db, task_id, status="uncertain" if uncertain else "failed", error=message)
-            safe_emit(self.trace, "worker.failed", component="worker", task_id=task_id, run_id=run.id,
-                      session_id=task["native_session"], turn_id=task["native_turn"],
-                      data={"status": "uncertain" if uncertain else "failed", "error": message})
+            answer = self._run_worker(run)
+        except Exception as error:  # noqa: BLE001 - 所有后端异常都必须核对是否已经投递。
+            self._record_worker_failure(run, error)
             return
+        # Worker 已返回，提交失败不能改记为发送失败。
+        self._commit_worker_output(run, answer)
+
+    def _save_worker_session(self, run: Run, session_id: str, native_turn_id: str | None = None) -> None:
+        """先登记会话，再在收到回执时补记回合 ID。暂停后仍需保留已发送的回执。
+
+        Args:
+            run: 需要绑定会话的执行尝试。
+            session_id: 后端确认的会话。
+            native_turn_id: 已接收输入的原生回合，发送前为空。
+
+        Raises:
+            BackendError: 会话标识无效、与任务不符或已禁止继续投递。
+            DeliveryUncertain: 后端确认的回合标识无效。
+        """
+        task_id = run.task["id"]
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise BackendError("未取得有效 Worker 会话标识")
+        if native_turn_id is not None and (not isinstance(native_turn_id, str) or not native_turn_id.strip()):
+            raise DeliveryUncertain("原生回合标识无法核对")
+        with self.store.transaction() as db:
+            row = TaskDAO.get_by_id(db, task_id)
+            if row["session_id"] and row["session_id"] != session_id:
+                raise BackendError("返回的 Worker 会话与原任务不一致")
+            if row["run_id"] != run.id or (native_turn_id is None and row["status"] != "running"):
+                raise BackendError("任务已暂停，停止投递")
+            TaskDAO.save_session(db, task_id, session_id)
+            EventDAO.save_session(db, task_id, run.id, session_id, native_turn_id)
+        safe_emit(self.trace, "worker.session", component="worker", task_id=task_id,
+                  run_id=run.id, session_id=session_id, turn_id=native_turn_id)
+
+    def _run_worker(self, run: Run) -> WorkerOutput:
+        """在数据库事务外准备材料，单独组装本轮输入并校验返回值。
+
+        Args:
+            run: 已完成权限核对的尝试。
+
+        Returns:
+            仍需检查任务状态后才能发布的 Worker 输出。
+
+        Raises:
+            BackendError: 无法准备输入、执行失败或输出不符合契约。
+        """
+        task_id = run.task["id"]
+        self.materials.prepare(task_id)
+        manifest, images = self.materials.worker_input(task_id)
+        worker_input = _build_worker_input(run.task)
+        worker_input["attachments"] = manifest
+        worker_input["inputImages"] = images
+        worker = self.workers.get(worker_input)
+        save_session = partial(self._save_worker_session, run)
+        started = monotonic()
+        safe_emit(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
+                  session_id=run.task.get("threadId"),
+                  data={"text": run.text, "backend": worker.runtime_name,
+                        "assignmentId": run.task.get("assignmentId")})
+        returned = False
+        try:
+            answer = worker.execute(worker_input, run.text, save_session)
+            self._validate_output(answer)
+            returned = True
+            return answer
+        finally:
+            # 本地调用已结束不等于模型成功，也不意味着随后结果一定被业务采用。
+            safe_emit(self.trace, "worker.ended", component="worker", task_id=task_id, run_id=run.id,
+                      session_id=run.task.get("threadId"),
+                      data={"durationMs": round((monotonic() - started) * 1000),
+                            "status": "returned" if returned else "error", "boundary": "runtime_call"})
+
+    def _record_worker_failure(self, run: Run, error: Exception) -> None:
+        """仅更新当前尝试，区分明确失败、投递不确定和已被取代的输入。
+
+        Args:
+            run: 失败的执行尝试。
+            error: 本次调用抛出的异常，内部异常只记录类型和代码位置。
+        """
+        task_id = run.task["id"]
+        with self.store.transaction() as db:
+            task = TaskDAO.get_run_delivery(db, task_id, run.id)
+            if task is None or task["run_id"] != run.id:
+                return
+            uncertain = _is_delivery_uncertain(error, task)
+            if isinstance(error, BackendError):
+                message = str(error)
+            else:
+                frame = traceback.extract_tb(error.__traceback__)[-1]
+                logging.getLogger(__name__).error(
+                    "Worker %s at %s:%d (%s), task %s",
+                    type(error).__name__, frame.filename, frame.lineno, frame.name, task_id)
+                detail = "请核对原回合的投递结果" if uncertain else "本轮输入尚未投递"
+                message = f"Worker 内部错误（{type(error).__name__}），{detail}"
+            if task["status"] != "running" and not uncertain:
+                EventDAO.set_delivery_state(db, run.event.source_instance, run.event.event_id, "superseded")
+                TaskDAO.release_run(db, task_id)
+                return
+            EventDAO.set_delivery_state(db, run.event.source_instance, run.event.event_id,
+                                        "uncertain" if uncertain else "ready")
+            status = "uncertain" if uncertain else "failed"
+            TaskDAO.end_run(db, task_id, status=status, error=message)
+        safe_emit(self.trace, "worker.failed", component="worker", task_id=task_id, run_id=run.id,
+                  session_id=task["native_session"], turn_id=task["native_turn"],
+                  data={"status": status, "error": message})
+
+    def _commit_worker_output(self, run: Run, answer: WorkerOutput) -> None:
+        """在同一事务内确认投递并复核权限，丢弃已过期的输出。
+
+        Args:
+            run: 已返回的执行尝试。
+            answer: 校验通过的输出。
+        """
+        task_id = run.task["id"]
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
             if task["run_id"] != run.id:
@@ -655,8 +938,7 @@ class TaskService:
                 TaskDAO.release_run(db, task_id)
                 return
             if self.workspaces.permissions.pending(db, task):
-                # A later owner message supersedes this Turn's proposed question or
-                # repository request; never let a stale output restore permission.
+                # 后来的用户指令优先，旧回合的提问或仓库申请不能恢复已收紧的权限。
                 self.store.add_message(db, task_id, "system", "旧回合已结束；先核对新指令的权限意图，再继续任务。")
                 TaskDAO.end_run(db, task_id, status="queued")
                 return
@@ -664,8 +946,45 @@ class TaskService:
         safe_emit(self.trace, "worker.completed", component="worker", task_id=task_id, run_id=run.id,
                   session_id=task["session_id"], data={"output": asdict(answer)})
 
+    def _save_permission_session(
+        self, run: Run, batch_id: str, session_id: str, turn_id: str | None = None,
+    ) -> None:
+        """先绑定权限会话，再记录投递回执，避免暂停后误发或重发。
+
+        Args:
+            run: 权限解析所属的执行。
+            batch_id: 待投递批次。
+            session_id: 独立权限会话。
+            turn_id: 后端确认投递后返回的回合 ID。
+
+        Raises:
+            BackendError: 会话标识错误或任务已暂停。
+            DeliveryUncertain: 投递回执中的回合标识不可用。
+        """
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise BackendError("权限解析缺少有效会话标识")
+        if turn_id is not None and (not isinstance(turn_id, str) or not turn_id.strip()):
+            raise DeliveryUncertain("权限解析回合标识无效")
+        with self.store.transaction() as db:
+            current = PermissionDAO.get_batch(db, batch_id)
+            task = TaskDAO.get_by_id(db, run.task["id"])
+            if current["native_session"] and current["native_session"] != session_id:
+                raise BackendError("权限解析会话不匹配")
+            if task["run_id"] != run.id or (turn_id is None and task["status"] != "running"):
+                raise BackendError("任务已暂停，停止权限解析投递")
+            PermissionDAO.save_batch_session(db, batch_id, session_id, turn_id)
+        safe_emit(self.trace, "permission.session", component="permission_interpreter", task_id=run.task["id"],
+                  run_id=run.id, session_id=session_id, turn_id=turn_id, data={"batchId": batch_id})
+
     def resolve_permissions(self, run: Run) -> bool:
-        """Interpret owner messages in a separate Worker step before any work tools."""
+        """在工作区操作前单独解析用户指令，并处理未确认的投递。
+
+        Args:
+            run: 刚领取的任务执行。
+
+        Returns:
+            当前执行能否继续使用工作区工具。
+        """
         with self.store.transaction() as db:
             row = TaskDAO.get_by_id(db, run.task["id"])
             if row["run_id"] != run.id:
@@ -691,45 +1010,14 @@ class TaskService:
         safe_emit(self.trace, "permission.started", component="permission_interpreter", task_id=run.task["id"],
                   run_id=run.id, data={"batchId": batch["id"], "context": json.loads(batch["context"])})
 
-        def save_permission(session_id: str, turn_id: str | None = None):
-            if not isinstance(session_id, str) or not session_id.strip():
-                raise BackendError("权限解析缺少有效会话标识")
-            if turn_id is not None and (not isinstance(turn_id, str) or not turn_id.strip()):
-                raise DeliveryUncertain("权限解析回合标识无效")
-            with self.store.transaction() as db:
-                current = PermissionDAO.get_batch(db, batch["id"])
-                task = TaskDAO.get_by_id(db, run.task["id"])
-                if current["native_session"] and current["native_session"] != session_id:
-                    raise BackendError("权限解析会话不匹配")
-                if task["run_id"] != run.id or (turn_id is None and task["status"] != "running"):
-                    raise BackendError("任务已暂停，停止权限解析投递")
-                PermissionDAO.save_batch_session(db, batch["id"], session_id, turn_id)
-            safe_emit(self.trace, "permission.session", component="permission_interpreter", task_id=run.task["id"],
-                      run_id=run.id, session_id=session_id, turn_id=turn_id, data={"batchId": batch["id"]})
+        save_permission = partial(self._save_permission_session, run, batch["id"])
         try:
+            # 解析回合使用独立身份，既不接收 BUG 描述，也不继承执行会话及历史。
             interpreter = self.workers.get(run.task).interpret_permissions
-            # The execution session/history and BUG description are intentionally
-            # absent from context. The runtime only uses task for identity binding.
             value = interpreter(run.task, json.loads(batch["context"]), save_permission)
             completed = True
-            with self.store.transaction() as db:
-                row = TaskDAO.get_by_id(db, run.task["id"])
-                if row["run_id"] != run.id:
-                    raise BackendError("权限解析对应的任务执行已改变")
-                question = self.workspaces.permissions.apply(db, row, batch, value)
-                pending = self.workspaces.permissions.pending(db, row)
-                reason = row["hold_reason"] or _get_block_reason(db, row["source_instance"], row["issue"])
-                if question or pending or reason or row["status"] != "running":
-                    EventDAO.set_run_state(db, row["id"], run.id, "done" if question else "ready")
-                    paused = reason or row["status"] == "paused"
-                    status = "paused" if paused else ("waiting" if question else "queued")
-                    TaskDAO.apply_run_result(db, row["id"], status=status, question_id=question, error=reason)
-                    proceed = False
-                else:
-                    run.task.update(build_task_view(db, row))
-                    self.workspaces.worker_context(row, run.task, db)
-                    proceed = True
-            # Report applied permissions only after the business transaction commits.
+            proceed, question = self._apply_permissions(run, batch, value)
+            # 业务事务提交后才报告权限应用结果。
             safe_emit(self.trace, "permission.completed", component="permission_interpreter",
                       task_id=run.task["id"], run_id=run.id,
                       data={"batchId": batch["id"], "result": value, "questionId": question})
@@ -756,8 +1044,50 @@ class TaskService:
                       run_id=run.id, data={"batchId": batch["id"], "error": detail, "uncertain": uncertain})
             return False
 
+    def _apply_permissions(
+        self, run: Run, batch: PermissionBatch, value: PermissionResult,
+    ) -> tuple[bool, str | None]:
+        """在同一事务应用授权并判断本次执行能否继续。
+
+        Args:
+            run: 已领取的任务执行。
+            batch: 交给 Worker 解析的原始批次。
+            value: 需要结合最新任务状态复核的解析结果。
+
+        Returns:
+            是否继续当前执行，以及需要用户回答的问题 ID。
+
+        Raises:
+            BackendError: 解析期间原执行已被替换。
+            ValueError: 权限结果或仓库配置未通过校验。
+        """
+        with self.store.transaction() as db:
+            row = TaskDAO.get_by_id(db, run.task["id"])
+            if row["run_id"] != run.id:
+                raise BackendError("权限解析对应的任务执行已改变")
+            question = self.workspaces.permissions.apply(db, row, batch, value)
+            pending = self.workspaces.permissions.pending(db, row)
+            reason = row["hold_reason"] or _get_block_reason(db, row["source_instance"], row["issue"])
+            if question or pending or reason or row["status"] != "running":
+                EventDAO.set_run_state(db, row["id"], run.id, "done" if question else "ready")
+                paused = reason or row["status"] == "paused"
+                status = "paused" if paused else ("waiting" if question else "queued")
+                TaskDAO.apply_run_result(db, row["id"], status=status, question_id=question, error=reason)
+                return False, question
+            run.task.update(build_task_view(db, row))
+            self.workspaces.worker_context(row, run.task, db)
+            return True, None
+
     @staticmethod
     def _validate_output(output: WorkerOutput) -> None:
+        """检查回合输出及仓库申请字段，不合规时保留投递记录供核对。
+
+        Args:
+            output: 后端已结束的回合结果。
+
+        Raises:
+            DeliveryUncertain: 回合可能已执行，但输出不能安全发布。
+        """
         if (not isinstance(output, WorkerOutput) or output.kind not in ("question", "result", "repository_request")
                 or not isinstance(output.text, str) or not output.text.strip()):
             raise DeliveryUncertain("Worker 已执行，但返回内容无法确认为问题或结果")
@@ -767,6 +1097,13 @@ class TaskService:
             raise DeliveryUncertain("Worker 的仓库请求缺少有效仓库标识或原因过长")
 
     def _publish_output(self, db: sqlite3.Connection, task_id: str, answer: WorkerOutput) -> None:
+        """在同一事务中提交仓库申请或助手消息，并根据问题和剩余输入决定后续状态。
+
+        Args:
+            db: 原运行归属已复核的提交事务。
+            task_id: 接收回合结果的任务。
+            answer: 已校验的 Worker 输出。
+        """
         if answer.kind == "repository_request":
             self.workspaces.request(db, task_id, answer.repository_id, answer.text, answer.access)
             WorkspaceDAO.complete_request_operations(db, task_id, now())

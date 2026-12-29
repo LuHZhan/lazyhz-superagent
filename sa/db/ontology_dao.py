@@ -4,6 +4,7 @@ import hashlib
 import json
 from sqlite3 import Connection
 
+from ..ontology.versions import Definition
 from .store import now
 
 
@@ -25,7 +26,7 @@ def list_versions(db: Connection, scope: str) -> dict[str, int]:
     return {row["screen"]: row["version"] for row in rows}
 
 
-def read_version(db: Connection, scope: str, screen: str, version: int) -> tuple[str, dict]:
+def read_version(db: Connection, scope: str, screen: str, version: int) -> tuple[str, Definition]:
     """读取固定版本并核对摘要，不在读取过程中换到更新的版本。
 
     Args:
@@ -51,7 +52,7 @@ def read_version(db: Connection, scope: str, screen: str, version: int) -> tuple
 
 
 def publish_page(
-    db: Connection, scope: str, page: dict, previous: int | None, commit_id: str, attempt: str,
+    db: Connection, scope: str, page: Definition, previous: int | None, commit_id: str, attempt: str,
 ) -> int:
     """按建模时看到的基线追加页面，内容相同的并发结果直接复用。
 

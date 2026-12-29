@@ -61,17 +61,25 @@ class TaskMaterialsTests(unittest.TestCase):
             content="分析图片", description="![图片](/private/image/1)",
             attachments=[reference()] if attachments is None else attachments))
 
-    def test_ingress_is_immediate_and_worker_receives_bytes_not_credentials(self):
+    def test_ingress_is_immediate_and_worker_receives_bytes_not_credentials(self) -> None:
+        """只有本轮 Worker 输入携带图片字节，已领取的任务仍保留原始附件视图。"""
         task_id = self.accept()
         self.loader.assert_not_called()
         before = self.service.list_tasks()[0]
         self.assertEqual(before["attachments"][0]["status"], "pending")
         self.assertNotIn("sourceUrl", json.dumps(before))
         self.service.route_next()
-        self.service.execute(self.service.claim(True))
+        run = self.service.claim(True)
+        self.assertIsNotNone(run)
+        original_attachments = run.task.get("attachments")
+        self.service.execute(run)
+        self.assertNotIn("inputImages", run.task)
+        self.assertEqual(run.task.get("attachments"), original_attachments)
         supplied = self.runtime.calls[0]
         self.assertEqual(supplied["inputImages"][0]["data"], PNG)
         self.assertNotIn("url", supplied["attachments"][0])
+        for field in ("messages", "verification", "workspaceOperations", "repositories", "error"):
+            self.assertNotIn(field, supplied)
         after = self.service.list_tasks()[0]
         self.assertEqual(after["attachments"][0]["status"], "ready")
         self.assertNotIn("inputImages", after)

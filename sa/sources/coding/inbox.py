@@ -1,14 +1,32 @@
 """Reviewable CODING defects and optional instructions from owner comments."""
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 from urllib.parse import quote
 
 from ...db.coding_inbox_dao import CodingInboxDAO
-from ..trigger import Trigger
+from ..trigger import IssueLabel, Trigger
 
 if TYPE_CHECKING:
     from ...db.store import Store
+
+
+class Defect(TypedDict):
+    """信源同步至工作台的缺陷摘要。"""
+
+    issue: str
+    title: str
+    description: str
+    assigneeId: str
+    labels: list[IssueLabel]
+    url: str
+
+
+class DefectView(Defect):
+    closed: bool
+    taskId: str | None
+    draftId: str | None
+    suggestedInstruction: str
 
 
 def approval_event(issue: str) -> str:
@@ -16,10 +34,10 @@ def approval_event(issue: str) -> str:
 
 
 class DefectInbox:
-    def __init__(self, store: "Store"):
+    def __init__(self, store: "Store") -> None:
         self.store = store
 
-    def sync(self, instance: str, defects: list[dict]) -> None:
+    def sync(self, instance: str, defects: list[Defect]) -> None:
         """用本轮同步结果更新可见缺陷。
 
         Args:
@@ -39,7 +57,7 @@ class DefectInbox:
         with self.store.transaction() as db:
             CodingInboxDAO.save_suggestion(db, trigger, created)
 
-    def snapshot(self, instance: str, issue: str | None = None) -> list[dict]:
+    def snapshot(self, instance: str, issue: str | None = None) -> list[DefectView]:
         """组合工作台所需的缺陷、受理状态和指令建议。
 
         Args:

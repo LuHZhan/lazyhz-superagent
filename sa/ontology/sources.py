@@ -1,6 +1,30 @@
 """一次建模使用的来源索引。临时引用和原文只在本次构建期间有效。"""
 
 from dataclasses import dataclass
+from typing import TypedDict
+
+
+class SourceLocation(TypedDict):
+    """可持久化并用源码提交复核的证据位置。"""
+
+    path: str
+    line: int
+    sha256: str
+
+
+class SearchHit(SourceLocation):
+    """本次检索返回的证据及原文片段。"""
+
+    excerpt: str
+
+
+class SourceReference(TypedDict):
+    """建模时展示的临时引用，不暴露内部摘要。"""
+
+    ref: str
+    path: str
+    line: int
+    excerpt: str
 
 
 @dataclass(frozen=True)
@@ -8,7 +32,7 @@ class SourceEvidence:
     """片段供使用方核对语义，只有去重后的文件位置和摘要进入持久化定义。"""
 
     excerpts: tuple[str, ...]
-    locations: list[dict]
+    locations: list[SourceLocation]
 
 
 class SourceIndex:
@@ -16,9 +40,9 @@ class SourceIndex:
 
     def __init__(self) -> None:
         """新建不与其他构建共享的索引。"""
-        self._hits: dict[str, dict] = {}
+        self._hits: dict[str, SearchHit] = {}
 
-    def add_hits(self, hits: list[dict]) -> list[dict]:
+    def add_hits(self, hits: list[SearchHit]) -> list[SourceReference]:
         """登记一次检索的命中，每次调用接续已有编号。
 
         Args:
@@ -27,10 +51,10 @@ class SourceIndex:
         Returns:
             供建模者引用的编号和上下文，摘要由索引保管。
         """
-        references = []
+        references: list[SourceReference] = []
         for hit in hits:
             ref = f"S{len(self._hits) + 1}"
-            self._hits[ref] = dict(hit)
+            self._hits[ref] = hit.copy()
             references.append({
                 "ref": ref, "path": hit["path"], "line": hit["line"], "excerpt": hit["excerpt"],
             })

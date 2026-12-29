@@ -1,10 +1,10 @@
-"""Authorize repository requests and schedule durable, task-scoped Git preparation."""
+"""核对仓库申请的授权，按任务调度可恢复的 Git 工作区准备。"""
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from threading import Condition, Event
 from typing import TYPE_CHECKING
@@ -16,9 +16,13 @@ from ..db.workspace_dao import WorkspaceDAO
 from ..repositories import Repository, RepositoryCatalog, Worktree, prepare_worktree
 from ..repositories.git import WorktreeLockBusy
 from ..sources.trigger import Trigger
-from .permissions import TaskPermissions
+from .permissions import TaskPermissions, config_identity
+
+# 旧的方案和验证调用方仍从此模块导入该名称。
+_config_identity = config_identity
 
 if TYPE_CHECKING:
+    from ..db.task_views import TaskView
     from .service import Run
 
 PREPARE = "sa:prepare"
@@ -26,27 +30,29 @@ FEEDBACK = "sa:workspace"
 
 
 class _PreparationDeferred(Exception):
-    """The preparation was paused, requeued on shutdown, or needs authorization."""
-
-
-def _config_identity(repo: Repository) -> str:
-    # Local approvals must not follow a repository ID to another clone or base branch.
-    return json.dumps([str(repo.clone_path), repo.remote_url, repo.base_branch], ensure_ascii=False)
+    """准备工作已暂停、关闭时重新排队或仍待授权。"""
 
 
 class TaskWorkspaces:
-    def __init__(self, store: Store, catalog: RepositoryCatalog | None):
+    def __init__(self, store: Store, catalog: RepositoryCatalog | None) -> None:
+        """初始化仓库权限与准备队列，实际执行环境由应用随后装配。
+
+        Args:
+            store: 保存授权和准备进度的存储。
+            catalog: 本机仓库登记表，未启用仓库能力时为空。
+        """
         self.store = store
         self.catalog = catalog
         self.source_projects: dict[str, str] = {}
         self.clone_root: Path | None = None
-        self.prepare_environment = None
+        self.prepare_environment: Callable[[str, str, Repository, Worktree, str], None] | None = None
         self.permissions = TaskPermissions(store, self._repositories)
         self._preparation_changed = Condition()
         self._preparations: dict[Path, deque[str]] = {}
         self._stopping = Event()
 
     def stop(self) -> None:
+        """停止安排工作区准备，并通知所有仍在等待同一仓库的线程。"""
         self._stopping.set()
         with self._preparation_changed:
             self._preparation_changed.notify_all()
@@ -55,7 +61,16 @@ class TaskWorkspaces:
         project = self.source_projects.get(task["source_instance"])
         return self.catalog.for_project(project) if project and self.catalog else {}
 
-    def worker_context(self, row, task: dict, db=None) -> None:
+    def worker_context(
+        self, row: sqlite3.Row, task: TaskView, db: sqlite3.Connection | None = None,
+    ) -> None:
+        """将同一事务内的仓库目录、审批进度和读写意图写入任务快照。
+
+        Args:
+            row: 用于核对仓库归属的任务记录。
+            task: 原地补充仓库与申请信息的视图，原持久化权限替换为当前配置下的有效权限。
+            db: 调用方当前事务，未提供时单独读取。
+        """
         if db is None:
             with self.store.transaction() as connection:
                 self.worker_context(row, task, connection)
@@ -74,10 +89,32 @@ class TaskWorkspaces:
             for r in task["repositories"]
         ]
 
-    def instruction_cursor(self, db, task) -> int:
+    def instruction_cursor(self, db: sqlite3.Connection, task: sqlite3.Row) -> int:
+        """取得用于复核授权新旧的最新用户指令位置。
+
+        Args:
+            db: 当前事务。
+            task: 待核对的任务记录。
+
+        Returns:
+            任务的用户指令游标，没有用户指令时为零。
+        """
         return self.permissions.head(db, task)
 
-    def _permitted(self, db, task, repo, request) -> bool:
+    def _permitted(
+        self, db: sqlite3.Connection, task: sqlite3.Row, repo: Repository, request: sqlite3.Row | dict[str, object] | None,
+    ) -> bool:
+        """结合最新指令和正式审批，判断仓库当前能否按申请范围挂载。
+
+        Args:
+            db: 当前事务。
+            task: 工作区所属任务。
+            repo: 已登记的仓库。
+            request: 数据库申请或从已有审批还原的访问范围。
+
+        Returns:
+            指令均已解析且意图和审批同时允许访问时为真。
+        """
         if self.permissions.pending(db, task):
             return False
         approved = request is not None and request["decision"] == "approve"
@@ -90,7 +127,7 @@ class TaskWorkspaces:
         return effects["write"] == "allow" and (repo.auto_repair or approved)
 
     @staticmethod
-    def _enqueue(db, task, source: str, text: str) -> None:
+    def _enqueue(db: sqlite3.Connection, task: sqlite3.Row, source: str, text: str) -> None:
         """将工作区事件加入队列并释放当前运行，保留已有暂停。
 
         Args:
@@ -104,7 +141,7 @@ class TaskWorkspaces:
         EventDAO.append_ready(db, task["id"], trigger, priority=1, worker_input=text)
         TaskDAO.queue_workspace_input(db, task["id"])
 
-    def _ask(self, db, task, repo_id: str, reason: str) -> None:
+    def _ask(self, db: sqlite3.Connection, task: sqlite3.Row, repo_id: str, reason: str) -> None:
         """为仓库申请创建授权问题并让任务等待答复。
 
         Args:
@@ -120,7 +157,7 @@ class TaskWorkspaces:
         WorkspaceDAO.ask_permission(db, task["id"], repo_id, question)
         TaskDAO.apply_run_result(db, task["id"], status="waiting", question_id=question)
 
-    def request(self, db, task_id: str, repo_id: str, reason: str, access: str = "write") -> None:
+    def request(self, db: sqlite3.Connection, task_id: str, repo_id: str, reason: str, access: str = "write") -> None:
         """登记仓库申请，按当前授权决定准备工作区或等待答复。
 
         Args:
@@ -169,7 +206,7 @@ class TaskWorkspaces:
         else:
             self._ask(db, task, repo_id, reason)
 
-    def decide(self, db, task_id: str, question: str, decision: str) -> None:
+    def decide(self, db: sqlite3.Connection, task_id: str, question: str, decision: str) -> None:
         """处理仓库授权答复，重复提交相同决定不重复调度。
 
         Args:
@@ -242,7 +279,11 @@ class TaskWorkspaces:
         changed = self._preparation_changed
 
         def start_git() -> None:
-            # The task or its authorization may have changed while waiting for the file lock.
+            """取得文件锁后复核运行与权限，仅在仍允许操作时将状态切换为准备中。
+
+            Raises:
+                _PreparationDeferred: 任务暂停或已失效，或当前权限需要重新确认。
+            """
             with self.store.transaction() as db:
                 task = self._active_preparation(db, run)
                 if task is not None:
