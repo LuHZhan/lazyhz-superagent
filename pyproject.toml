@@ -17,6 +17,7 @@ lazyhz-superagent = "sa.__main__:main"
 
 [tool.ruff]
 target-version = "py311"
+line-length = 120
 
 [tool.ruff.lint]
 extend-select = ["E4", "E7", "E9", "F", "I001", "SIM102", "TRY004", "C408", "BLE001"]

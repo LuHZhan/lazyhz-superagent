@@ -248,6 +248,20 @@ Remove-Item Env:SA_DOCKER_TESTS
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
 
+### 提交前自动格式化 Python
+
+在仓库根目录激活 Python 3.11 或更高版本的虚拟环境，执行以下命令即可为当前工作树启用 Git 钩子。其他工作树可分别启用。
+
+```powershell
+python -m pip install -e ".[dev]"
+git config --local extensions.worktreeConfig true
+git config --worktree core.hooksPath .githooks
+```
+
+每次提交时，钩子从暂存区读取根目录的 `pyproject.toml` 和全部已跟踪的 `.py` 文件，在临时目录运行 Ruff。格式化结果会同步到暂存区和工作区。未跟踪文件、Markdown 和未暂存的配置不参与格式化。
+
+如果需要格式化的文件还有未暂存的编辑，钩子会停止提交并保留原内容。请先整理该文件的改动再提交。Python 语法错误也会阻止提交。代码检查仍单独使用 `ruff check`。
+
 ### Python 源码导航
 
 `python -m sa` 从 [命令行入口](sa/__main__.py) 启动，[Application](sa/app.py) 根据 `demo` 或 `live` 模式组装后台。浏览器通过 [本地 HTTP 接口](sa/web.py) 读取任务并提交答复。

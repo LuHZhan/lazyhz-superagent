@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+for interpreter in .venv/Scripts/python.exe .venv/bin/python python3 python; do
+    if command -v "$interpreter" >/dev/null 2>&1; then
+        exec "$interpreter" -B -X utf8 "$(dirname "$0")/format_python.py"
+    fi
+done
+echo "pre-commit: 未找到 Python，请先配置项目虚拟环境。" >&2
+exit 1
