@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..errors import BackendError
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from .codex_protocol import AccessBlocked
 from .codex_session import StdioSession
 from .tools import WorkerTools
@@ -46,35 +46,35 @@ class CodexProcesses:
 
         self._blocked_reason: str | None = None
         self.trace = None
-        self.rollout = None
+        self.trace_rollout = None
 
-    def _close_rollout(self) -> None:
+    def _trace_close_rollout(self) -> None:
         """关闭可选的 Trace 采集，清理失败也应允许更换观察者或停止 Worker。"""
-        if self.rollout is None:
+        if self.trace_rollout is None:
             return
         try:
-            self.rollout.close()
+            self.trace_rollout.close()
         except Exception as error:  # noqa: BLE001 - 可选观察者的清理失败不能中断 Worker 生命周期。
             logging.getLogger(__name__).debug("关闭 Trace 采集失败（%s）", type(error).__name__)
 
-    def configure_trace(self, trace: TraceSink | None, rollout_root: Path | None = None) -> None:
+    def trace_configure(self, trace: TraceSink | None, rollout_root: Path | None = None) -> None:
         """在调度前绑定可选观察器，不修改桌面端配置。
 
         Args:
             trace: 事件接收器，未启用时可为空。
             rollout_root: 可选的独立采集目录，未提供时不采集原始记录。
         """
-        self._close_rollout()
+        self._trace_close_rollout()
         self.trace = trace
-        self.rollout = None
+        self.trace_rollout = None
         if rollout_root is not None:
             try:
                 factory = getattr(trace, "create_rollout", None)
                 if callable(factory):
-                    self.rollout = factory(rollout_root, self.binary,
+                    self.trace_rollout = factory(rollout_root, self.binary,
                                           forbidden_roots=(self.home, self.workspace, Path.home() / ".codex"))
             except Exception:  # noqa: BLE001 - Optional diagnostics cannot prevent Worker construction.
-                safe_emit(trace, "diagnostic.disabled", data={"reason": "rollout_unavailable"})
+                trace_emit_safe(trace, "diagnostic.disabled", data={"reason": "rollout_unavailable"})
 
     def set_tools(self, tools: WorkerTools | None) -> None:
         """在回合之间更新工具，运行中的回合继续使用已绑定的定义。
@@ -192,7 +192,7 @@ class CodexProcesses:
         env["ACCESS_TOKEN"] = grant.access_token
         return account, check_auth
 
-    async def _prepare_rollout(self, env: dict[str, str]) -> tuple[Path | None, dict[str, str] | None]:
+    async def _trace_prepare_rollout(self, env: dict[str, str]) -> tuple[Path | None, dict[str, str] | None]:
         """使用不含本次访问令牌的环境准备可选诊断，失败时继续执行。
 
         Args:
@@ -201,14 +201,14 @@ class CodexProcesses:
         Returns:
             采集目录或诊断不可用的原因，未启用时两者都为空。
         """
-        if self.rollout is None:
+        if self.trace_rollout is None:
             return None, None
         try:
-            capture = await asyncio.to_thread(self.rollout.prepare, self._environment())
+            capture = await asyncio.to_thread(self.trace_rollout.prepare, self._environment())
             if capture is not None:
                 env["CODEX_ROLLOUT_TRACE_ROOT"] = str(capture)
                 return capture, None
-            status = self.rollout.status()
+            status = self.trace_rollout.status()
             reason = status.get("reason") if isinstance(status, dict) else None
             diagnostic = {"reason": reason if reason in (
                 "unsupported_cli_version", "capture_unavailable") else "capture_unavailable"}
@@ -258,7 +258,7 @@ class CodexProcesses:
         process = None
         watcher = None
         rpc = None
-        capture, diagnostic_status = await self._prepare_rollout(env)
+        capture, diagnostic_status = await self._trace_prepare_rollout(env)
         try:
             process = await asyncio.create_subprocess_exec(
                 *build_argv(), cwd=self.workspace, env=env,
@@ -274,7 +274,7 @@ class CodexProcesses:
                     raise AccessBlocked(self._blocked_reason)
                 self._processes[process] = asyncio.get_running_loop()
             rpc = StdioSession(process, self._suspend_auth if self.auth is not None else None, account, check_auth)
-            rpc.rollout_status = diagnostic_status
+            rpc.trace_rollout_status = diagnostic_status
             await self._initialize_session(rpc, permission_only=permission_only)
             if self.auth is not None:
                 await asyncio.to_thread(check_auth)
@@ -290,11 +290,11 @@ class CodexProcesses:
                     self._processes.pop(process, None)
                 self._kill(process)
                 await process.communicate()
-            if capture is not None and rpc is not None and self.rollout is not None:
+            if capture is not None and rpc is not None and self.trace_rollout is not None:
                 try:
-                    self.rollout.submit(capture, rpc.trace_scope)
+                    self.trace_rollout.submit(capture, rpc.trace_scope)
                 except Exception:  # noqa: BLE001 - Import failures cannot change task completion.
-                    safe_emit(self.trace, "diagnostic.disabled", data={"reason": "rollout_import_unavailable"})
+                    trace_emit_safe(self.trace, "diagnostic.disabled", data={"reason": "rollout_import_unavailable"})
 
     @staticmethod
     def _kill(process: asyncio.subprocess.Process) -> None:
@@ -315,4 +315,4 @@ class CodexProcesses:
             self._closed = True
             for proc, loop in self._processes.items():
                 loop.call_soon_threadsafe(self._kill, proc)
-        self._close_rollout()
+        self._trace_close_rollout()

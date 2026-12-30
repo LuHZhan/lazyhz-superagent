@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..errors import BackendError, FatalToolError
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from .codex_bindings import CodexBindings
 from .codex_process import CodexProcesses
 from .codex_protocol import (
@@ -93,7 +93,7 @@ class CodexWorkerRuntime:
         self.provider = "openai_chatgpt_plan" if auth is not None else "openai"
         self._bindings = CodexBindings(self.home, requires_account=auth is not None)
         self._process = CodexProcesses(self.binary, self.home, self.workspace, tools, auth)
-        self.configure_trace(trace, rollout_root)
+        self.trace_configure(trace, rollout_root)
 
     @property
     def auth_restart_required(self) -> bool:
@@ -105,16 +105,16 @@ class CodexWorkerRuntime:
         """返回本次委派可用的工具，未启用时为空。"""
         return self._process.tools
 
-    def configure_trace(self, trace: TraceSink | None, rollout_root: Path | None = None) -> None:
+    def trace_configure(self, trace: TraceSink | None, rollout_root: Path | None = None) -> None:
         """在调度前绑定可选观察器，不修改桌面端配置。
 
         Args:
             trace: 事件接收器，未启用时可为空。
             rollout_root: 可选的独立采集目录，未提供时不采集原始记录。
         """
-        self._process.configure_trace(trace, rollout_root)
+        self._process.trace_configure(trace, rollout_root)
 
-    def _bind_trace(self, rpc: StdioSession, task: WorkerBinding, *, permission: bool = False) -> None:
+    def _trace_bind(self, rpc: StdioSession, task: WorkerBinding, *, permission: bool = False) -> None:
         """按回合用途绑定事件归属，首次绑定时消费诊断状态。
 
         Args:
@@ -123,11 +123,11 @@ class CodexWorkerRuntime:
             permission: 权限解析回合使用独立的事件来源。
         """
         if isinstance(rpc, StdioSession):
-            rpc.bind_trace(self._process.trace, task, "permission_interpreter" if permission else "worker")
-            if rpc.rollout_status is not None:
-                safe_emit(self._process.trace, "diagnostic.status", **rpc.trace_scope, source="codex_rollout",
-                          data=rpc.rollout_status)
-                rpc.rollout_status = None
+            rpc.trace_bind(self._process.trace, task, "permission_interpreter" if permission else "worker")
+            if rpc.trace_rollout_status is not None:
+                trace_emit_safe(self._process.trace, "diagnostic.status", **rpc.trace_scope, source="codex_rollout",
+                          data=rpc.trace_rollout_status)
+                rpc.trace_rollout_status = None
 
     def set_tools(self, tools: WorkerTools | None) -> None:
         """在回合之间更新工具，运行中的回合继续使用已绑定的定义。
@@ -249,7 +249,7 @@ class CodexWorkerRuntime:
             DeliveryUncertain: 无法确定已发送输入的处理结果。
         """
         async with self._connection(permission_only=True) as rpc:
-            self._bind_trace(rpc, task, permission=True)
+            self._trace_bind(rpc, task, permission=True)
             options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
                        "approvalPolicy": "never", "developerInstructions": PERMISSION_INSTRUCTIONS}
             if self.model:
@@ -353,7 +353,7 @@ class CodexWorkerRuntime:
             核验后的决定，历史不完整或没有最终答复时为 None。
         """
         async with self._connection(permission_only=True) as rpc:
-            self._bind_trace(rpc, task, permission=True)
+            self._trace_bind(rpc, task, permission=True)
             self._bindings.check_account(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
         turn = self._find_history_turn(history, session_id, turn_id)
@@ -447,7 +447,7 @@ class CodexWorkerRuntime:
         build = task.get("ontologyBuild")
         connection = self._connection(permission_only=True) if build == "domain" else self._connection()
         async with connection as rpc:
-            self._bind_trace(rpc, task)
+            self._trace_bind(rpc, task)
             if session_id:
                 self._bindings.check_account(task, session_id, rpc.account)
             thread_id = await self._open_thread(rpc, session_id, instructions, definitions)
@@ -530,7 +530,7 @@ class CodexWorkerRuntime:
             完整回合已中断、没有错误且历史仅含用户消息时为 True。
         """
         async with self._connection() as rpc:
-            self._bind_trace(rpc, task)
+            self._trace_bind(rpc, task)
             self._bindings.check_account(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
         turn = self._find_history_turn(history, session_id, turn_id)
@@ -556,7 +556,7 @@ class CodexWorkerRuntime:
             ValueError: 答复或恢复的申请不符合 Worker 契约。
         """
         async with self._connection() as rpc:
-            self._bind_trace(rpc, task)
+            self._trace_bind(rpc, task)
             self._bindings.check_account(task, session_id, rpc.account)
             history = await rpc.rpc("thread/read", {"threadId": session_id, "includeTurns": True})
         turn = self._find_history_turn(history, session_id, turn_id)

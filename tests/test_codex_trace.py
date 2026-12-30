@@ -32,7 +32,7 @@ class ProtocolTraceTests(unittest.TestCase):
         process.stdin.drain = AsyncMock()
         process.stdout.readline = AsyncMock(side_effect=[json.dumps(item).encode() + b"\n" for item in messages])
         rpc = StdioSession(process, on_auth_error)
-        rpc.bind_trace(observer or Observer(), {"id": "task-a", "runId": "run-1"}, "worker")
+        rpc.trace_bind(observer or Observer(), {"id": "task-a", "runId": "run-1"}, "worker")
         return rpc
 
     def test_early_delta_is_observed_even_before_turn_start_response(self):
@@ -171,7 +171,7 @@ class WorkerTraceTests(unittest.TestCase):
             try:
                 with patch.dict(os.environ, {"CODEX_ROLLOUT_TRACE_ROOT": "private-desktop-path"}):
                     self.assertNotIn("CODEX_ROLLOUT_TRACE_ROOT", worker._process._environment())
-                self.assertIsNone(worker._process.rollout)
+                self.assertIsNone(worker._process.trace_rollout)
             finally:
                 worker.close()
 
@@ -182,8 +182,8 @@ class WorkerTraceTests(unittest.TestCase):
             worker = CodexWorkerRuntime(sys.executable, root / "home", root / "work", trace=observer)
             try:
                 rpc = StdioSession(Mock())
-                worker._bind_trace(rpc, {"id": "task-a", "runId": "permission-run"}, permission=True)
-                rpc._observe({"method": "turn/started", "params": {"threadId": "permission-session",
+                worker._trace_bind(rpc, {"id": "task-a", "runId": "permission-run"}, permission=True)
+                rpc._trace_observe({"method": "turn/started", "params": {"threadId": "permission-session",
                     "turn": {"id": "permission-turn", "status": "inProgress"}}}, outgoing=False)
                 self.assertEqual(observer.events[0]["component"], "permission_interpreter")
                 self.assertEqual(observer.events[0]["session_id"], "permission-session")

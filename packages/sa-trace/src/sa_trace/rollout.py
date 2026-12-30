@@ -22,7 +22,7 @@ MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_CAPTURE_BYTES = 32 * 1024 * 1024
 
 
-def safe_emit(observer, kind: str, **fields) -> None:
+def trace_emit_safe(observer, kind: str, **fields) -> None:
     """Keep this optional distribution independent of the SA application package."""
     try:
         observer.emit(kind, **fields)
@@ -50,7 +50,7 @@ def _read_json(path: Path, limit: int) -> dict:
     return value
 
 
-class RolloutDiagnostics:
+class TraceRolloutDiagnostics:
     """One bounded background importer; diagnostic errors never reach Worker callers."""
 
     def __init__(self, root: Path, binary: str, trace, *, forbidden_roots: tuple[Path, ...] = ()):
@@ -76,7 +76,7 @@ class RolloutDiagnostics:
         self._thread: threading.Thread | None = None
 
     def _notice(self, reason: str, scope: dict | None = None, **extra) -> None:
-        safe_emit(self.trace, "diagnostic.status", **(scope or {}), source="codex_rollout",
+        trace_emit_safe(self.trace, "diagnostic.status", **(scope or {}), source="codex_rollout",
                   data={"reason": reason, "cliVersion": self._version, **extra})
 
     def prepare(self, environment: dict[str, str]) -> Path | None:
@@ -281,7 +281,7 @@ class RolloutDiagnostics:
                 data["status"] = event_type.removeprefix("inference_")
         except (OSError, ValueError, TypeError, KeyError):
             data.update(truncated=True, omissionReason="payload_unavailable_or_over_limit")
-        safe_emit(self.trace, kinds[event_type], **scope, source="codex_rollout", data=data)
+        trace_emit_safe(self.trace, kinds[event_type], **scope, source="codex_rollout", data=data)
         return 1
 
     def flush(self, timeout: float = 1.0) -> bool:

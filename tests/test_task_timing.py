@@ -11,7 +11,7 @@ from sa.errors import BackendError
 from sa.routing.router import RoutingDecision
 from sa.sources.trigger import Trigger
 from sa.tasks.service import TaskService
-from sa.tasks.timing import editing_intervals
+from sa.tasks.trace_timing import trace_editing_intervals
 from sa.workers.demo import DemoWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput
 from sa.workers.worker import Workers
@@ -201,7 +201,7 @@ class EditingIntervalTests(unittest.TestCase):
         start = datetime.fromisoformat(self.QUESTION).timestamp() * 1000
         value = {"intervals": [{"startAt": start + 1000, "endAt": start + 3000},
                                {"startAt": start + 50_000, "endAt": start + 60_100}]}
-        intervals = editing_intervals(value, self.QUESTION, self.RECEIVED)
+        intervals = trace_editing_intervals(value, self.QUESTION, self.RECEIVED)
         self.assertEqual(sum(i["endAt"] - i["startAt"] for i in intervals), 12_000)
 
     def test_invalid_interval_shapes_and_numbers_are_ignored(self):
@@ -215,7 +215,7 @@ class EditingIntervalTests(unittest.TestCase):
                {"intervals": [{"startAt": start, "endAt": start - 1}]}]
         for value in bad:
             with self.subTest(value=value):
-                self.assertIsNone(editing_intervals(value, self.QUESTION, self.RECEIVED))
+                self.assertIsNone(trace_editing_intervals(value, self.QUESTION, self.RECEIVED))
 
 
 if __name__ == "__main__":

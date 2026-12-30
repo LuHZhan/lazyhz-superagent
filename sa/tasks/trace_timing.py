@@ -15,7 +15,7 @@ from ..db.permission_dao import PermissionDAO
 from ..db.store import Store
 from ..db.task_dao import TaskDAO
 from ..db.workspace_dao import WorkspaceDAO
-from ..observability import TraceSink, isolate_trace, safe_emit
+from ..observability import TraceSink, trace_emit_safe, trace_isolate
 
 
 class _TaskState(NamedTuple):
@@ -41,7 +41,7 @@ class _EditingInterval(TypedDict):
     endAt: float
 
 
-def editing_intervals(value: object, question_at: str, received_at: str) -> list[_EditingInterval] | None:
+def trace_editing_intervals(value: object, question_at: str, received_at: str) -> list[_EditingInterval] | None:
     """校验浏览器估算的编辑区间，并将结束时间限制在答复接收时间内。
 
     Args:
@@ -104,7 +104,7 @@ def _question_kind(
     return "worker"
 
 
-class TaskTiming:
+class TraceTaskTiming:
     """仅缓存已观察的状态；重新启动后不补造历史执行区间。"""
 
     def __init__(self) -> None:
@@ -123,7 +123,7 @@ class TaskTiming:
             task_id: 任务 ID。
             reason: 触发观察的业务动作。
         """
-        with isolate_trace("task.observe"):
+        with trace_isolate("task.observe"):
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with store.transaction() as db:
@@ -144,11 +144,11 @@ class TaskTiming:
             # 全部业务读取结束后才调用观察者，记录失败不能回滚业务事务。
             with self._guard:
                 if self._states.get(task_id) != state:
-                    safe_emit(trace, "task.state", task_id=task_id, run_id=state.run_id,
+                    trace_emit_safe(trace, "task.state", task_id=task_id, run_id=state.run_id,
                               session_id=session_id, data=data)
                     self._states[task_id] = state
                 if question_id is not None and question_at is not None and self._questions.get(task_id) != question_id:
-                    safe_emit(trace, "task.waiting", task_id=task_id, session_id=session_id, data=data)
+                    trace_emit_safe(trace, "task.waiting", task_id=task_id, session_id=session_id, data=data)
                     self._questions[task_id] = question_id
                 elif question_at is None:
                     self._questions.pop(task_id, None)
@@ -165,7 +165,7 @@ class TaskTiming:
                     return
                 queue = _QueueEntry(state.stage, source, event, uuid.uuid4().hex)
                 self._queues[task_id] = queue
-                safe_emit(trace, "task.queued", task_id=task_id, session_id=session_id,
+                trace_emit_safe(trace, "task.queued", task_id=task_id, session_id=session_id,
                           data={**data, "queueId": queue.queue_id, "sourceInstance": source, "eventId": event})
 
     def claimed(self, trace: TraceSink | None, task_id: str, run_id: str, *, phase: str,
@@ -180,12 +180,12 @@ class TaskTiming:
             source_instance: 待投递事件的信源实例。
             event_id: 被领取的事件 ID。
         """
-        with isolate_trace("task.claimed"):
+        with trace_isolate("task.claimed"):
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with self._guard:
                 queue = self._queues.pop(task_id, None)
-                safe_emit(trace, "task.claimed", task_id=task_id, run_id=run_id,
+                trace_emit_safe(trace, "task.claimed", task_id=task_id, run_id=run_id,
                           data={"queueId": queue.queue_id if queue else None, "stage": phase,
                                 "sourceInstance": source_instance, "eventId": event_id})
 
@@ -198,7 +198,7 @@ class TaskTiming:
             source_instance: 信源实例标识。
             issue: 工单编号。
         """
-        with isolate_trace("task.observe_issue"):
+        with trace_isolate("task.observe_issue"):
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with store.transaction() as db:
@@ -217,7 +217,7 @@ class TaskTiming:
             value: 浏览器提供的编辑时间区间。
             received_at: 收到用户答复的时间。
         """
-        with isolate_trace("task.reply"):
+        with trace_isolate("task.reply"):
             if trace is None or getattr(trace, "enabled", True) is False:
                 return
             with store.transaction() as db:
@@ -227,13 +227,13 @@ class TaskTiming:
             with self._guard:
                 if self._questions.get(task_id) != question_id:
                     # 快速回复或跨进程恢复时，起点仍来自已提交的问题记录。
-                    safe_emit(trace, "task.waiting", task_id=task_id,
+                    trace_emit_safe(trace, "task.waiting", task_id=task_id,
                               data={"questionId": question_id, "questionAt": question_at,
                                     "reason": "reply_observed", "status": "answered"})
                     self._questions[task_id] = question_id
-            intervals = editing_intervals(value, question_at, received_at)
+            intervals = trace_editing_intervals(value, question_at, received_at)
             if intervals is not None:
-                safe_emit(trace, "task.editing", task_id=task_id,
+                trace_emit_safe(trace, "task.editing", task_id=task_id,
                           data={"questionId": question_id, "questionAt": question_at,
                                 "receivedAt": received_at, "intervals": intervals,
                                 "durationMs": round(sum(i["endAt"] - i["startAt"] for i in intervals)),

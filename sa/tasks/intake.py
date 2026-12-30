@@ -17,13 +17,13 @@ from ..db.store import Store, identifier, now
 from ..db.task_dao import TaskDAO
 from ..db.verification_schema import is_verification_locked
 from ..db.workspace_dao import WorkspaceDAO
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..sources.coding.inbox import approval_event
 from ..sources.trigger import Trigger
 from ..workers.catalog import DEFAULT_WORKER_TYPE_ID, WorkerTypeCatalog
 from .materials import LocalImage, TaskMaterials
 from .rules import can_follow_up, get_block_reason
-from .timing import TaskTiming
+from .trace_timing import TraceTaskTiming
 
 
 def _normalize_local_request(trigger: Trigger) -> Trigger:
@@ -73,7 +73,7 @@ class TaskIntake:
     materials: TaskMaterials
     get_worker_types: Callable[[], WorkerTypeCatalog]
     route_ready: threading.Event
-    timing: TaskTiming
+    trace_timing: TraceTaskTiming
     trace: TraceSink | None
 
     def accept(self, trigger: Trigger, *, editing: object = None, uploads: list[LocalImage] | None = None) -> str:
@@ -138,13 +138,13 @@ class TaskIntake:
                 ConversationDAO.link_attachments(db, message_id, keys)
             ConversationDAO.link_thread(db, task_id, trigger.source_instance, trigger.thread_id)
             EventDAO.append_ready(db, task_id, trigger, priority, worker_input)
-        safe_emit(self.trace, f"task.{kind}", task_id=task_id,
+        trace_emit_safe(self.trace, f"task.{kind}", task_id=task_id,
                   data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
                         "sourceInstance": trigger.source_instance, "threadId": trigger.thread_id,
                         "eventId": trigger.event_id, "questionId": trigger.reply_to, "receivedAt": received_at})
         if is_reply:
-            self.timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
-        self.timing.observe(self.store, self.trace, task_id, reason=kind)
+            self.trace_timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
+        self.trace_timing.observe(self.store, self.trace, task_id, reason=kind)
         if not is_local or is_reply:
             self.route_ready.set()
         return task_id

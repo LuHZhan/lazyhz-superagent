@@ -12,7 +12,7 @@ from ..db.store import Store, identifier
 from ..db.task_dao import TaskDAO
 from ..db.task_views import TaskView, build_task_view, iter_task_views
 from ..db.workspace_dao import WorkspaceDAO
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..repositories import RepositoryCatalog
 from ..routing.router import Router
 from ..sources.trigger import Trigger
@@ -26,7 +26,7 @@ from .models import Run
 from .permission_resolution import PermissionResolution
 from .recovery import TaskRecovery
 from .rules import check_block_reason
-from .timing import TaskTiming
+from .trace_timing import TraceTaskTiming
 from .workspaces import PREPARE, TaskWorkspaces
 
 
@@ -46,7 +46,7 @@ class TaskService:
         """
         self.store = store
         self.trace = trace
-        self.timing = TaskTiming()
+        self.trace_timing = TraceTaskTiming()
         self.router = router
         self.routers_by_source: dict[str, Router] = {}
         self.workers = workers
@@ -75,7 +75,7 @@ class TaskService:
             reason = check_block_reason(in_scope, closed)
             if reason:
                 TaskDAO.hold_by_issue(db, source_instance, issue, reason)
-        self.timing.observe_issue(self.store, self.trace, source_instance, issue)
+        self.trace_timing.observe_issue(self.store, self.trace, source_instance, issue)
 
     def list_tasks(self) -> list[TaskView]:
         """列出所有任务，并为每个任务补充 Worker 执行上下文。
@@ -113,9 +113,9 @@ class TaskService:
             before = WorkspaceDAO.get_request_decision(db, task_id, question)
             self.workspaces.decide(db, task_id, question, decision)
         if before != decision:
-            safe_emit(self.trace, "permission.decision", task_id=task_id,
+            trace_emit_safe(self.trace, "permission.decision", task_id=task_id,
                       data={"questionId": question, "decision": decision})
-            self.timing.observe(self.store, self.trace, task_id, reason="repository_decision")
+            self.trace_timing.observe(self.store, self.trace, task_id, reason="repository_decision")
 
     def accept(self, trigger: Trigger, *, editing: object = None, uploads: list[LocalImage] | None = None) -> str:
         """接收事件，将新任务或回复及其材料保存在同一事务中。
@@ -131,7 +131,7 @@ class TaskService:
         Raises:
             ValueError: 事件无效或相同标识对应不同内容。
         """
-        intake = TaskIntake(self.store, self.materials, self.get_worker_types, self.route_ready, self.timing, self.trace)
+        intake = TaskIntake(self.store, self.materials, self.get_worker_types, self.route_ready, self.trace_timing, self.trace)
         return intake.accept(trigger, editing=editing, uploads=uploads)
 
     def route_next(self) -> bool:
@@ -141,17 +141,17 @@ class TaskService:
             本轮是否处理了待分派的任务。
         """
         dispatcher = TaskDispatcher(
-            self.store, self.router, self.routers_by_source, self.get_worker_types, self.timing, self.trace,
+            self.store, self.router, self.routers_by_source, self.get_worker_types, self.trace_timing, self.trace,
         )
         return dispatcher.route_next()
 
     def _permission_resolution(self) -> PermissionResolution:
         """使用本次调用的观察器处理权限回合。"""
-        return PermissionResolution(self.store, self.workers, self.workspaces, self.timing, self.trace)
+        return PermissionResolution(self.store, self.workers, self.workspaces, self.trace_timing, self.trace)
 
     def _recovery(self) -> TaskRecovery:
         """使用当前工作区和 Worker 注册表核对原运行。"""
-        return TaskRecovery(self.store, self.workers, self.workspaces, self.route_ready, self.timing, self.trace)
+        return TaskRecovery(self.store, self.workers, self.workspaces, self.route_ready, self.trace_timing, self.trace)
 
     def retry(self, task_id: str) -> str:
         """仅对明确失败的任务重新排队，路由阶段同时唤醒 Router。
@@ -234,9 +234,9 @@ class TaskService:
             TaskDAO.start_run(db, task["id"], run_id)
             EventDAO.start_run(db, event["source_instance"], event["event_id"], run_id)
             run = Run(run_id, task, Trigger(**json.loads(event["data"])), event["worker_input"])
-        self.timing.claimed(self.trace, task["id"], run_id, phase="work",
+        self.trace_timing.claimed(self.trace, task["id"], run_id, phase="work",
                             source_instance=event["source_instance"], event_id=event["event_id"])
-        self.timing.observe(self.store, self.trace, task["id"], reason="claimed")
+        self.trace_timing.observe(self.store, self.trace, task["id"], reason="claimed")
         return run
 
     def execute(self, run: Run) -> None:
@@ -255,4 +255,4 @@ class TaskService:
             execution.execute(run)
         finally:
             # 包括权限提问、工作区准备、暂停与过期结果，不依赖某条成功路径。
-            self.timing.observe(self.store, self.trace, run.task["id"], reason="execution_returned")
+            self.trace_timing.observe(self.store, self.trace, run.task["id"], reason="execution_returned")

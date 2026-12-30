@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from sa.observability import NoTrace, create_trace, safe_emit
+from sa.observability import TraceDisabled, trace_create, trace_emit_safe
 
 
 class ObservabilityTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class ObservabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp) / "trace"
             with patch.dict("sys.modules", {"sa_trace": None}):
-                observer = create_trace(directory, enabled=False)
+                observer = trace_create(directory, enabled=False)
             observer.emit("task.started", task_id="a", data={"text": "hello"})
             self.assertFalse(directory.exists())
             self.assertEqual(observer.query("a")["health"]["state"], "disabled")
@@ -24,8 +24,8 @@ class ObservabilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp) / "trace"
             with patch.dict("sys.modules", {"sa_trace": None}):
-                observer = create_trace(directory)
-            self.assertIsInstance(observer, NoTrace)
+                observer = trace_create(directory)
+            self.assertIsInstance(observer, TraceDisabled)
             self.assertEqual(observer.health()["lastError"], "trace_unavailable")
             self.assertFalse(directory.exists())
 
@@ -34,13 +34,13 @@ class ObservabilityTests(unittest.TestCase):
         observer.emit.side_effect = RuntimeError("private provider details")
 
         def operation(trace):
-            safe_emit(trace, "tool.started", task_id="a")
+            trace_emit_safe(trace, "tool.started", task_id="a")
             value = 17
-            safe_emit(trace, "tool.completed", task_id="a", data={"result": value})
+            trace_emit_safe(trace, "tool.completed", task_id="a", data={"result": value})
             return value
 
         with self.assertLogs("sa.observability", level="DEBUG") as captured:
-            self.assertEqual(operation(NoTrace()), operation(observer))
+            self.assertEqual(operation(TraceDisabled()), operation(observer))
         self.assertIn("RuntimeError", captured.output[0])
         self.assertNotIn("private provider details", "\n".join(captured.output))
         self.assertEqual(observer.emit.call_count, 2)

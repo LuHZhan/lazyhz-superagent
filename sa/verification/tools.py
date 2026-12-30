@@ -16,7 +16,7 @@ from ..db import verification_dao as dbs
 from ..errors import BackendError, FatalToolError
 from ..execution.docker import WorkspaceMount
 from ..execution.source_search import allowed_source
-from ..observability import safe_emit
+from ..observability import trace_emit_safe
 from ..vac.hierarchy import capture_hierarchy
 from ..vac.program_driver import ProgramDriver
 from ..vac.VaCAndroid import AndroidDriver
@@ -538,7 +538,7 @@ class TestTools:
             """执行前清空观察快照，不允许跨设备操作复用分页。"""
             self.tree_snapshot = None
             report = run_prepared()
-            safe_emit(self.engine.service.trace, "verification.vac.report", task_id=self.task_id, run_id=run["id"],
+            trace_emit_safe(self.engine.service.trace, "verification.vac.report", task_id=self.task_id, run_id=run["id"],
                       data={"attemptId": self.attempt, "repositoryId": self.config.get("repository_id"),
                             "criterionId": criterion_id, "reportId": report["report_id"], "status": report["result"]})
             return report

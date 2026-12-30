@@ -8,7 +8,7 @@ from typing import TypedDict
 from ..db import verification_dao as dbs
 from ..db.store import identifier
 from ..errors import BackendError
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from .protocol import (
     PlanStep,
     check,
@@ -77,15 +77,15 @@ def trace_step(
         waiting: 本次推进后新建的人工验收尝试及配置。
     """
     kind = "verification.step.started" if status == "running" else "verification.step.finished"
-    safe_emit(trace, kind, component="sa" if step["role"] in ("human", "real_test") else "worker",
+    trace_emit_safe(trace, kind, component="sa" if step["role"] in ("human", "real_test") else "worker",
               task_id=task_id, run_id=step["run_id"],
               data={"stepId": step["step_id"], "attemptId": step["id"], "role": step["role"],
                     "name": config.get("name"), "repositoryId": config.get("repository_id"), "status": status})
     if waiting:
         attempt_id, human = waiting
-        safe_emit(trace, "verification.step.waiting", task_id=task_id, run_id=step["run_id"],
+        trace_emit_safe(trace, "verification.step.waiting", task_id=task_id, run_id=step["run_id"],
                   data={"stepId": human["id"], "attemptId": attempt_id, "role": "human", "name": human.get("name"),
                         "repositoryId": human.get("repository_id"), "status": "waiting_human"})
     if run_status and run_status != "running":
-        safe_emit(trace, "verification.run.finished", task_id=task_id, run_id=step["run_id"],
+        trace_emit_safe(trace, "verification.run.finished", task_id=task_id, run_id=step["run_id"],
                   data={"status": run_status})

@@ -15,7 +15,7 @@ from ..db.task_dao import TaskDAO
 from ..db.task_views import TaskView
 from ..db.workspace_dao import WorkspaceDAO
 from ..errors import BackendError
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..workers.runtime import DeliveryUncertain, WorkerInput, WorkerOutput
 from ..workers.tools import WorkerIdentity
 from ..workers.worker import Workers
@@ -159,7 +159,7 @@ class TaskExecution:
                 raise BackendError("任务已暂停，停止投递")
             TaskDAO.save_session(db, task_id, session_id)
             EventDAO.save_session(db, task_id, run.id, session_id, native_turn_id)
-        safe_emit(self.trace, "worker.session", component="worker", task_id=task_id,
+        trace_emit_safe(self.trace, "worker.session", component="worker", task_id=task_id,
                   run_id=run.id, session_id=session_id, turn_id=native_turn_id)
 
     def _run_worker(self, run: Run) -> WorkerOutput:
@@ -183,7 +183,7 @@ class TaskExecution:
         worker = self.workers.get(worker_input)
         save_session = partial(self._save_worker_session, run)
         started = monotonic()
-        safe_emit(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
+        trace_emit_safe(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
                   session_id=run.task.get("threadId"),
                   data={"text": run.text, "backend": worker.runtime_name,
                         "assignmentId": run.task.get("assignmentId")})
@@ -195,7 +195,7 @@ class TaskExecution:
             return answer
         finally:
             # 本地调用已结束不等于模型成功，也不意味着随后结果一定被业务采用。
-            safe_emit(self.trace, "worker.ended", component="worker", task_id=task_id, run_id=run.id,
+            trace_emit_safe(self.trace, "worker.ended", component="worker", task_id=task_id, run_id=run.id,
                       session_id=run.task.get("threadId"),
                       data={"durationMs": round((monotonic() - started) * 1000),
                             "status": "returned" if returned else "error", "boundary": "runtime_call"})
@@ -231,7 +231,7 @@ class TaskExecution:
                                         "uncertain" if uncertain else "ready")
             status = "uncertain" if uncertain else "failed"
             TaskDAO.end_run(db, task_id, status=status, error=message)
-        safe_emit(self.trace, "worker.failed", component="worker", task_id=task_id, run_id=run.id,
+        trace_emit_safe(self.trace, "worker.failed", component="worker", task_id=task_id, run_id=run.id,
                   session_id=task["native_session"], turn_id=task["native_turn"],
                   data={"status": status, "error": message})
 
@@ -257,5 +257,5 @@ class TaskExecution:
                 TaskDAO.end_run(db, task_id, status="queued")
                 return
             publish_output(self.workspaces, db, task_id, answer)
-        safe_emit(self.trace, "worker.completed", component="worker", task_id=task_id, run_id=run.id,
+        trace_emit_safe(self.trace, "worker.completed", component="worker", task_id=task_id, run_id=run.id,
                   session_id=task["session_id"], data={"output": asdict(answer)})

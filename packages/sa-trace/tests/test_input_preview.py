@@ -7,7 +7,7 @@ from pathlib import Path
 
 from sa_trace import TraceRecorder
 from sa_trace.context import INDEX, build_preview
-from sa_trace.rollout import RolloutDiagnostics
+from sa_trace.rollout import TraceRolloutDiagnostics
 
 
 class PreviewTests(unittest.TestCase):
@@ -40,7 +40,7 @@ class PreviewTests(unittest.TestCase):
         recorder = TraceRecorder(folder)
         self.addCleanup(recorder.close)
         capture = folder / "capture"
-        diagnostics = RolloutDiagnostics(capture, "unused", recorder)
+        diagnostics = TraceRolloutDiagnostics(capture, "unused", recorder)
         self.addCleanup(diagnostics.close)
         bundle = capture / "fixture"
         directory = bundle / "payloads"

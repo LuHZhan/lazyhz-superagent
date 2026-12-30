@@ -125,6 +125,8 @@ Python 函数与方法默认标注参数及返回类型，TypeScript 默认启�
 - 使用 `snake_case`，内部辅助函数或方法以单下划线开头。名称简洁准确，保留区分业务对象或作用范围所需的限定词，不为缩短名称使用生僻缩写。
 - 让读者从签名和调用处看懂用途。变量名体现业务含义，函数优先用「动词 + 对象」，动词体现状态影响。上下文已明确对象时可简写，如 `TaskService.retry()`。名称聚焦调用结果，附加细节放入 Docstring。
 - 单项查询用 `get_*`，列出集合用 `list_*`，组装数据用 `build_*`。布尔判断优先用 `is_*`、`has_*`、`can_*` 或 `should_*`，校验失败抛出异常时优先用 `ensure_*`，如 `ensure_editable()`。
+- 纯观测组件的模块、实例字段和独立埋点函数使用 `trace_` 前缀，类名使用 `Trace` 前缀，例如 `trace_timing.py`、`self.trace_timing`、`trace_emit_safe()` 和 `TraceTaskTiming`。实例方法保留动作名，如 `self.trace_timing.claimed(...)`。
+- `trace_` 组件只读取业务事实、记录观测数据，不参与业务决策或修改业务状态。关闭 Trace 或记录失败时，任务执行和恢复流程应保持不变。
 - 重命名时核对同名方法所属类，同步更新调用和测试，避免误改其他接口。
 
 ### Docstring 与注释

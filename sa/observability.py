@@ -35,7 +35,7 @@ class TraceSink(Protocol):
 
 
 @contextmanager
-def isolate_trace(operation: str) -> Iterator[None]:
+def trace_isolate(operation: str) -> Iterator[None]:
     """隔离可选观察器故障，日志只记录操作名与异常类型，避免泄露事件正文。
 
     Args:
@@ -51,7 +51,7 @@ def isolate_trace(operation: str) -> Iterator[None]:
         logging.getLogger(__name__).debug("Trace 操作 %s 失败，异常类型 %s", operation, type(error).__name__)
 
 
-def safe_emit(observer: TraceSink | None, kind: str, **fields: Unpack[_TraceFields]) -> None:
+def trace_emit_safe(observer: TraceSink | None, kind: str, **fields: Unpack[_TraceFields]) -> None:
     """向可选观察器发送事件，失败时保留业务结果。
 
     Args:
@@ -61,11 +61,11 @@ def safe_emit(observer: TraceSink | None, kind: str, **fields: Unpack[_TraceFiel
     """
     if observer is None:
         return
-    with isolate_trace("emit"):
+    with trace_isolate("emit"):
         observer.emit(kind, **fields)
 
 
-class NoTrace:
+class TraceDisabled:
     """不读取历史、不创建目录；向页面明确报告关闭或不可用。"""
 
     def __init__(self, *, unavailable: bool = False) -> None:
@@ -98,7 +98,7 @@ class NoTrace:
         return None
 
 
-def create_trace(directory: Path, enabled: bool = True, **options: object) -> "TraceRecorder | NoTrace":
+def trace_create(directory: Path, enabled: bool = True, **options: object) -> "TraceRecorder | TraceDisabled":
     """在启用采集时才加载独立的 Trace 实现。
 
     Args:
@@ -110,8 +110,8 @@ def create_trace(directory: Path, enabled: bool = True, **options: object) -> "T
         可用的记录器，主动关闭或初始化失败时返回可区分两种状态的空实现。
     """
     if not enabled:
-        return NoTrace()
-    with isolate_trace("create"):
+        return TraceDisabled()
+    with trace_isolate("create"):
         from sa_trace import TraceRecorder
         return TraceRecorder(directory, enabled=True, **options)
-    return NoTrace(unavailable=True)
+    return TraceDisabled(unavailable=True)

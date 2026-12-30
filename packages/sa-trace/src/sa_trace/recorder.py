@@ -81,8 +81,8 @@ class TraceRecorder:
         if not self.enabled or self._failed:
             return None
         try:
-            from .rollout import RolloutDiagnostics
-            return RolloutDiagnostics(root, binary, self, forbidden_roots=forbidden_roots)
+            from .rollout import TraceRolloutDiagnostics
+            return TraceRolloutDiagnostics(root, binary, self, forbidden_roots=forbidden_roots)
         except Exception:
             self._error("rollout_unavailable")
             return None

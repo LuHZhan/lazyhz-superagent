@@ -173,7 +173,7 @@ Worker 用 `workspace_read` 或获准的容器命令核实实现，再在确有�
 
 - **原证据**：页面显示 388 events，并把每个 agentMessage delta 单列一行；旧 `renderLanes` 只把时间点映射到 marker 位置。events 原本就是事件数，不是 388 次 Turn；散点也不能解释阶段耗时。
 - **前端职责**：“优化前端”Chat 修改 Trace assets、工作台附件视图与对应前端测试，设计参考用户的 DESIGN.md。按 Session/Turn/Item 聚合消息，保持原始 JSON 诊断入口；正文、代码详情、轴标签均需正常窗口可读。
-- **后台职责**：`TaskTiming` 只读已提交业务事实，通过 safe_emit 发布旁路事件。Trace 缺失/关闭直接返回；计时校验或记录器错误不影响受理、授权和恢复。事件丢失不能回填为虚构执行时间。
+- **后台职责**：`TraceTaskTiming` 只读取已提交的业务事实，通过 `trace_emit_safe()` 发布旁路事件。Trace 缺失或关闭时直接返回。计时校验或记录器错误不影响受理、授权和恢复。事件丢失时不得虚构执行时间。
 - **关联契约**：task.queued 带 queueId/sourceInstance/eventId，task.claimed 用 queueId 结束排队并提供 runId。Router started/completed/failed 用独立 runId 配对；completed 的 targetTaskId/applied 区分归并与过期分派。Worker started → ended 表示本地 Runtime 调用区间，ended 的 boundary=runtime_call、status=returned/error；completed/failed 为结果状态，不能重复累计。原生 Turn/Item/工具仍用 Session/Turn/Item/callId 关联。
 - **待答契约**：task.waiting 带 questionId/questionAt/questionKind；questionAt 来自已保存 messages.at。task.reply 显式提供 questionId/receivedAt；若问题跨重启，允许从持久问题恢复等待起点，不补造旧模型结束时间。worker.reconciled 的 originalEndAt=null。
 - **编辑契约**：回复 POST 可选 `editing:{intervals:[{startAt,endAt}]}`，epoch 毫秒，最多 128 个有限、非负、有序、不重叠区间，范围限定问题发布到答复接收（容许 5 秒客户端钟差并截断）。合法数据发 task.editing，带 durationMs、measurement=browser_reported、estimated=true。前端按输入活动、失焦、隐藏和空闲分段，不采集按键内容；非法/缺失数据忽略，重复答复不重复记录，editing 不参与业务幂等比较。
@@ -701,7 +701,7 @@ LoopForge 的镜像缓存、按任务与配置复用、销毁容器保留工作�
 
 **已确认的边界。** 依赖方向从 Trace 指向 SA 的可观察事件接口。SA 核心、Router、Worker 适配器及任务对话都可以在没有 Trace 包、采集器或轨迹存储的情况下启动并完成业务流程。核心按业务需要保存 Task、Assignment、Authorization、待答问题、已收到的答复及投递状态。恢复时按 REC-02 核对业务记录与 Codex 原生会话，即使整段 Trace 缺失也按相同规则续办。
 
-**独立扩展实现（2026-12-03）。** `packages/sa-trace` 是单独的 Python distribution `lazyhz-superagent-trace`，导入名 `sa_trace`；包含采集器、脱敏、SQLite、Rollout 导入器和前端资产。本体不依赖此 distribution，只保留 `sa.observability` 的可选通知接口与 `NoTrace`。工厂仅在开关开启时加载扩展，缺包/初始化失败则降级；本体、WorkerRuntime 均无扩展模块的硬导入。安装与卸载不修改业务数据库。卸载后重启，问答和恢复照常进行，扩展页面与 API 返回 404，任务页隐藏入口。
+**独立扩展实现（2026-12-03）。** `packages/sa-trace` 是单独的 Python distribution `lazyhz-superagent-trace`，导入名 `sa_trace`；包含采集器、脱敏、SQLite、Rollout 导入器和前端资产。本体不依赖此 distribution，只保留 `sa.observability` 的可选通知接口与 `TraceDisabled`。工厂仅在开关开启时加载扩展，缺包/初始化失败则降级；本体、WorkerRuntime 均无扩展模块的硬导入。安装与卸载不修改业务数据库。卸载后重启，问答和恢复照常进行，扩展页面与 API 返回 404，任务页隐藏入口。
 
 采集器冻结并限制事件副本后尝试放入 1024 项有界队列，独立后台 writer 写 `<data-dir>/trace/trace.sqlite3`；业务投递不等待磁盘或页面。关闭最多等待有限时间，过量/失败记录丢弃并报告，不改变任务结果或自动重试。业务存储与 Trace 存储无事务耦合；权限应用成功事件在业务事务提交后发出。Trace 展示的 Worker 输出和协议事件是观察证据，不能替代业务状态与平台回执。
 

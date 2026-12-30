@@ -8,7 +8,7 @@ from sqlite3 import Connection, Row
 from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from ..db.store import identifier
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..repositories import Repository
 from ..tasks.materials import AttachmentView, TaskMaterials
 from . import mumu
@@ -263,6 +263,6 @@ class VerificationStartup:
             if clarify_run_id:
                 context["clarification"] = {"message_id": identifier(), "text": clarification.strip()}
             dbs.start_steps(db, task_id, run_id, context)
-        safe_emit(self.trace, "verification.run.started", task_id=task_id, run_id=run_id,
+        trace_emit_safe(self.trace, "verification.run.started", task_id=task_id, run_id=run_id,
                   data={"repositories": list(repo_commits), "stepCount": len(plan_snapshot), "status": "running"})
         return run_id

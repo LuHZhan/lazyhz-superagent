@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from .db.store import Store
 from .db.task_views import TaskView
 from .errors import BackendError
-from .observability import create_trace
+from .observability import trace_create
 from .repositories import RepositoryCatalog
 from .repositories.catalog import LocalProject
 from .routing.deepseek import DeepSeekRouter
@@ -213,7 +213,7 @@ class Application:
                                  state_root() / "codex-home-siwc", state_root() / "auth-siwc"}
         self._protected_homes.update(Path(env[key]).resolve() for key in ("SA_CODEX_HOME", "CODEX_HOME")
                                      if env.get(key))
-        self._rollout = env.get("SA_CODEX_ROLLOUT_TRACE", "0").lower() in ("1", "true", "yes")
+        self._trace_rollout_enabled = env.get("SA_CODEX_ROLLOUT_TRACE", "0").lower() in ("1", "true", "yes")
         self._codex_error: str | None = None
         catalog = RepositoryCatalog.load(project_root / ".sa" / "repositories.toml")
         environment_file = project_root / ".sa" / "environments.toml"
@@ -231,7 +231,7 @@ class Application:
         self.store = Store(directory)
         # Trace 使用独立存储，不参与任何投递决定。
         enabled = env.get("SA_TRACE_ENABLED", "0").lower() in ("1", "true", "yes")
-        self.trace = create_trace(directory / "trace", enabled=enabled)
+        self.trace = trace_create(directory / "trace", enabled=enabled)
         try:
             if mode != "demo":
                 self._worker_types = self._configure_worker_types(self._worker_types)
@@ -460,11 +460,11 @@ class Application:
                                     ensure_active=lambda: self._ensure_binding(identity))
         if selected.runtime != "codex" or selected.command is None or selected.home is None:
             raise BackendError("Worker 运行时缺少有效配置")
-        rollout = self.trace.enabled and self._rollout
+        trace_rollout_enabled = self.trace.enabled and self._trace_rollout_enabled
         return CodexWorkerRuntime(str(selected.command), selected.home, workspace, tools,
                                   auth=self.auth, model=selected.model, trace=self.trace,
                                   reasoning_effort=selected.reasoning_effort,
-                                  rollout_root=self._directory / "trace" / "codex-rollouts" / key if rollout else None)
+                                  rollout_root=self._directory / "trace" / "codex-rollouts" / key if trace_rollout_enabled else None)
 
     def _get_authentication(self) -> AuthenticationState:
         """读取本机授权摘要，不启动 Worker 或请求远端。"""

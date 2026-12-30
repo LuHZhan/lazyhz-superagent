@@ -7,7 +7,7 @@ from time import monotonic
 from typing import TypedDict
 
 from ..errors import BackendError
-from ..observability import safe_emit
+from ..observability import trace_emit_safe
 from ..sources.trigger import Trigger
 from .router import RoutingCandidate, RoutingDecision
 
@@ -130,7 +130,7 @@ class DeepSeekRouter:
         request = self._build_request(trigger, candidates)
         connection = http.client.HTTPSConnection("api.deepseek.com", timeout=45)
         started = monotonic()
-        safe_emit(trace, "model.request", component="router", task_id=task_id,
+        trace_emit_safe(trace, "model.request", component="router", task_id=task_id,
                   source="deepseek_api", data={"request": request})
         try:
             connection.request("POST", "/chat/completions", json.dumps(request).encode(), {
@@ -145,7 +145,7 @@ class DeepSeekRouter:
             data = json.loads(raw)
             choice = data["choices"][0]
             message = choice["message"]
-            safe_emit(trace, "model.response", component="router", task_id=task_id, source="deepseek_api",
+            trace_emit_safe(trace, "model.response", component="router", task_id=task_id, source="deepseek_api",
                       data={"model": data.get("model", self.model), "usage": data.get("usage"),
                             "message": {key: message[key] for key in ("role", "content") if key in message},
                             "finishReason": choice.get("finish_reason"),

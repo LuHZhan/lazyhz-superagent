@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sa_trace.rollout import RolloutDiagnostics
+from sa_trace.rollout import TraceRolloutDiagnostics
 
 
 class Observer:
@@ -24,7 +24,7 @@ class RolloutTraceTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.observer = Observer()
-        self.diagnostics = RolloutDiagnostics(self.root / "trace", "codex.exe", self.observer)
+        self.diagnostics = TraceRolloutDiagnostics(self.root / "trace", "codex.exe", self.observer)
         self.addCleanup(self.diagnostics.close)
         self.scope = {"task_id": "task-a", "run_id": "run-a", "component": "worker",
                       "session_id": "session-a", "turn_id": "turn-a"}
@@ -147,5 +147,5 @@ class RolloutTraceTests(unittest.TestCase):
     def test_diagnostics_root_must_be_outside_credentials_and_workspaces(self):
         for path in (self.root / "home" / "trace", self.root / "work", self.root):
             with self.subTest(path=path), self.assertRaises(ValueError):
-                RolloutDiagnostics(path, "codex.exe", self.observer,
+                TraceRolloutDiagnostics(path, "codex.exe", self.observer,
                                    forbidden_roots=(self.root / "home", self.root / "work"))

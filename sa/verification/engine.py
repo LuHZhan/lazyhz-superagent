@@ -14,7 +14,7 @@ from ..db import verification_dao as dbs
 from ..db.store import identifier
 from ..errors import BackendError
 from ..execution.docker import DockerExecutor
-from ..observability import safe_emit
+from ..observability import trace_emit_safe
 from ..ontology.semantics import KnowledgeManifest, ensure_domains
 from ..workers.runtime import WorkerInput
 from ..workers.tools import WorkerTools
@@ -420,7 +420,7 @@ class Verification:
         if current["status"] == "waiting_human":
             config = json.loads(run["plan_snapshot_json"])[current["step_index"]]
             trace_step(self.service.trace, task_id, current, config, "cancelled")
-        safe_emit(self.service.trace, "verification.run.finished", task_id=task_id, run_id=run_id,
+        trace_emit_safe(self.service.trace, "verification.run.finished", task_id=task_id, run_id=run_id,
                   data={"status": "cancelled"})
         if self.sessions.stop_worker(attempt):
             self.workspace.executor.stop_task(attempt)

@@ -17,7 +17,7 @@ from ..db.store import now
 from ..db.task_dao import TaskDAO
 from ..db.workspace_dao import WorkspaceDAO
 from ..execution.docker import DockerExecutor, StopResult, WorkspaceMount
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..repositories import Repository, Worktree
 from ..repositories.git import inspect_changes
 from ..workers.runtime import WorkerOutput, WorkerToolDeferred
@@ -316,21 +316,21 @@ class WorkspaceTools:
         scope = {"component": "workspace", "task_id": task.get("id"), "run_id": task.get("runId"),
                  "session_id": task.get("threadId"), "item_id": call_id}
         request = {"name": name, "arguments": arguments, "callId": call_id}
-        safe_emit(self.trace, "workspace.tool.started", **scope, data=request)
+        trace_emit_safe(self.trace, "workspace.tool.started", **scope, data=request)
         try:
             result = self._call(task, name, arguments, call_id)
         except WorkerToolDeferred as error:
-            safe_emit(self.trace, "workspace.tool.completed", **scope,
+            trace_emit_safe(self.trace, "workspace.tool.completed", **scope,
                       data={**request, "status": "waiting", "output": error.output.__dict__,
                             "durationMs": round((monotonic() - started) * 1000)})
             raise
         except Exception as error:
-            safe_emit(self.trace, "workspace.tool.failed", **scope,
+            trace_emit_safe(self.trace, "workspace.tool.failed", **scope,
                       data={**request, "errorType": type(error).__name__,
                             "error": str(error) if isinstance(error, ValueError) else "工作区操作失败",
                             "durationMs": round((monotonic() - started) * 1000)})
             raise
-        safe_emit(self.trace, "workspace.tool.completed", **scope,
+        trace_emit_safe(self.trace, "workspace.tool.completed", **scope,
                   data={**request, "result": result, "durationMs": round((monotonic() - started) * 1000)})
         return result
 

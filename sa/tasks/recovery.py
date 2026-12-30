@@ -15,12 +15,12 @@ from ..db.task_dao import TaskDAO
 from ..db.task_views import TaskView, build_task_view
 from ..db.workspace_dao import WorkspaceDAO
 from ..errors import BackendError
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..workers.runtime import WorkerOutput
 from ..workers.worker import Workers
 from .execution import build_worker_input, publish_output, validate_output
 from .rules import get_block_reason
-from .timing import TaskTiming
+from .trace_timing import TraceTaskTiming
 from .workspaces import TaskWorkspaces
 
 
@@ -32,7 +32,7 @@ class TaskRecovery:
     workers: Workers
     workspaces: TaskWorkspaces
     route_ready: threading.Event
-    timing: TaskTiming
+    trace_timing: TraceTaskTiming
     trace: TraceSink | None
 
     def retry(self, task_id: str) -> str:
@@ -54,8 +54,8 @@ class TaskRecovery:
             TaskDAO.requeue(db, task_id)
         if task["stage"] == "route":
             self.route_ready.set()
-        safe_emit(self.trace, "task.retry", task_id=task_id, data={"stage": task["stage"]})
-        self.timing.observe(self.store, self.trace, task_id, reason="retry")
+        trace_emit_safe(self.trace, "task.retry", task_id=task_id, data={"stage": task["stage"]})
+        self.trace_timing.observe(self.store, self.trace, task_id, reason="retry")
         return task_id
 
     def reconcile(self, task_id: str) -> bool:
@@ -113,10 +113,10 @@ class TaskRecovery:
                 TaskDAO.end_run(db, task_id, status="queued")
             else:
                 publish_output(self.workspaces, db, task_id, output)
-        safe_emit(self.trace, "worker.reconciled", task_id=task_id, run_id=event["run_id"],
+        trace_emit_safe(self.trace, "worker.reconciled", task_id=task_id, run_id=event["run_id"],
                   session_id=event["native_session"], turn_id=event["native_turn"],
                   data={"reason": "history_verified", "originalEndAt": None})
-        self.timing.observe(self.store, self.trace, task_id, reason="reconciled")
+        self.trace_timing.observe(self.store, self.trace, task_id, reason="reconciled")
         return True
 
     def retry_interrupted(self, task_id: str, expected_turn_id: str) -> str:
@@ -189,5 +189,5 @@ class TaskRecovery:
             self.workspaces.enqueue(db, task, "sa:continuation", event["worker_input"])
             self.store.add_message(db, task_id, "system",
                 "已按本人明确要求继续；原回合已确认中断且无执行内容，保留原投递记录及已核对权限。")
-        self.timing.observe(self.store, self.trace, task_id, reason="retry_interrupted")
+        self.trace_timing.observe(self.store, self.trace, task_id, reason="retry_interrupted")
         return task_id

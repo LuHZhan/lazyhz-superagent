@@ -5,7 +5,7 @@ import json
 from collections import deque
 from collections.abc import Callable
 
-from ..observability import TraceSink, isolate_trace, safe_emit
+from ..observability import TraceSink, trace_emit_safe, trace_isolate
 from .codex_protocol import (
     AccessBlocked,
     RequestRejected,
@@ -48,9 +48,9 @@ class StdioSession:
         self.trace_scope: dict[str, str | None] = {}
         self._trace_pending: dict[int | str, str] = {}
         self._trace_tools: dict[int | str, dict[str, object]] = {}
-        self.rollout_status: dict[str, str] | None = None
+        self.trace_rollout_status: dict[str, str] | None = None
 
-    def bind_trace(self, trace: TraceSink | None, task: WorkerBinding, component: str) -> None:
+    def trace_bind(self, trace: TraceSink | None, task: WorkerBinding, component: str) -> None:
         """为当前连接设置观察器和后续消息的事件归属。
 
         Args:
@@ -75,7 +75,7 @@ class StdioSession:
         for name, key in (("session_id", "threadId"), ("turn_id", "turnId"), ("item_id", "itemId")):
             if isinstance(params.get(key), str):
                 scope[name] = params[key]
-        safe_emit(self.trace, kind, **scope, data=data, source="codex_app_server")
+        trace_emit_safe(self.trace, kind, **scope, data=data, source="codex_app_server")
 
     @staticmethod
     def _trace_error(message: dict[str, object]) -> dict[str, str]:
@@ -89,7 +89,7 @@ class StdioSession:
         """
         return {"category": get_auth_problem(message) or "execution_error"}
 
-    def _observe(self, message: dict[str, object], *, outgoing: bool) -> None:
+    def _trace_observe(self, message: dict[str, object], *, outgoing: bool) -> None:
         """只记录允许的协议字段，排除认证 RPC 和未识别的消息。
 
         Args:
@@ -98,10 +98,10 @@ class StdioSession:
         """
         if self.trace is None or not self.trace_scope:
             return
-        with isolate_trace("codex.protocol"):
-            self._observe_message(message, outgoing=outgoing)
+        with trace_isolate("codex.protocol"):
+            self._trace_observe_message(message, outgoing=outgoing)
 
-    def _observe_message(self, message: dict[str, object], *, outgoing: bool) -> None:
+    def _trace_observe_message(self, message: dict[str, object], *, outgoing: bool) -> None:
         """按传输方向和请求 ID 区分请求、回执与异步事件。
 
         Args:
@@ -147,9 +147,9 @@ class StdioSession:
             self._trace_event(kind, data)
             return
         if isinstance(params, dict):
-            self._observe_event(message, params)
+            self._trace_observe_event(message, params)
 
-    def _observe_event(self, message: dict[str, object], params: dict[str, object]) -> None:
+    def _trace_observe_event(self, message: dict[str, object], params: dict[str, object]) -> None:
         """只记录可观察事件的允许字段，保留后续工具回执需要的关联信息。
 
         Args:
@@ -202,7 +202,7 @@ class StdioSession:
         async with self._write_lock:
             self.process.stdin.write(json.dumps(value, ensure_ascii=False).encode("utf-8") + b"\n")
             await self.process.stdin.drain()
-        self._observe(value, outgoing=True)
+        self._trace_observe(value, outgoing=True)
 
     async def receive(self) -> dict[str, object]:
         """从标准输出读取一条消息，发现已确认的授权错误时先暂停再退出。
@@ -221,7 +221,7 @@ class StdioSession:
         message = json.loads(line)
         if not isinstance(message, dict):
             raise TypeError("无效的 App Server 消息")
-        self._observe(message, outgoing=False)
+        self._trace_observe(message, outgoing=False)
         reason = get_auth_problem(message) if self.on_auth_error is not None else None
         if reason is not None:
             await asyncio.to_thread(self.on_auth_error, reason)

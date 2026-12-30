@@ -13,14 +13,14 @@ from ..db.store import Store
 from ..db.task_dao import TaskDAO
 from ..db.task_views import build_task_view
 from ..errors import BackendError
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..workers.permissions import PermissionResult
 from ..workers.runtime import DeliveryUncertain
 from ..workers.tools import WorkerIdentity
 from ..workers.worker import Workers
 from .models import Run
 from .rules import get_block_reason
-from .timing import TaskTiming
+from .trace_timing import TraceTaskTiming
 from .workspaces import TaskWorkspaces
 
 
@@ -31,7 +31,7 @@ class PermissionResolution:
     store: Store
     workers: Workers
     workspaces: TaskWorkspaces
-    timing: TaskTiming
+    trace_timing: TraceTaskTiming
     trace: TraceSink | None
 
     def _save_permission_session(
@@ -61,7 +61,7 @@ class PermissionResolution:
             if task["run_id"] != run.id or (turn_id is None and task["status"] != "running"):
                 raise BackendError("任务已暂停，停止权限解析投递")
             PermissionDAO.save_batch_session(db, batch_id, session_id, turn_id)
-        safe_emit(self.trace, "permission.session", component="permission_interpreter", task_id=run.task["id"],
+        trace_emit_safe(self.trace, "permission.session", component="permission_interpreter", task_id=run.task["id"],
                   run_id=run.id, session_id=session_id, turn_id=turn_id, data={"batchId": batch_id})
 
     def resolve(self, run: Run) -> bool:
@@ -94,7 +94,7 @@ class PermissionResolution:
         if batch is None:
             return True
         completed = False
-        safe_emit(self.trace, "permission.started", component="permission_interpreter", task_id=run.task["id"],
+        trace_emit_safe(self.trace, "permission.started", component="permission_interpreter", task_id=run.task["id"],
                   run_id=run.id, data={"batchId": batch["id"], "context": json.loads(batch["context"])})
 
         save_permission = partial(self._save_permission_session, run, batch["id"])
@@ -106,7 +106,7 @@ class PermissionResolution:
             completed = True
             proceed, question = self._apply_permissions(run, batch, value)
             # 业务事务提交后才报告权限应用结果。
-            safe_emit(self.trace, "permission.completed", component="permission_interpreter",
+            trace_emit_safe(self.trace, "permission.completed", component="permission_interpreter",
                       task_id=run.task["id"], run_id=run.id,
                       data={"batchId": batch["id"], "result": value, "questionId": question})
             return proceed
@@ -128,7 +128,7 @@ class PermissionResolution:
                 status = "uncertain" if uncertain else ("paused" if task["hold_reason"] else "failed")
                 TaskDAO.end_run_if_current(db, run.task["id"], run.id, status=status,
                                            error=task["hold_reason"] or detail)
-            safe_emit(self.trace, "permission.failed", component="permission_interpreter", task_id=run.task["id"],
+            trace_emit_safe(self.trace, "permission.failed", component="permission_interpreter", task_id=run.task["id"],
                       run_id=run.id, data={"batchId": batch["id"], "error": detail, "uncertain": uncertain})
             return False
 
@@ -217,5 +217,5 @@ class PermissionResolution:
             else:
                 status = "queued"
             TaskDAO.apply_run_result(db, task_id, status=status, question_id=question, error=reason)
-        self.timing.observe(self.store, self.trace, task_id, reason="permissions_reconciled")
+        self.trace_timing.observe(self.store, self.trace, task_id, reason="permissions_reconciled")
         return True

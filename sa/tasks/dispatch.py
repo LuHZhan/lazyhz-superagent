@@ -15,12 +15,12 @@ from ..db.event_dao import EventDAO
 from ..db.store import Store, identifier
 from ..db.task_dao import TaskDAO
 from ..db.workspace_dao import WorkspaceDAO
-from ..observability import TraceSink, safe_emit
+from ..observability import TraceSink, trace_emit_safe
 from ..routing.router import Router, RoutingDecision
 from ..sources.trigger import Trigger
 from ..workers.catalog import WorkerTypeCatalog
 from .rules import get_block_reason
-from .timing import TaskTiming
+from .trace_timing import TraceTaskTiming
 from .workspaces import PREPARE
 
 
@@ -89,7 +89,7 @@ class TaskDispatcher:
     router: Router
     routers_by_source: dict[str, Router]
     get_worker_types: Callable[[], WorkerTypeCatalog]
-    timing: TaskTiming
+    trace_timing: TraceTaskTiming
     trace: TraceSink | None
 
     def route_next(self) -> bool:
@@ -114,9 +114,9 @@ class TaskDispatcher:
         started = monotonic()
         routing_id = identifier()
         routed_event = json.loads(events[-1]["data"])
-        self.timing.claimed(self.trace, task_id, routing_id, phase="route",
+        self.trace_timing.claimed(self.trace, task_id, routing_id, phase="route",
                             source_instance=routed_event["source_instance"], event_id=routed_event["event_id"])
-        safe_emit(self.trace, "router.started", component="router", task_id=task_id, run_id=routing_id,
+        trace_emit_safe(self.trace, "router.started", component="router", task_id=task_id, run_id=routing_id,
                   data={"instruction": request.content, "title": request.title, "candidates": candidates,
                         "backend": type(router).__name__})
         try:
@@ -135,18 +135,18 @@ class TaskDispatcher:
         except Exception as error:  # noqa: BLE001 - Router failures become durable task failures.
             with self.store.transaction() as db:
                 TaskDAO.mark_routing_failed(db, task_id, str(error))
-            safe_emit(self.trace, "router.failed", component="router", task_id=task_id, run_id=routing_id,
+            trace_emit_safe(self.trace, "router.failed", component="router", task_id=task_id, run_id=routing_id,
                       data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)})
-            self.timing.observe(self.store, self.trace, task_id, reason="router_failed")
+            self.trace_timing.observe(self.store, self.trace, task_id, reason="router_failed")
             return True
         reply = (routed_event["source_instance"], routed_event["event_id"]) if len(events) > 1 else None
         target, applied, decision = self._apply_routing(
             task_id, decision, request.content, reply, explicit_worker=original.worker_type_id is not None,
         )
-        safe_emit(self.trace, "router.completed", component="router", task_id=task_id, run_id=routing_id,
+        trace_emit_safe(self.trace, "router.completed", component="router", task_id=task_id, run_id=routing_id,
                   data={"decision": asdict(decision), "applied": applied, "targetTaskId": target,
                         "durationMs": round((monotonic() - started) * 1000)})
-        self.timing.observe(self.store, self.trace, target, reason="router_completed")
+        self.trace_timing.observe(self.store, self.trace, target, reason="router_completed")
         return True
 
     def _apply_routing(
