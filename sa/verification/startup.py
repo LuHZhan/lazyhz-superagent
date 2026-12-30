@@ -158,7 +158,8 @@ class VerificationStartup:
             check(version is not None, f'{step["repository_id"]} 尚未初始化项目知识，请先独立维护')
             check(key in required, f"{key} 缺少已确认的 VaC 规格")
             ontology_dao.load_snapshot(db, scope, version)
-            versions[step["repository_id"]] = step["ontology_version"] = version
+            versions[step["repository_id"]] = version
+            step["ontology_version"] = version
         if enabled:
             check(expected is not None, "请先确认所选仓库的项目知识版本")
         if expected is not None:

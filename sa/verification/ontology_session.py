@@ -21,12 +21,15 @@ from ..ontology.react import (
 )
 from ..ontology.semantics import (
     DOMAIN_NAMES,
+    KnowledgeManifest,
     build_domains,
     ensure_domains,
     ground_project,
 )
 from ..repositories.catalog import Repository
 from ..tasks.permissions import config_identity
+from ..workers.runtime import WorkerInput
+from ..workers.tools import ToolDefinition
 from ..workers.worker import Worker
 from .protocol import BUILDER_SKILL, check, encode
 from .tools import STRING, definition
@@ -147,14 +150,16 @@ class OntologyBuilder:
             check(self._capture(db) == (self.scope, self.repo), "维护期间仓库登记或授权已变化")
         check(self.repo.head() == self.commit, "维护期间仓库提交已变化")
 
-    def definitions(self, task: dict) -> list[dict]:
+    def definitions(self, task: WorkerInput) -> list[ToolDefinition]:
         """Builder 不接收 Tester、Shell、设备、写入或发布工具。"""
         return [
             definition("source_search", "搜索本仓库源码字面量，path_filter 可传空串", query=STRING, path_filter=STRING),
             definition("source_context", "按本轮 S 编号读取前后各 12 行，每行独立举证", ref=STRING),
         ]
 
-    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+    def call(
+        self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str,
+    ) -> dict[str, object]:
         """只在本次授权内检索源码，返回位置、临时编号与片段。"""
         check(not self.closed and self.mounts and task.get("assignmentId") == self.attempt, "维护身份已失效")
         check(isinstance(arguments, dict), "仅允许通过受控工具读取源码")
@@ -162,11 +167,16 @@ class OntologyBuilder:
         args = (self.attempt, self.repo.environment, self.mounts, self.repo_id)
         if name == "source_search" and arguments.keys() == {"query", "path_filter"}:
             query, path_filter = arguments["query"], arguments["path_filter"]
+            if not isinstance(query, str) or not isinstance(path_filter, str):
+                raise ValueError("搜索词和路径过滤条件必须是文本")
             validate_query(query, path_filter)
             self._ensure_access()
             found = executor.search_source(*args, query, path_filter)
         elif name == "source_context" and arguments.keys() == {"ref"}:
-            location = self.sources.resolve("上下文", [arguments["ref"]]).locations[0]
+            ref = arguments["ref"]
+            if not isinstance(ref, str):
+                raise ValueError("上下文缺少本次源码证据")
+            location = self.sources.resolve("上下文", [ref]).locations[0]
             self._ensure_access()
             found = executor.source_context(*args, location)
             check(found["matches"], "来源已变化或不可用，请重新检索")
@@ -175,8 +185,8 @@ class OntologyBuilder:
         self._ensure_access()
         return {"matches": self.sources.add_hits(found["matches"]), "truncated": found["truncated"]}
 
-    def _propose(self, worker: Worker, task: dict, context: dict) -> dict:
-        """校验项目图，允许 React 项目在同一会话修正一次非空候选。
+    def _propose(self, worker: Worker, task: WorkerInput, context: dict) -> dict:
+        """将会话编号写回本次任务，允许 React 项目在同一会话修正一次非空候选。
 
         Args:
             worker: 绑定本次只读来源表的项目 Builder。
@@ -218,7 +228,7 @@ class OntologyBuilder:
             }
         return ground_project(submit(correction), domains, self.sources)
 
-    def build(self, names: list[str], previous: int | None, focus: str = "") -> dict:
+    def build(self, names: list[str], previous: int | None, focus: str = "") -> KnowledgeManifest:
         """在独立会话中构建候选，完成全部校验后原子发布。
 
         Args:

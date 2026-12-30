@@ -111,14 +111,16 @@ SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows
 
 只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。可选模型列表本身不能证明账号有权限。
 
-Worker 模型和推理强度可通过项目 `.env.local` 或同名进程环境变量设置，进程环境变量优先。下面使用 GPT-6.3 Astra 的 high 强度。
+内置 Codex Worker 的模型和推理强度可通过项目 `.env.local` 或同名进程环境变量设置，进程环境变量优先。下面使用 GPT-6.3 Astra 的 high 强度。
 
 ```dotenv
 SA_CODEX_MODEL=gpt-6.3-astra
 SA_CODEX_REASONING_EFFORT=high
 ```
 
-重新启动 SA 后生效。推理强度适用于新建和恢复会话的每次请求，包括权限解析和验证角色。留空时不覆盖 Codex App Server 的推理强度。支持的值取决于模型。
+重新启动 SA 后生效。推理强度适用于 Codex 新建和恢复会话的每次请求，包括权限解析和验证角色。留空时使用 Codex App Server 的默认值。支持的值取决于模型。以上设置不影响 ACP Worker。
+
+模型和非空推理强度都计入 Codex 的配置指纹。已绑定指纹的任务若提示「执行配置已变更」，请恢复原模型和推理强度再重启 SA。建议在任务结束后切换配置。
 
 2026-12-02 本人官方授权、订阅权限、独立进程读取、真实文本推理及双测试仓的动态工具联调已通过。未启用工作区工具时用于材料分析和本地问答；真实业务 BUG 修复与 MR 交付仍待验收。
 

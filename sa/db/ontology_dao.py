@@ -99,7 +99,10 @@ def publish_domains(db: Connection, documents: dict[str, dict], baselines: dict[
     if (not isinstance(baselines, dict) or baselines.keys() != documents.keys()
             or any(n is not None and (type(n) is not int or n < 1) for n in baselines.values())):
         raise ValueError("请核对所选领域的基线版本")
-    return {key: publish_version(db, "domain", key, value, baselines[key]) for key, value in documents.items()}
+    versions: dict[str, int] = {}
+    for name, document in documents.items():
+        versions[name] = publish_version(db, "domain", name, document, baselines[name])
+    return versions
 
 
 def load_snapshot(db: Connection, scope: str, version: int) -> SemanticSnapshot:

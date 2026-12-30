@@ -68,6 +68,9 @@ class WorkerAssignment(WorkerBinding):
     workerConfigId: NotRequired[str | None]
 
 
+VaCPhase = Literal["criteria", "write", "review", "diagnosis"]
+
+
 class WorkerInput(WorkerAssignment):
     """执行和验证回合共用的任务输入。可选字段随任务来源和工具能力提供。"""
 
@@ -87,7 +90,7 @@ class WorkerInput(WorkerAssignment):
     verificationPrompt: NotRequired[str]
     ontologyBuild: NotRequired[Literal["domain", "project"]]
     vacRole: NotRequired[Literal["writer", "reviewer"]]
-    vacPhase: NotRequired[Literal["criteria", "write", "review", "diagnosis"]]
+    vacPhase: NotRequired[VaCPhase]
     diagnosisRefs: NotRequired[list[str]]
 
 

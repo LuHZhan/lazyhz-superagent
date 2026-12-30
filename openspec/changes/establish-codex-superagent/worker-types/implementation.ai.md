@@ -77,9 +77,9 @@ isolation_verified = false
 ## 委派、执行与数据迁移
 
 1. **受理（P1）。** [Trigger](../../../../sa/sources/trigger.py) 可带 `worker_type_id`，省略时为 `None`，兼容旧事件缺字段。首次受理时把解析后的 ID 写入 `tasks.worker_type_id`，与首次输入同事务提交。合入已有任务时不改目标类型，显式选择冲突时先澄清。回复和续办不重新解析默认值。
-2. **绑定。** 在任务记录保存 `worker_type_id` 与必要的非敏感配置标识。首次委派与 `worker_id`、`assignment_id` 原子绑定。重载改变实际程序、账户引用、模型或协议时，不用新配置替代旧绑定。历史配置只用来核对，启动前仍需复核当前可信目录和授权。
+2. **绑定。** 在任务记录保存 `worker_type_id` 与必要的非敏感配置标识。首次委派与 `worker_id`、`assignment_id` 原子绑定。重载改变实际程序、账户引用、模型或协议时，不用新配置替代旧绑定。内置 Codex 的非空推理强度也参与配置指纹。未设置时沿用旧算法，已绑定任务若检测到指纹变化，需恢复原配置再续办。历史配置只用来核对，启动前仍需复核当前可信目录和授权。
 3. **构造。** [Workers.get](../../../../sa/workers/worker.py) 接收已绑定的类型和原身份。命中缓存时一并核验，未命中按协议选择 `CodexWorkerRuntime` 或 [ACPWorkerRuntime](../../../../sa/workers/acp.py)。工厂只构造对象，首次使用时再启动通信。验证步骤继承所属任务的类型和配置指纹，独立建立会话。
-4. **迁移。** [Store](../../../../sa/db/store.py) 在启动恢复前将 SQLite 升至 v10。v8 及更早的真实任务归为 `codex`，演示数据归为 `demo`。v9 保留类型 ID。新增 `worker_type_name`、`worker_config_id`，旧记录缺失的配置指纹保持未知，仅内置类型允许无指纹恢复。`acp_sessions` 按类型和会话 ID 唯一登记所有 ACP 新会话，包括验证与权限解析。`worker_deliveries` 按任务、执行 ID、阶段登记工作和权限投递。
+4. **迁移。** [Store](../../../../sa/db/store.py) 在启动恢复前将 SQLite 升至 v11。缺少类型列时，真实任务归为 `codex`，演示数据归为 `demo`。已有类型 ID 和 v10 的绑定保持不变。保留 VaC 分支 v9 的验收规格，仅在缺失时添加 `vac_json`。旧库按需补齐 `worker_type_name`、`worker_config_id`，旧记录缺失的配置指纹保持未知，仅内置类型允许无指纹恢复。`acp_sessions` 按类型和会话 ID 唯一登记所有 ACP 新会话，包括验证与权限解析。`worker_deliveries` 按任务、执行 ID、阶段登记工作和权限投递。
 
 ## ACP 回合与恢复
 

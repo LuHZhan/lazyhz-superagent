@@ -16,6 +16,7 @@ from ..verification.protocol import (
     check_failure,
     encode,
     nonempty,
+    program_digest,
     validate,
     validate_guidance,
 )
@@ -666,7 +667,26 @@ def advance_run(db: Connection, run: Row, index: int) -> tuple[str, PlanStep] | 
     return (attempt_id, step) if is_human else None
 
 
-def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict, str]:
+def get_completed_attempt(db: Connection, run_id: str, attempt: str) -> Row:
+    """只允许复跑指定运行中已经完成的尝试。
+
+    Args:
+        db: 原任务库的只读事务。
+        run_id: 该任务最近一次验证运行。
+        attempt: 用户指定的节点尝试。
+
+    Returns:
+        原始步骤，不取代为相邻节点或其他运行的同名步骤。
+
+    Raises:
+        ValueError: 尝试不存在或尚未完成。
+    """
+    step = db.execute("SELECT * FROM verification_steps WHERE id=? AND run_id=?", (attempt, run_id)).fetchone()
+    check(step and step["status"] == "completed", "只能独立复跑最近一轮中已完成的 VaC 尝试")
+    return step
+
+
+def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict[str, object], str]:
     """只从当前节点的执行前审查记录恢复程序，不使用上次结果或事后诊断。
 
     Args:
@@ -709,7 +729,7 @@ def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict, str]:
           "VaC 执行需要独立检查点、编写和审查记录")
     draft, initial = events["review_draft"], events["review_criteria"]
     decision = events["review_decision"]
-    digest = hashlib.sha256(encode(draft["program"]).encode()).hexdigest()
+    digest = program_digest(draft["program"])
     check(all(nonempty(draft.get(k)) and nonempty(initial.get(k))
               and draft[k] != initial[k] == decision.get(k) for k in ("session", "worker")),
           "VaC 审查身份与编写者未隔离")
@@ -718,7 +738,7 @@ def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict, str]:
     return draft["program"], digest
 
 
-def _check_review(db: Connection, run: Row, step: Row, version: str, output: dict) -> None:
+def _check_review(db: Connection, run: Row, step: Row, version: str, output: StepOutput) -> None:
     """对比执行前批准的程序与本次所有实际请求、报告。"""
     program, digest = get_approved_vac(db, run, step)
     checks = program["checks"]
@@ -1233,7 +1253,9 @@ def finish_inconclusive(db: Connection, run_id: str) -> None:
     )
 
 
-def read_handoff(db: Connection, task_id: str, run: Row, key: str, attempt: str) -> Row | None:
+def read_handoff(
+    db: Connection, task_id: str, run: Row, key: str, attempt: str, *, own_evidence_only: bool = False,
+) -> Row | None:
     """仅向当前节点提供自身记录和本仓库已交接的材料。
 
     Args:
@@ -1242,10 +1264,17 @@ def read_handoff(db: Connection, task_id: str, run: Row, key: str, attempt: str)
         run: 当前验证运行。
         key: 材料 ID。
         attempt: 当前尝试 ID。
+        own_evidence_only: 编写和审查限定本次执行证据，排除角色记录及上游材料。
 
     Returns:
         允许读取的材料，未授权或不存在时返回 None。
     """
+    if own_evidence_only:
+        return db.execute(
+            """SELECT content,mime_type,summary,summary_error FROM verification_artifacts
+               WHERE task_id=? AND run_id=? AND id=? AND attempt_id=? AND kind NOT GLOB 'review_*'""",
+            (task_id, run["id"], key, attempt),
+        ).fetchone()
     step = get_latest_attempt(db, run["id"])
     inputs = json.loads(step["input_json"])
     if inputs.get("repository_id"):

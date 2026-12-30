@@ -2,9 +2,10 @@
 
 import re
 from copy import deepcopy
+from typing import cast
 
 from .VaCCompiler import STEP_LIMIT
-from .VaCIR import VaCIR
+from .VaCIR import AcceptanceSpec, VaCIR
 
 READS = {"find", "bounds", "visible", "wait_until", "require", "read_position"}
 GESTURES = {"tap", "swipe", "back"}
@@ -16,7 +17,7 @@ def _is_target(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[\w.-]{1,100}", value) is not None
 
 
-def _ensure_gesture(step: dict) -> None:
+def ensure_gesture(step: object) -> None:
     """检查已规范化的触发动作，禁止未知字段和自我排除。"""
     if not isinstance(step, dict) or not _is_target(step.get("target")):
         raise ValueError("触发动作需要有效目标")
@@ -36,7 +37,7 @@ def _ensure_gesture(step: dict) -> None:
         raise ValueError("触发动作字段无效")
 
 
-def validate_spec(spec: dict) -> dict:
+def validate_spec(spec: object) -> AcceptanceSpec:
     """校验用户确认的验收规格，拒绝动作、观察对象和预期之间的歧义。
 
     Args:
@@ -60,16 +61,16 @@ def validate_spec(spec: dict) -> dict:
     if target in spec["prepare"]:
         raise ValueError("准备阶段不能操作核对目标")
     if trigger is not None:
-        _ensure_gesture(trigger)
+        ensure_gesture(trigger)
         if trigger["target"] in spec["prepare"]:
             raise ValueError("准备动作不能重复触发目标")
         if ("exclude" in trigger and trigger["exclude"] != target) or (
                 trigger["action"] == "back" and trigger["target"] != target):
             raise ValueError("排除区域和返回键必须绑定核对目标")
-    return deepcopy(spec)
+    return cast(AcceptanceSpec, deepcopy(spec))
 
 
-def compile_program(request: dict) -> dict:
+def compile_program(request: object) -> dict[str, object]:
     """仅编译受限的区域表达式，保留目标引用，坐标必须由驱动现场计算。
 
     Args:
@@ -107,12 +108,12 @@ def compile_program(request: dict) -> dict:
                         step["exclude"] = excluded
                     case _:
                         raise ValueError("点击区域只接受 safe_point(subtract(bounds, bounds))")
-            _ensure_gesture(step)
+            ensure_gesture(step)
         steps.append(step)
     return {"steps": steps, "expect": deepcopy(request["expect"])}
 
 
-def ensure_acceptance(plan: VaCIR, spec: dict) -> None:
+def ensure_acceptance(plan: VaCIR, spec: AcceptanceSpec) -> None:
     """整批执行和报告复核共用的规格检查，比较完整操作序列和唯一断言。
 
     Args:

@@ -18,6 +18,18 @@ class ActionStep(TypedDict):
     direction: NotRequired[str]
 
 
+class AcceptanceSpec(TypedDict):
+    """用户确认的设备验收规格。没有触发动作时只核对当前状态。"""
+
+    step_id: str
+    screen: str
+    target: str
+    prepare: list[str]
+    trigger: ActionStep | None
+    property: Literal["visible", "position_unchanged"]
+    expected: bool
+
+
 class ExpectedAssertion(TypedDict):
     """声明最终检查哪个目标的哪项属性，例如 dialog 的 visible 应为 False。"""
 

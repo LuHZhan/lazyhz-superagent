@@ -15,7 +15,7 @@ from ..db.store import identifier
 from ..errors import BackendError
 from ..execution.docker import DockerExecutor
 from ..observability import safe_emit
-from ..ontology.semantics import ensure_domains
+from ..ontology.semantics import KnowledgeManifest, ensure_domains
 from ..workers.runtime import WorkerInput
 from ..workers.tools import WorkerTools
 from ..workers.worker import Worker
@@ -135,7 +135,7 @@ class Verification:
 
     def maintain_ontology(
         self, task_id: str, repository_id: str, domains: list[str], previous: int | None, focus: str = "",
-    ) -> dict:
+    ) -> KnowledgeManifest:
         """按工作台显式请求维护一份项目知识，不创建测试运行或设备会话。
 
         Args:

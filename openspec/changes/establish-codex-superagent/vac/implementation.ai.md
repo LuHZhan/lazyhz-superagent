@@ -38,7 +38,7 @@
 
 可选字段 `frameworks` 用已选领域名关联来源，例如 `{"react":"S5","react-native":"S6"}`。SA 从对应 `package.json` 的命中行提取项目声明，按原文保留版本范围，未查证的项留空。会话清单里的 `frameworks` 只说明项目声明，`dependencies` 固定公共领域本体版本，`version` 固定项目知识版本，`metamodel` 标识结构版本。
 
-`sa.ontology` 校验对象和依赖，`sa.db.ontology_dao` 在 SQLite 追加不可变版本。项目与领域分别以范围和版本为键，校验内容摘要。项目依赖精确版本，运行计划记录项目版本。工作台将预览返回的 `knowledgeVersions` 随提交清单发给启动接口。任一启用仓库的版本发生变化，均需重新确认。SQLite v11 合并项目知识和多 Worker 两条升级路径。升级时保留 v9 已有的 `vac_json` 规格和 v10 已有的 Worker 绑定，仅补缺失字段。原有验收项迁移后该列为空，历史页面记录保留供回看。Tester 收到 manifest、可执行项和缺口，使用 `browse_semantics(query)` 查候选、`resolve_semantics(id)` 查定义、映射、关系、约束与证据，再按需 `test_read`。源码材料不能充当实测。
+`sa.ontology` 校验对象和依赖，`sa.db.ontology_dao` 在 SQLite 追加不可变版本。项目与领域分别以范围和版本为键，校验内容摘要。项目依赖精确版本，运行计划记录项目版本。工作台将预览返回的 `knowledgeVersions` 随提交清单发给启动接口。任一启用仓库的版本发生变化，均需重新确认。SQLite v11 合并项目知识和多 Worker 两条升级路径。升级时保留 v9 已有的 `vac_json` 规格和 v10 已有的 Worker 绑定，仅补缺失字段。缺少规格的验收项迁移后该列为空，历史页面记录保留供回看。Tester 收到 manifest、可执行项和缺口，使用 `browse_semantics(query)` 查候选、`resolve_semantics(id)` 查定义、映射、关系、约束与证据，再按需 `test_read`。源码材料不能充当实测。
 
 ### 确认与执行
 
@@ -513,6 +513,7 @@ SA 统一生成结论并关联本次报告，不能只选择成功记录。历�
 | [规则入口](../../../../sa/verification/vac_rules.py) | 绑定平台能力与控件，汇总判定 |
 | [角色与结果协议](../../../../sa/verification/protocol.py) | `validate` 校验举证类型，VaC 测试通过须引用本次 VaC 报告 |
 | [节点执行](../../../../sa/verification/vac_review.py) | `VaCReview.run` 编排两名独立 Worker，SA 只执行审查通过的程序 |
+| [独立复跑](../../../../sa/verification/vac_replay.py) | `ReplayRequest` 指定任务、尝试和审批摘要。复跑和普通执行使用同一套预检、驱动和机器判定，复跑证据只存入新目录 |
 | [证据存储](../../../../sa/db/verification_dao.py) | 复用 `artifact` 留存依据，`accept` 在保存节点结果和推进前完成核对，区分工具调用成功与业务断言通过 |
 
 ## 实施后应验证

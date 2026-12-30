@@ -2,9 +2,10 @@
 
 import re
 from collections.abc import Sequence
+from typing import TypedDict
 from xml.etree import ElementTree as ET
 
-from .VaCBindings import DeviceBindings
+from .VaCBindings import DeviceBindings, Target
 from .VaCDriver import PreconditionNotMet
 
 Bounds = tuple[int, int, int, int]
@@ -58,6 +59,13 @@ def contains(rect: Sequence[int], x: int, y: int) -> bool:
     return left <= x < right and top <= y < bottom
 
 
+class NodePage(TypedDict):
+    """设备观察返回的一页节点，节点属性仅包含允许展示的 Android 字段。"""
+
+    total: int
+    nodes: list[dict[str, str | int | None]]
+
+
 class Page:
     """单次 UI 树采集，只在已绑定的包和页面内判定目标状态。"""
 
@@ -82,7 +90,7 @@ class Page:
             raise ValueError("无法解析设备界面树") from error
         self.nodes = [n for n in self.root.iter("node") if n.get("visible-to-user") != "false"]
 
-    def _candidates(self, spec: dict) -> list[ET.Element]:
+    def _candidates(self, spec: Target) -> list[ET.Element]:
         """只按当前应用和一个基础标识匹配，由调用方进一步筛选结构关系。"""
         key = next(k for k in ("id", "description", "text", "description_prefix") if k in spec)
         attribute = {"id": "resource-id", "text": "text"}.get(key, "content-desc")
@@ -94,7 +102,7 @@ class Page:
                  else node.get(attribute) == identifier)
         ]
 
-    def describe_nodes(self, offset: int) -> dict:
+    def describe_nodes(self, offset: int) -> NodePage:
         """分页展示受测包内的标识和结构，序号只在这次快照内有效。
 
         Args:

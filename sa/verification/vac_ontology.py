@@ -5,8 +5,9 @@ from dataclasses import dataclass
 
 from ..ontology.semantics import SemanticSnapshot
 from ..vac.program import READS, ensure_acceptance, validate_spec
-from ..vac.VaCIR import VaCIR
-from .protocol import check
+from ..vac.VaCBindings import DeviceBindings, Target
+from ..vac.VaCIR import AcceptanceSpec, VaCIR
+from .protocol import Criterion, PlanStep, check
 from .vac_targets import bind_targets
 
 READ_PERMISSIONS = {
@@ -26,7 +27,7 @@ CAPABILITIES = {
 }
 
 
-def _preset_actions(spec: dict, targets: dict, preset: dict) -> set[str]:
+def _preset_actions(spec: AcceptanceSpec, targets: dict[str, Target], preset: DeviceBindings) -> set[str]:
     """把项目 Skill 的原有动作上限映射为基础操作，不能把坐标权限升级成任意控件权限。"""
     configured = preset["targets"]
     check(preset["screen"] == spec["screen"], "项目 Skill 限定了其他页面")
@@ -56,7 +57,7 @@ def _preset_actions(spec: dict, targets: dict, preset: dict) -> set[str]:
     return allowed
 
 
-def _bind_spec(snapshot: SemanticSnapshot, spec: dict, step: dict) -> dict:
+def _bind_spec(snapshot: SemanticSnapshot, spec: AcceptanceSpec, step: PlanStep) -> DeviceBindings:
     """只绑定本项引用的真实控件，在冻结的包名和项目预设内收窄权限。"""
     names = {spec["screen"], spec["target"], *spec["prepare"]}
     trigger = spec["trigger"]
@@ -93,10 +94,10 @@ class VaCOntologySnapshot:
     """设备绑定属于本次尝试，不写入项目知识。"""
 
     knowledge: SemanticSnapshot
-    bindings: dict[str, dict]
+    bindings: dict[str, DeviceBindings]
     gaps: dict[str, str]
 
-    def manifest(self) -> dict:
+    def manifest(self) -> dict[str, object]:
         """按验收项列出允许引用的名称和操作，不注入整份本体。"""
         coverage = {
             key: {"actions": conf["actions"], "targets": sorted(conf["targets"])}
@@ -112,12 +113,12 @@ class VaCOntologySnapshot:
         check(isinstance(name, str) and name in allowed, "未授权的程序能力")
         return CAPABILITIES[name]
 
-    def bindings_for(self, criterion: str) -> dict:
+    def bindings_for(self, criterion: str) -> DeviceBindings:
         """缺少规格或项目依据时禁止自行指定控件。"""
         check(criterion in self.bindings, f"{criterion} 缺少已核对的本体依据")
         return deepcopy(self.bindings[criterion])
 
-    def validate_plan(self, criterion: str, plan: VaCIR) -> dict:
+    def validate_plan(self, criterion: str, plan: VaCIR) -> dict[str, object]:
         """预检后记录精确的项目、领域版本和独立验收规格。"""
         spec = self.bindings[criterion]["spec"]
         ensure_acceptance(plan, spec)
@@ -125,7 +126,7 @@ class VaCOntologySnapshot:
 
 
 def bind_snapshot(
-    knowledge: SemanticSnapshot, criteria: list[dict], step: dict, changed: list[str],
+    knowledge: SemanticSnapshot, criteria: list[Criterion], step: PlanStep, changed: list[str],
 ) -> VaCOntologySnapshot:
     """按节点隔离验收项，过期来源只报告缺口，不将过期内容交给模型。"""
     bindings, gaps = {}, {}

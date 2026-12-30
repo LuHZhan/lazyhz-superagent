@@ -105,6 +105,10 @@ class DomainBuildTests(unittest.TestCase):
                 tools.call(task, "source_context", {"ref": "S1"}, "unknown")
             with self.assertRaisesRegex(ValueError, "仅允许"):
                 tools.call(task, "source_context", {"path": "Reader.tsx"}, "forbidden")
+            with self.assertRaisesRegex(ValueError, "证据"):
+                tools.call(task, "source_context", {"ref": ["S1"]}, "invalid-ref")
+            with self.assertRaisesRegex(ValueError, "文本"):
+                tools.call(task, "source_search", {"query": "StoryReader", "path_filter": None}, "invalid-path")
             hits = tools.call(task, "source_search", {"query": "StoryReader", "path_filter": ""}, "search")
             ref = hits["matches"][0]["ref"]
             context = tools.call(task, "source_context", {"ref": ref}, "context")

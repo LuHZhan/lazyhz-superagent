@@ -2,8 +2,9 @@
 
 from collections.abc import Callable
 
-from .program import READS, _ensure_gesture
-from .VaCAndroid import AndroidDriver, _get_element_position
+from .program import READS, ensure_gesture
+from .VaCAndroid import AndroidDriver, AndroidObservation, get_element_position
+from .VaCBindings import DeviceBindings
 from .VaCContext import DriverState
 from .VaCDriver import PreconditionNotMet
 from .VaCEvidenceManager import VaCEvidenceManager
@@ -15,7 +16,7 @@ class ProgramDriver(AndroidDriver):
     """基础工具采用控件相对坐标，拒绝 Tester 直接提交像素。"""
 
     def __init__(
-        self, config: dict, call: Callable[[str, dict], str | bool],
+        self, config: DeviceBindings, call: Callable[[str, dict[str, object]], str | bool],
         check_active: Callable[[], None], evidence: VaCEvidenceManager,
     ) -> None:
         """只注册已确认规格及项目授权允许的基础操作。
@@ -38,11 +39,13 @@ class ProgramDriver(AndroidDriver):
             if set(step) != {"action", "target"}:
                 raise ValueError("读取动作不接受额外参数")
         else:
-            _ensure_gesture(step)
+            ensure_gesture(step)
             if "exclude" in step and step["exclude"] not in self.config["targets"]:
                 raise ValueError("排除区域未授权")
 
-    def _execute_primitive(self, step: ActionStep, state: DriverState) -> dict:
+    def _execute_primitive(
+        self, step: ActionStep, state: DriverState[AndroidObservation],
+    ) -> dict[str, object]:
         """按最新界面树重验前提，手势至多发送一次，记录实际使用的位置。"""
         action, target = step["action"], step["target"]
         if action == "wait_until":
@@ -60,8 +63,9 @@ class ProgramDriver(AndroidDriver):
                 raise PreconditionNotMet("无法确认目标可见")
             return {"visible": True}
         if action == "read_position":
-            state[target] = _get_element_position(page, target)
-            return {"position": state[target].top_left}
+            position = get_element_position(page, target)
+            state[target] = position
+            return {"position": position.top_left}
         spec = self.config["spec"]
         # 前置等待之后的界面仍可能改变。触发与目标必须在同一帧重新确认。
         if step == spec["trigger"] and page.visible(spec["target"]) is not True:

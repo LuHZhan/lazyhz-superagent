@@ -600,6 +600,23 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(phases[0]["session"], phases[-1]["session"])
         self.assertNotEqual(phases[0]["session"], phases[1]["session"])
 
+    def test_review_inherits_worker_binding(self) -> None:
+        """自定义 Worker 类型下，编写和审查继承同一配置与尝试，使用独立身份。"""
+        with self.store.transaction() as db:
+            db.execute("UPDATE tasks SET worker_type_id=?,worker_config_id=? WHERE id=?",
+                       ("custom", "test-config", "task"))
+        self._start_builtin()
+        registry = self.engine.sessions.parent
+        with patch.object(registry, "factory", wraps=registry.factory) as factory:
+            run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        identities = [call.args[0] for call in factory.call_args_list]
+        self.assertEqual(len(identities), 2)
+        self.assertEqual(len({item.worker_id for item in identities}), 2)
+        self.assertEqual(len({item.assignment_id for item in identities}), 1)
+        self.assertEqual({(item.worker_type_id, item.config_id) for item in identities},
+                         {("custom", "test-config")})
+
     def test_revise_before_execution(self) -> None:
         """退回首稿后复审，只有最终程序可以执行一次。"""
         self._start_builtin()
@@ -649,14 +666,14 @@ class VerificationTests(unittest.TestCase):
         run = self.run_step()
         self.assertEqual(run["status"], "verified", run["error"])
         digest = next(r["detail"]["digest"] for r in run["artifacts"] if r["kind"] == "review_decision")
-        args = self.tools, self.root, "task", run["attempts"][-1]["id"], digest
+        source = vac_replay.ReplayRequest("task", run["attempts"][-1]["id"], digest)
         before = run["attempts"][-1]["output"]
         refs = set(before["artifacts"])
-        with patch.object(self.engine, "worker", side_effect=AssertionError("禁止创建模型会话")):
+        with patch.object(Workers, "get", side_effect=AssertionError("禁止创建模型会话")):
             for index, (page, verdict) in enumerate(((CLOSED, "pass"), (CLOSED, "pass"), (OPENED, "fail"))):
                 folder = self.root / f"replay-{index}"
                 self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", page, page, b"png"]
-                result = vac_replay.replay_vac(*args, folder)
+                result = vac_replay.replay_vac(self.tools, self.root, source, folder)
                 self.assertEqual(result["result"], verdict)
                 self.assertFalse(set(result["artifacts"]) & refs)
                 refs.update(result["artifacts"])
@@ -671,21 +688,23 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(run["status"], "verified", run["error"])
         decision = next(r for r in run["artifacts"] if r["kind"] == "review_decision")
         digest = decision["detail"]["digest"]
-        args = self.tools, self.root, "task", run["attempts"][-1]["id"]
+        attempt = run["attempts"][-1]["id"]
+        source = vac_replay.ReplayRequest("task", attempt, digest)
         folder = self.root / "forbidden"
         self.client.call.reset_mock()
         with patch.object(mumu, "session") as session:
             with self.assertRaisesRegex(ValueError, "摘要与已审程序不一致"):
-                vac_replay.replay_vac(*args, "0" * 64, folder)
+                wrong = vac_replay.ReplayRequest("task", attempt, "0" * 64)
+                vac_replay.replay_vac(self.tools, self.root, wrong, folder)
             with self.store.transaction() as db:
                 db.execute("UPDATE task_acceptance_sets SET revision=revision+1")
             with self.assertRaisesRegex(ValueError, "清单"):
-                vac_replay.replay_vac(*args, digest, folder)
+                vac_replay.replay_vac(self.tools, self.root, source, folder)
             with self.store.transaction() as db:
                 db.execute("UPDATE task_acceptance_sets SET revision=revision-1")
                 db.execute("DELETE FROM verification_artifacts WHERE id=?", (decision["id"],))
             with self.assertRaisesRegex(ValueError, "审查记录"):
-                vac_replay.replay_vac(*args, digest, folder)
+                vac_replay.replay_vac(self.tools, self.root, source, folder)
             session.assert_not_called()
         self.client.call.assert_not_called()
         self.assertFalse(folder.exists())

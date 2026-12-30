@@ -4,6 +4,7 @@ import re
 from typing import NotRequired, TypedDict
 
 from .VaCCompiler import STEP_LIMIT
+from .VaCIR import AcceptanceSpec
 
 READ_ACTIONS = {"find_element", "read_position", "read_visibility", "wait_until_visible", "check_visibility"}
 GESTURE_COORDINATE_COUNTS = {"tap": 2, "swipe": 4, "back": 0}
@@ -30,6 +31,10 @@ class Target(TypedDict, total=False):
 
     id: str
     description: str
+    text: str
+    description_prefix: str
+    compare_to: str
+    has: str
     outside: str
     handle: str
     entry: str
@@ -45,6 +50,7 @@ class DeviceBindings(TypedDict):
     targets: dict[str, Target]
     actions: list[str]
     region: NotRequired[list[int]]
+    spec: NotRequired[AcceptanceSpec]
     dynamic: NotRequired[bool]  # 仅在 SA 校验动态目标后添加，Skill 不可自行声明。
 
 

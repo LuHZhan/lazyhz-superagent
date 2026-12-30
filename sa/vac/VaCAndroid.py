@@ -29,7 +29,11 @@ class ElementPosition(NamedTuple):
     top_left: tuple[int, int]
 
 
-def _get_element_position(page: Page, target: str) -> ElementPosition:
+# 位置基准按目标名保存，可见性以 visible: 为前缀，无法判断时保留 None。
+AndroidObservation = ElementPosition | bool | None
+
+
+def get_element_position(page: Page, target: str) -> ElementPosition:
     """读取同一布局内的控件位置，显式保存比较所需的参照信息。
 
     Args:
@@ -44,7 +48,7 @@ def _get_element_position(page: Page, target: str) -> ElementPosition:
     return ElementPosition(page.root.get("rotation"), screen_bounds, (left, top))
 
 
-def _is_position_unchanged(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+def _is_position_unchanged(page: Page, target: str, state: DriverState[AndroidObservation]) -> bool | None:
     """只比较本次显式采集且可比的坐标。
 
     Args:
@@ -55,9 +59,11 @@ def _is_position_unchanged(page: Page, target: str, state: DriverState[ElementPo
     Returns:
         位置是否相同，目标丢失或布局变化时返回 None。
     """
-    before = state[target]
+    before = state.get(target)
+    if not isinstance(before, ElementPosition):
+        return None
     try:
-        after = _get_element_position(page, target)
+        after = get_element_position(page, target)
     except PreconditionNotMet:
         return None
     if after.rotation != before.rotation or after.screen_bounds != before.screen_bounds:
@@ -65,27 +71,27 @@ def _is_position_unchanged(page: Page, target: str, state: DriverState[ElementPo
     return after.top_left == before.top_left
 
 
-def _selected(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+def _selected(page: Page, target: str, state: DriverState[AndroidObservation]) -> bool | None:
     """只读取 Android 的显式选中属性。"""
     return {"true": True, "false": False}.get(page.find(target).get("selected"))
 
 
-def _lower_half(page: Page, target: str, state: DriverState[ElementPosition]) -> bool:
+def _lower_half(page: Page, target: str, state: DriverState[AndroidObservation]) -> bool:
     """以受测窗口的纵向中线为基准，验证目标中心在下半区。"""
     _, top, _, bottom = bounds(page.nodes[0])
     _, y, _, end = bounds(page.find(target))
     return y + end > top + bottom
 
 
-def _appeared(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+def _appeared(page: Page, target: str, state: DriverState[AndroidObservation]) -> bool | None:
     """同一请求中对比初始观察和最终稳定快照。"""
     before, after = state.get("visible:" + target), page.visible(target)
-    if before is None or after is None:
+    if not isinstance(before, bool) or after is None:
         return None
     return not before and after
 
 
-def _same_label(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+def _same_label(page: Page, target: str, state: DriverState[AndroidObservation]) -> bool | None:
     """比较独立目标的完整非空标签。排除自身、嵌套回指、无文本和省略标题。"""
     spec = page.config["targets"][target]
     node, other = page.find(target), page.find(spec["compare_to"])
@@ -123,16 +129,16 @@ class AndroidDriver:
         """
         self.config, self.call = config, call
         self.check_active, self.evidence = check_active, evidence
-        self.actions: dict[str, ActionHandler[ElementPosition]] = {name: self._execute_step for name in config["actions"]}
+        self.actions: dict[str, ActionHandler[AndroidObservation]] = {name: self._execute_step for name in config["actions"]}
         self.seen_targets: set[str] = set()
         self._first_step = True
-        self.readers: dict[str, PropertyReader[Page, ElementPosition]] = {"visible": self._get_final_visibility}
+        self.readers: dict[str, PropertyReader[Page, AndroidObservation]] = {"visible": self._get_final_visibility}
         if config.get("dynamic") and not config.get("spec"):
             self.readers.update(selected=_selected, lower_half=_lower_half, same_label=_same_label, appeared=_appeared)
         if "read_position" in self.actions:
             self.readers["position_unchanged"] = _is_position_unchanged
 
-    def _get_final_visibility(self, page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+    def _get_final_visibility(self, page: Page, target: str, state: DriverState[AndroidObservation]) -> bool | None:
         """区分目标确实不可见和动态标识从未得到确认两种情况。
 
         Args:
@@ -326,7 +332,7 @@ class AndroidDriver:
             raise PreconditionNotMet("拖动距离不足")
         self._perform_gesture("swipe", [x, y, x, end_y])
 
-    def _execute_step(self, step: ActionStep, state: DriverState[ElementPosition]) -> dict[str, object]:
+    def _execute_step(self, step: ActionStep, state: DriverState[AndroidObservation]) -> dict[str, object]:
         """组合基础读取与手势，所有分支共用相同驱动和原始证据通道。
 
         Args:
@@ -337,7 +343,8 @@ class AndroidDriver:
             本步采集的事实，纯操作返回空对象。
         """
         action = step["action"]
-        first, self._first_step = self._first_step, False
+        first = self._first_step
+        self._first_step = False
         if action == "wait_until_visible":
             self._wait_for_page(step["target"])
             return {"visible": True}
@@ -354,20 +361,43 @@ class AndroidDriver:
                 self._perform_gesture(action, step["coordinates"])
             return {}
         target = step["target"]
-        spec = self.config["targets"][target]
+        if action in READ_ACTIONS:
+            return self._observe_target(page, action, target, state)
+        self._act_on_target(page, action, target)
+        return {}
+
+    def _observe_target(
+        self, page: Page, action: str, target: str, state: DriverState[AndroidObservation],
+    ) -> dict[str, object]:
+        """只读取当前界面。显式要求读取基准时才修改本次检查的状态。
+
+        Args:
+            page: 已核对前台窗口的界面树。
+            action: 无手势的观察操作，等待已由入口处理。
+            target: 已授权的逻辑目标。
+            state: 本次运行共享的位置和可见性基准。
+
+        Returns:
+            该目标的边界、坐标或可见性证据。
+        """
         if action == "find_element":
             return {"bounds": bounds(page.find(target))}
         if action == "read_position":
-            baseline = _get_element_position(page, target)
+            baseline = get_element_position(page, target)
             state[target] = baseline
             return {"position": baseline.top_left}
         if action in ("read_visibility", "check_visibility"):
             if action == "check_visibility":
-                page.find(spec["container"])
+                page.find(self.config["targets"][target]["container"])
             visible = page.visible(target)
             if action == "read_visibility":
                 state["visible:" + target] = visible
             return {"visible": visible}
+        raise ValueError("未登记的 Android 读取操作")
+
+    def _act_on_target(self, page: Page, action: str, target: str) -> None:
+        """在已确认的界面执行目标操作。命令发送后只允许观察，不重试手势。"""
+        spec = self.config["targets"][target]
         if action == "tap_element":
             self._tap_element(page, target)
         elif action == "tap_outside":
@@ -391,4 +421,3 @@ class AndroidDriver:
             self._wait_for_page(target)
         else:
             raise ValueError("未登记的 Android 行为")
-        return {}

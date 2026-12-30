@@ -12,6 +12,7 @@ import yaml
 
 from ..vac.VaCBindings import DeviceBindings, check_bindings, device_schema
 from ..vac.VaCEvidenceManager import ReportReview
+from ..vac.VaCIR import AcceptanceSpec
 
 
 class Uncertainty(TypedDict):
@@ -108,7 +109,7 @@ class CriterionDraft(TypedDict):
     description: str
     id: NotRequired[str | None]
     guidance: NotRequired[Guidance | None]
-    vac: NotRequired[dict[str, object]]
+    vac: NotRequired[AcceptanceSpec]
 
 
 class Criterion(TypedDict):
@@ -117,7 +118,7 @@ class Criterion(TypedDict):
     id: str
     description: str
     guidance: NotRequired[Guidance]
-    vac: NotRequired[dict[str, object]]
+    vac: NotRequired[AcceptanceSpec]
 
 
 ROLES = {"coding_test": "编码测试", "real_test": "VaC 测试", "custom": "自定义 Agent", "human": "人工验收"}
@@ -140,6 +141,11 @@ uncertainty={"reason":"原因","references":["证据ID"],"resume_condition":"继
 
 def encode(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)
+
+
+def program_digest(program: Mapping[str, object]) -> str:
+    """按相同的 JSON 编码核对编写、审批、执行及复跑使用的程序。"""
+    return hashlib.sha256(encode(program).encode()).hexdigest()
 
 
 def check(condition: object, message: str) -> None:

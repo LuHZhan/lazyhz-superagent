@@ -3,9 +3,10 @@
 import re
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import TypedDict
 
 from .metamodel import METAMODEL, ensure_business_link, ground_graph, valid_text
-from .sources import SourceIndex
+from .sources import SourceIndex, SourceLocation
 
 DOMAIN_TERMS = {
     "react-native": {
@@ -111,6 +112,27 @@ def _matches_mapping(field: str, value: str, text: str) -> bool:
     return field == "id" and re.search(r"(?:@\+?id/|\bR\.id\.)" + re.escape(token) + r"(?![\w.-])", text) is not None
 
 
+def _get_framework_version(sources: SourceIndex, name: str, ref: str) -> str:
+    """从候选引用的 package.json 命中行读取版本范围，拒绝其他文件中的同名声明。"""
+    found = sources.resolve(name, [ref])
+    path = found.locations[0]["path"]
+    match = re.search(r'"' + re.escape(name) + r'"\s*:\s*"([^"\\]+)"', found.excerpts[0])
+    if path.rsplit("/", 1)[-1] != "package.json" or not match or not valid_text(match[1], 100):
+        raise ValueError(f"{name} 需要 package.json 中对应的版本声明")
+    return match[1]
+
+
+def _get_selector(name: str, mapping: object) -> tuple[str, str]:
+    """核对映射只含一种定位方式和来源，返回可用于重复检查的键值对。"""
+    if not isinstance(mapping, dict) or "sources" not in mapping or len(mapping) != 2:
+        raise ValueError(f"{name} 需要一种映射和来源")
+    field, = mapping.keys() - {"sources"}
+    value = mapping[field]
+    if field not in ("id", "description", "symbol") or not valid_text(value, 512):
+        raise ValueError(f"{name} 的映射类型或标识无效")
+    return field, value
+
+
 def ground_project(proposal: dict, domains: dict[str, dict], sources: SourceIndex) -> dict:
     """将临时编号解析为独立证据对象，校验五类知识间的引用。
 
@@ -130,7 +152,7 @@ def ground_project(proposal: dict, domains: dict[str, dict], sources: SourceInde
         raise ValueError("需要 terms、mappings、relations 和 constraints，可附带 frameworks 来源")
     mappings = proposal["mappings"]
     external = {term for domain in domains.values() for term in domain["terms"]}
-    evidence = {}
+    evidence: dict[str, SourceLocation] = {}
 
     def bind(item: dict, key: str, selector: str | None = None) -> dict:
         """核对本次来源，按位置去重，稳定编号不依赖模型检索顺序。"""
@@ -151,25 +173,15 @@ def ground_project(proposal: dict, domains: dict[str, dict], sources: SourceInde
     if "react" in domains:
         ensure_business_link(graph)
     result = {**graph, "metamodel": METAMODEL, "mappings": {}, "evidence": evidence, "frameworks": {}}
-    # 框架声明属于仓库。模型只选择证据，版本范围取自同一条 package.json 命中。
     frameworks = proposal.get("frameworks", {})
     if not isinstance(frameworks, dict) or not frameworks.keys() <= domains.keys() & {"react", "react-native"}:
         raise ValueError("框架必须属于本次选择的领域")
     for name, ref in frameworks.items():
-        found = sources.resolve(name, [ref])
-        path = found.locations[0]["path"]
-        match = re.search(r'"' + re.escape(name) + r'"\s*:\s*"([^"\\]+)"', found.excerpts[0])
-        if path.rsplit("/", 1)[-1] != "package.json" or not match or not valid_text(match[1], 100):
-            raise ValueError(f"{name} 需要 package.json 中对应的版本声明")
-        result["frameworks"][name] = bind({"declared": match[1], "sources": [ref]}, name)
-    selectors = set()
+        version = _get_framework_version(sources, name, ref)
+        result["frameworks"][name] = bind({"declared": version, "sources": [ref]}, name)
+    selectors: set[tuple[str, str]] = set()
     for name, mapping in mappings.items():
-        if not isinstance(mapping, dict) or "sources" not in mapping or len(mapping) != 2:
-            raise ValueError(f"{name} 需要一种映射和来源")
-        field, = mapping.keys() - {"sources"}
-        value = mapping[field]
-        if field not in ("id", "description", "symbol") or not valid_text(value, 512):
-            raise ValueError(f"{name} 的映射类型或标识无效")
+        field, value = _get_selector(name, mapping)
         if (field, value) in selectors:
             raise ValueError(f"{name} 的映射重复")
         selectors.add((field, value))
@@ -177,6 +189,15 @@ def ground_project(proposal: dict, domains: dict[str, dict], sources: SourceInde
     if len({loc["path"] for loc in evidence.values()}) > 128:
         raise ValueError("单次维护最多引用 128 个源文件")
     return result
+
+
+class KnowledgeManifest(TypedDict):
+    """已发布项目的版本清单。只传递所依赖的领域版本和框架声明。"""
+
+    metamodel: int
+    version: int
+    dependencies: dict[str, int]
+    frameworks: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -188,7 +209,7 @@ class SemanticSnapshot:
     project: dict
     domains: dict[str, dict]
 
-    def manifest(self) -> dict:
+    def manifest(self) -> KnowledgeManifest:
         """仅提供元模型、版本与依赖，避免把整个图写入 Prompt。"""
         frameworks = {key: entry["declared"] for key, entry in self.project["frameworks"].items()}
         return {"metamodel": METAMODEL, "version": self.version,

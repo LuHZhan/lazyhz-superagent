@@ -1,10 +1,10 @@
 # 测试环节 · 技术实现 · AI
 
-2026-12-27 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。真实模型与设备仍待联调。
+2026-12-30 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。Castloop-App #4729 的故事树单项已在 MuMu 和真实模型上联调，覆盖范围见[验证记录](../tasks.md#vac-独立编写与审查)。
 
 ## 模块接入
 
-验证角色与普通 Worker 共用模型配置。`SA_CODEX_MODEL` 指定启动或恢复线程的模型，`SA_CODEX_REASONING_EFFORT` 指定每次 `turn/start` 的 `effort`，包括独立权限解析回合。进程环境变量优先于项目 `.env.local`。留空时省略对应参数，支持的强度由所选模型决定。独立的 SA 配置不会更改桌面客户端的模型设置。
+验证角色继承任务绑定的 Worker 类型和配置指纹，各角色会话独立。下列参数只适用于内置 Codex。`SA_CODEX_MODEL` 指定启动或恢复线程的模型，`SA_CODEX_REASONING_EFFORT` 指定每次 `turn/start` 的 `effort`，包括独立权限解析回合。进程环境变量优先于项目 `.env.local`。留空时省略对应参数，支持的强度由所选模型决定。独立的 SA 配置不会更改桌面客户端的模型设置。
 
 建议使用 `sa/verification/` 承载协议、计划、阶段状态、控制原语与交接，TaskService 负责入口协调，现有 Worker / WorkerRuntime 承载角色执行，WorkspaceTools / DockerExecutor 落实代码只读或受控测试写入隔离。涉及真机、模拟器（如 MuMu/ADB）或外部测试服务时，通过 SA 宿主侧注册的受控测试工具桥接（不放开代码容器联网或宿主机 shell），并在 `sa/verification/` 维护按设备/环境 ID 串行排队的轻量资源占用。Runtime 为每个阶段建立独立会话和执行身份，不能把编码 threadId 复用给所有角色。具体文件拆分和接口路由在实现时明确，不在本文预写完整细节。
 

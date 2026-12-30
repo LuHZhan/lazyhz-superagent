@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .program import GESTURES, ensure_acceptance
 from .VaCIR import (
+    AcceptanceSpec,
     AssertionResult,
     CheckReport,
     EvidenceRecord,
@@ -179,8 +180,42 @@ class ReportReview(TypedDict):
     evidence: list[EvidenceEntry]
 
 
+def _check_spec_evidence(
+    report: CheckReport, originals: dict[str, StoredEvidence], spec: AcceptanceSpec | None, version: int | None,
+) -> None:
+    """核对已确认规格、项目版本和按顺序保存的实际手势。
+
+    Args:
+        report: 已通过原始记录校验的本次报告。
+        originals: 按操作顺序保存的报告依据。
+        spec: 该验收项在当前节点确认的规格。
+        version: 启动时冻结的项目版本。
+
+    Raises:
+        ValueError: 缺少规格，版本变化，或手势与现场回执不一致。
+    """
+    request = originals[report["references"][0]].data
+    if version is not None and request.get("ontology", {}).get("version") != version:
+        raise ValueError("VaC 请求与冻结的项目知识版本不符")
+    if not spec or request.get("bindings", {}).get("spec") != spec:
+        raise ValueError("VaC 报告与已确认的独立验收规格不符")
+    ensure_acceptance(cast(VaCIR, request), spec)
+    gestures = []
+    for step in report["steps"]:
+        if step["action"] not in GESTURES:
+            continue
+        detail = originals[step["ref"]].data["detail"]
+        if step["action"] != "back" and detail.get("target") != step["target"]:
+            raise ValueError("VaC 手势目标与计划不一致")
+        coordinates = [] if step["action"] == "back" else detail.get("coordinates")
+        gestures.append({"action": step["action"], "coordinates": coordinates})
+    receipts = [r.data.get("arguments") for r in originals.values() if r.kind == "vac_receipt"]
+    if gestures != receipts:
+        raise ValueError("VaC 手势或坐标与设备回执不一致")
+
+
 def _verified_reports(
-    rows: Iterable[Row], criteria: set[str], specs: dict[str, dict] | None, knowledge_version: int | None,
+    rows: Iterable[Row], criteria: set[str], specs: dict[str, AcceptanceSpec] | None, knowledge_version: int | None,
 ) -> dict[str, CheckReport]:
     """先核对摘要、验收项和原始记录，再将完整报告交给结论校验。
 
@@ -223,32 +258,14 @@ def _verified_reports(
             if key in reviewed:
                 raise ValueError("同一验收规格存在重复报告")
             reviewed.add(key)
-            spec = specs.get(key)
-            plan = next(iter(originals.values())).data
-            if knowledge_version is not None and plan.get("ontology", {}).get("version") != knowledge_version:
-                raise ValueError("VaC 请求与冻结的项目知识版本不符")
-            if not spec or plan.get("bindings", {}).get("spec") != spec:
-                raise ValueError("VaC 报告与已确认的独立验收规格不符")
-            ensure_acceptance(plan, spec)
-            gestures = []
-            for step in report["steps"]:
-                if step["action"] not in GESTURES:
-                    continue
-                detail = originals[step["ref"]].data["detail"]
-                if step["action"] != "back" and detail.get("target") != step["target"]:
-                    raise ValueError("VaC 手势目标与计划不一致")
-                coordinates = [] if step["action"] == "back" else detail.get("coordinates")
-                gestures.append({"action": step["action"], "coordinates": coordinates})
-            receipts = [r.data.get("arguments") for r in originals.values() if r.kind == "vac_receipt"]
-            if gestures != receipts:
-                raise ValueError("VaC 手势或坐标与设备回执不一致")
+            _check_spec_evidence(report, originals, specs.get(key), knowledge_version)
     if evidence_by_check:
         raise ValueError("存在未完成的 VaC 核验")
     return reports
 
 
 def review_reports(
-    rows: Iterable[Row], output: ReportReview, criteria: set[str], *, specs: dict[str, dict] | None = None,
+    rows: Iterable[Row], output: ReportReview, criteria: set[str], *, specs: dict[str, AcceptanceSpec] | None = None,
     knowledge_version: int | None = None,
 ) -> None:
     """从存储核对整个尝试，防止只引用通过的记录。
