@@ -104,7 +104,12 @@ def _labels(value: object) -> list[IssueLabel]:
         if not isinstance(row, dict) or not isinstance(row.get("Name"), str):
             continue
         key, name = row.get("Id"), row["Name"].strip()
-        if (type(key) is not int and not isinstance(key, str)) or not str(key).isascii() or not str(key).isdigit() or not name:
+        if (
+            (type(key) is not int and not isinstance(key, str))
+            or not str(key).isascii()
+            or not str(key).isdigit()
+            or not name
+        ):
             continue
         color = row.get("Color")
         labels[str(key)] = {"id": str(key), "name": name, "color": color if isinstance(color, str) else ""}
@@ -128,9 +133,15 @@ class CodingConfig:
             ValueError: 地址、账号或项目配置无法满足监听约束。
         """
         url = urlsplit(self.endpoint)
-        if (url.scheme != "https" or not (url.hostname or "").endswith(".coding.net")
-                or url.username is not None or url.password is not None or url.fragment
-                or url.query or url.port not in (None, 443)):
+        if (
+            url.scheme != "https"
+            or not (url.hostname or "").endswith(".coding.net")
+            or url.username is not None
+            or url.password is not None
+            or url.fragment
+            or url.query
+            or url.port not in (None, 443)
+        ):
             raise ValueError("CODING_ENDPOINT 需要 CODING 的 HTTPS 接口地址")
         if not (1 <= len(self.assignees) <= 2 and self.author and self.author in self.assignees):
             raise ValueError("CODING_ASSIGNEE_IDS 需要 1～2 个不同的处理人 ID，且包含 CODING_AUTHOR_ID 指定的本人")
@@ -168,8 +179,15 @@ def _attachment_refs(code: str, description: str, comment: str, comment_id: str 
 class CodingSource:
     PAGE_SIZE = 100
 
-    def __init__(self, config: CodingConfig, store: Store, service: SourcePipeline,
-                 *, reload_accounts: Callable[[], CodingConfig] | None = None, inbox: DefectInbox | None = None) -> None:
+    def __init__(
+        self,
+        config: CodingConfig,
+        store: Store,
+        service: SourcePipeline,
+        *,
+        reload_accounts: Callable[[], CodingConfig] | None = None,
+        inbox: DefectInbox | None = None,
+    ) -> None:
         self.config = config
         self.store = store
         self.service = service
@@ -178,8 +196,15 @@ class CodingSource:
         self._stopped = threading.Event()
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str], store: Store, service: SourcePipeline,
-                 *, project_root: Path | None = None, inbox: DefectInbox | None = None) -> CodingSource | None:
+    def from_env(
+        cls,
+        env: Mapping[str, str],
+        store: Store,
+        service: SourcePipeline,
+        *,
+        project_root: Path | None = None,
+        inbox: DefectInbox | None = None,
+    ) -> CodingSource | None:
         """按项目配置创建信源，轮询或批准受理时重新读取账号范围。
 
         Args:
@@ -217,9 +242,12 @@ class CodingSource:
             accounts = project_values(env, root, "CODING_AUTHOR_ID", "CODING_ASSIGNEE_IDS")
             return CodingConfig(
                 endpoint=settings["CODING_ENDPOINT"] or "https://e.coding.net/open-api",
-                project=project, author=accounts["CODING_AUTHOR_ID"],
-                assignees=_ids(accounts["CODING_ASSIGNEE_IDS"]), closed_statuses=closed_statuses,
-                token=token, username=username,
+                project=project,
+                author=accounts["CODING_AUTHOR_ID"],
+                assignees=_ids(accounts["CODING_ASSIGNEE_IDS"]),
+                closed_statuses=closed_statuses,
+                token=token,
+                username=username,
             )
 
         return cls(load_accounts(), store, service, reload_accounts=load_accounts, inbox=inbox)
@@ -263,9 +291,15 @@ class CodingSource:
         body = json.dumps({"Action": action, "ProjectName": self.config.project, **params}).encode()
         connection = http.client.HTTPSConnection(url.hostname, timeout=15)
         try:
-            connection.request("POST", url.path or "/", body, {
-                "Authorization": authorization, "Content-Type": "application/json",
-            })
+            connection.request(
+                "POST",
+                url.path or "/",
+                body,
+                {
+                    "Authorization": authorization,
+                    "Content-Type": "application/json",
+                },
+            )
             response = connection.getresponse()
             if response.status != 200:
                 raise RuntimeError(f"CODING {action} HTTP {response.status}")
@@ -306,13 +340,20 @@ class CodingSource:
             except (RuntimeError, ValueError) as error:
                 first_error = first_error or error
         if self.inbox is not None and first_error is None:
-            self.inbox.sync(instance, [
-                {"issue": code, "title": self._title(issue, code),
-                 "description": str(issue.get("Description") or ""),
-                 "assigneeId": str(issue["AssigneeId"]), "labels": _labels(issue.get("Labels")),
-                 "url": defect_url(instance, config.project, code)}
-                for code, issue in in_scope
-            ])
+            self.inbox.sync(
+                instance,
+                [
+                    {
+                        "issue": code,
+                        "title": self._title(issue, code),
+                        "description": str(issue.get("Description") or ""),
+                        "assigneeId": str(issue["AssigneeId"]),
+                        "labels": _labels(issue.get("Labels")),
+                        "url": defect_url(instance, config.project, code),
+                    }
+                    for code, issue in in_scope
+                ],
+            )
         for code, issue in in_scope:
             if self._stopped.is_set():
                 return
@@ -347,8 +388,15 @@ class CodingSource:
         seen_codes: set[str] = set()
         conditions = [{"Key": "ASSIGNEE", "Value": ",".join(sorted(config.assignees))}]
         while not self._stopped.is_set():
-            payload = self._call("DescribeIssueListWithPage", IssueType="DEFECT", PageNumber=page,
-                                 PageSize=self.PAGE_SIZE, SortKey="CODE", SortValue="ASC", Conditions=conditions)
+            payload = self._call(
+                "DescribeIssueListWithPage",
+                IssueType="DEFECT",
+                PageNumber=page,
+                PageSize=self.PAGE_SIZE,
+                SortKey="CODE",
+                SortValue="ASC",
+                Conditions=conditions,
+            )
             data = payload.get("Data")
             if not isinstance(data, dict):
                 raise ValueError("CODING 工单列表缺少分页对象 Data")  # noqa: TRY004 - 外部数据错误由轮询的 ValueError 分支处理。
@@ -356,8 +404,11 @@ class CodingSource:
             total_pages = int(_identifier(data["TotalPage"], "TotalPage")) if "TotalPage" in data else None
             if total_pages is not None and (total_pages < 0 or total_pages == 0 and issues):
                 raise ValueError("CODING TotalPage 与返回的工单列表不符")
-            if ("PageNumber" in data and int(_identifier(data["PageNumber"], "PageNumber")) != page
-                    and (issues or page != 1 or total_pages != 0)):
+            if (
+                "PageNumber" in data
+                and int(_identifier(data["PageNumber"], "PageNumber")) != page
+                and (issues or page != 1 or total_pages != 0)
+            ):
                 raise ValueError("CODING 返回的页码与请求不符")
             previous_count = len(seen_codes)
             for issue in issues:
@@ -409,9 +460,17 @@ class CodingSource:
     def _title(issue: dict[str, object], code: str) -> str:
         return str(issue.get("Name") or issue.get("Title") or f"BUG {code}")
 
-    def approve(self, code: str, draft_id: str | None, instruction: str, *,
-                workspace_kind: str = "clone", merge_mode: str = "review", criteria_draft: str = "",
-                worker_type_id: str | None = None) -> str:
+    def approve(
+        self,
+        code: str,
+        draft_id: str | None,
+        instruction: str,
+        *,
+        workspace_kind: str = "clone",
+        merge_mode: str = "review",
+        criteria_draft: str = "",
+        worker_type_id: str | None = None,
+    ) -> str:
         """按最新工单详情复核受理范围，已批准的缺陷直接返回原任务。
 
         Args:
@@ -454,16 +513,30 @@ class CodingSource:
             raise ValueError("缺陷已关闭，不能启动任务")
         description = str(detail.get("Description", defect["description"]) or "")
         attachments = _attachment_refs(
-            code, description, draft.content if draft else "", draft.event_id if draft else None,
+            code,
+            description,
+            draft.content if draft else "",
+            draft.event_id if draft else None,
         )
-        return self.service.accept(Trigger(
-            source="coding", source_instance=instance, event_id=approval_event(code),
-            thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(detail, code),
-            actor_id=config.author, content=instruction, description=description,
-            attachments=attachments, labels=_labels(detail["Labels"]) if "Labels" in detail else defect["labels"],
-            workspace_kind=workspace_kind, merge_mode=merge_mode, criteria_draft=criteria_draft,
-            worker_type_id=worker_type_id,
-        ))
+        return self.service.accept(
+            Trigger(
+                source="coding",
+                source_instance=instance,
+                event_id=approval_event(code),
+                thread_id=f"{instance}/bugs/{code}",
+                issue=code,
+                title=self._title(detail, code),
+                actor_id=config.author,
+                content=instruction,
+                description=description,
+                attachments=attachments,
+                labels=_labels(detail["Labels"]) if "Labels" in detail else defect["labels"],
+                workspace_kind=workspace_kind,
+                merge_mode=merge_mode,
+                criteria_draft=criteria_draft,
+                worker_type_id=worker_type_id,
+            )
+        )
 
     def _observe_issue(self, config: CodingConfig, code: str, issue: dict[str, object]) -> bool:
         """核验工单字段并同步处理范围和关闭状态。
@@ -521,7 +594,11 @@ class CodingSource:
         return events
 
     def _command_labels(
-        self, code: str, issue: dict[str, object], *, has_new_command: bool,
+        self,
+        code: str,
+        issue: dict[str, object],
+        *,
+        has_new_command: bool,
     ) -> list[IssueLabel]:
         """列表缺少标签且确有新指令时才请求详情。
 
@@ -561,11 +638,19 @@ class CodingSource:
         if self.inbox is not None:
             if pending:
                 latest = max(pending)
-                self.inbox.suggest(Trigger(
-                    source="coding", source_instance=instance, event_id=latest.event_id,
-                    thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(issue, code),
-                    actor_id=config.author, content=latest.instruction,
-                ), latest.created)
+                self.inbox.suggest(
+                    Trigger(
+                        source="coding",
+                        source_instance=instance,
+                        event_id=latest.event_id,
+                        thread_id=f"{instance}/bugs/{code}",
+                        issue=code,
+                        title=self._title(issue, code),
+                        actor_id=config.author,
+                        content=latest.instruction,
+                    ),
+                    latest.created,
+                )
             return
 
         labels = self._command_labels(code, issue, has_new_command=bool(pending))
@@ -576,10 +661,19 @@ class CodingSource:
                 continue
             description = str(issue.get("Description") or "")
             attachments = _attachment_refs(code, description, instruction, event_id)
-            self.service.accept(Trigger(
-                source="coding", source_instance=instance, event_id=event_id,
-                thread_id=f"{instance}/bugs/{code}", issue=code, title=self._title(issue, code),
-                actor_id=config.author, content=instruction, description=description, attachments=attachments,
-                labels=labels,
-            ))
+            self.service.accept(
+                Trigger(
+                    source="coding",
+                    source_instance=instance,
+                    event_id=event_id,
+                    thread_id=f"{instance}/bugs/{code}",
+                    issue=code,
+                    title=self._title(issue, code),
+                    actor_id=config.author,
+                    content=instruction,
+                    description=description,
+                    attachments=attachments,
+                    labels=labels,
+                )
+            )
             recorded.add(event_id)

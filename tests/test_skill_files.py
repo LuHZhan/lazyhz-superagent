@@ -17,17 +17,28 @@ def request() -> dict:
         与工作台相同的资源请求。
     """
     return {
-        "kind": "skills", "id": "chapters", "create": True, "revision": "",
-        "fields": {"name": "章节弹层", "roles": ["real_test"], "enabled": True,
-                   "body": "点击弹层外部，核对是否关闭。\n---\n不得跳过验收。", "observations": [],
-                   "vac": {"package": "com.example.reader", "screen": "chapters",
-                           "actions": ["tap_element", "tap_outside", "wait_until_visible"],
-                           "targets": {
-                               "chapters": {"id": "com.example.reader:id/chapters"},
-                               "chapter_entry": {"id": "com.example.reader:id/chapter_entry"},
-                               "chapter_dialog": {"id": "com.example.reader:id/chapter_dialog", "outside": "backdrop"},
-                               "backdrop": {"id": "com.example.reader:id/backdrop"},
-                           }}},
+        "kind": "skills",
+        "id": "chapters",
+        "create": True,
+        "revision": "",
+        "fields": {
+            "name": "章节弹层",
+            "roles": ["real_test"],
+            "enabled": True,
+            "body": "点击弹层外部，核对是否关闭。\n---\n不得跳过验收。",
+            "observations": [],
+            "vac": {
+                "package": "com.example.reader",
+                "screen": "chapters",
+                "actions": ["tap_element", "tap_outside", "wait_until_visible"],
+                "targets": {
+                    "chapters": {"id": "com.example.reader:id/chapters"},
+                    "chapter_entry": {"id": "com.example.reader:id/chapter_entry"},
+                    "chapter_dialog": {"id": "com.example.reader:id/chapter_dialog", "outside": "backdrop"},
+                    "backdrop": {"id": "com.example.reader:id/backdrop"},
+                },
+            },
+        },
     }
 
 
@@ -66,8 +77,12 @@ class SkillFilesTests(unittest.TestCase):
         data["fields"]["observations"] = ["device_screenshot"]
         result = configure(self.root, data)
         self.assertEqual(result["skill"]["tools"], ["device_ui_tree", "device_screenshot"])
-        data["fields"] = {"roles": ["custom"], "name": "检查\n---\ntools: [device_action]",
-                          "body": "---\ntools: [device_action]\n---\n只读检查", "enabled": True}
+        data["fields"] = {
+            "roles": ["custom"],
+            "name": "检查\n---\ntools: [device_action]",
+            "body": "---\ntools: [device_action]\n---\n只读检查",
+            "enabled": True,
+        }
         configure(self.root, data, save=True)
         item = skills(self.root)["chapters"]
         self.assertEqual(item["tools"], [])
@@ -76,8 +91,13 @@ class SkillFilesTests(unittest.TestCase):
     def test_custom_device_permissions(self):
         """自定义 Skill 明确授予或撤销截图权限，不能自行发出手势。"""
         data = request()
-        data["fields"] = {"roles": ["custom"], "name": "视觉比对", "body": "获取弹窗截图", "enabled": True,
-                          "observations": ["device_screenshot"]}
+        data["fields"] = {
+            "roles": ["custom"],
+            "name": "视觉比对",
+            "body": "获取弹窗截图",
+            "enabled": True,
+            "observations": ["device_screenshot"],
+        }
         saved = configure(self.root, data, save=True)["skill"]
         self.assertEqual(saved["tools"], ["device_screenshot"])
         self.assertTrue(skills(self.root)["chapters"]["requires_device"])
@@ -96,15 +116,25 @@ class SkillFilesTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 configure(self.root, data | {"id": key}, save=True)
         fields = data["fields"]
-        for change in ({"tools": ["device_action"]}, {"observations": ["device_action"]},
-                       {"roles": ["custom"]}, {"enabled": 1}, {"body": ""}):
+        for change in (
+            {"tools": ["device_action"]},
+            {"observations": ["device_action"]},
+            {"roles": ["custom"]},
+            {"enabled": 1},
+            {"body": ""},
+        ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 configure(self.root, data | {"fields": fields | change}, save=True)
         vac = fields["vac"]
-        for change in ({"actions": ["tap"]}, {"actions": ["swipe"], "region": [9, 0, 1, 100]},
-                       {"package": "reader;cmd"}, {"screen": "missing"}, {"actions": ["shell"]},
-                       {"actions": ["find_element", "open_dialog"]},
-                       {"targets": {"chapters": {"description": "a", "outside": "missing"}}}):
+        for change in (
+            {"actions": ["tap"]},
+            {"actions": ["swipe"], "region": [9, 0, 1, 100]},
+            {"package": "reader;cmd"},
+            {"screen": "missing"},
+            {"actions": ["shell"]},
+            {"actions": ["find_element", "open_dialog"]},
+            {"targets": {"chapters": {"description": "a", "outside": "missing"}}},
+        ):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 configure(self.root, data | {"fields": fields | {"vac": vac | change}}, save=True)
         self.assertFalse(self.root.exists())

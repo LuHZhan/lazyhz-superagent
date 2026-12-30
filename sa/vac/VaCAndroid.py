@@ -97,12 +97,19 @@ def _same_label(page: Page, target: str, state: DriverState[AndroidObservation])
     node, other = page.find(target), page.find(spec["compare_to"])
     if node in other.iter() or other in node.iter():
         return None
-    title = (node.get("text") or node.get("content-desc") or "").removeprefix(spec.get("description_prefix", "")).strip()
+    title = (
+        (node.get("text") or node.get("content-desc") or "").removeprefix(spec.get("description_prefix", "")).strip()
+    )
     if not title or title.endswith(("...", "…")) or node.get("password") == "true":
         return None
-    matches = [child for child in other.iter("node") if child in page.nodes
-               and child.get("package") == page.config["package"] and child.get("password") != "true"
-               and title in (child.get("text", "").strip(), child.get("content-desc", "").strip())]
+    matches = [
+        child
+        for child in other.iter("node")
+        if child in page.nodes
+        and child.get("package") == page.config["package"]
+        and child.get("password") != "true"
+        and title in (child.get("text", "").strip(), child.get("content-desc", "").strip())
+    ]
     if len(matches) != 1:
         return None
     bounds(matches[0])
@@ -129,7 +136,9 @@ class AndroidDriver:
         """
         self.config, self.call = config, call
         self.check_active, self.evidence = check_active, evidence
-        self.actions: dict[str, ActionHandler[AndroidObservation]] = {name: self._execute_step for name in config["actions"]}
+        self.actions: dict[str, ActionHandler[AndroidObservation]] = {
+            name: self._execute_step for name in config["actions"]
+        }
         self.seen_targets: set[str] = set()
         self._first_step = True
         self.readers: dict[str, PropertyReader[Page, AndroidObservation]] = {"visible": self._get_final_visibility}
@@ -212,9 +221,11 @@ class AndroidDriver:
         if rule["property"] == "same_label" and not self.config["targets"][target].get("compare_to"):
             raise ValueError("核对标签需在目标上设置 compare_to")
         if rule["property"] == "appeared":
-            baseline = max((i for i, step in enumerate(steps)
-                            if step == {"action": "read_visibility", "target": target}), default=-1)
-            if baseline < 0 or sum(s["action"] not in READ_ACTIONS for s in steps[baseline + 1:]) != 1:
+            baseline = max(
+                (i for i, step in enumerate(steps) if step == {"action": "read_visibility", "target": target}),
+                default=-1,
+            )
+            if baseline < 0 or sum(s["action"] not in READ_ACTIONS for s in steps[baseline + 1 :]) != 1:
                 raise ValueError("出现断言要求在准备完成后读取目标可见性，随后只能有一次触发动作")
         if rule["property"] == "position_unchanged" and {"action": "read_position", "target": target} not in steps:
             raise ValueError("位置比较需要先对同一目标执行 read_position")
@@ -249,7 +260,11 @@ class AndroidDriver:
             PreconditionNotMet: 观察窗口内无法确认页面或目标。
         """
         # 冷启动后的资源加载可能超过普通页面稳定时间。仅延长主动等待，仍受请求总时限约束。
-        wait = VISIBLE_WAIT_SECONDS if target and self.config.get("dynamic") and not self.config.get("spec") else WAIT_SECONDS
+        wait = (
+            VISIBLE_WAIT_SECONDS
+            if target and self.config.get("dynamic") and not self.config.get("spec")
+            else WAIT_SECONDS
+        )
         deadline = time.monotonic() + wait
         previous_xml = None
         while True:
@@ -367,7 +382,11 @@ class AndroidDriver:
         return {}
 
     def _observe_target(
-        self, page: Page, action: str, target: str, state: DriverState[AndroidObservation],
+        self,
+        page: Page,
+        action: str,
+        target: str,
+        state: DriverState[AndroidObservation],
     ) -> dict[str, object]:
         """只读取当前界面。显式要求读取基准时才修改本次检查的状态。
 

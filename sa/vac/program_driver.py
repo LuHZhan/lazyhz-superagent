@@ -16,8 +16,11 @@ class ProgramDriver(AndroidDriver):
     """基础工具采用控件相对坐标，拒绝 Tester 直接提交像素。"""
 
     def __init__(
-        self, config: DeviceBindings, call: Callable[[str, dict[str, object]], str | bool],
-        check_active: Callable[[], None], evidence: VaCEvidenceManager,
+        self,
+        config: DeviceBindings,
+        call: Callable[[str, dict[str, object]], str | bool],
+        check_active: Callable[[], None],
+        evidence: VaCEvidenceManager,
     ) -> None:
         """只注册已确认规格及项目授权允许的基础操作。
 
@@ -44,7 +47,9 @@ class ProgramDriver(AndroidDriver):
                 raise ValueError("排除区域未授权")
 
     def _execute_primitive(
-        self, step: ActionStep, state: DriverState[AndroidObservation],
+        self,
+        step: ActionStep,
+        state: DriverState[AndroidObservation],
     ) -> dict[str, object]:
         """按最新界面树重验前提，手势至多发送一次，记录实际使用的位置。"""
         action, target = step["action"], step["target"]
@@ -81,8 +86,13 @@ class ProgramDriver(AndroidDriver):
             if node.get("clickable") != "true":
                 raise PreconditionNotMet(f"{target} 无法确认可点击")
             point = page.safe_point(target, step["exclude"]) if "exclude" in step else center(bounds(node))
-            if any(other is not node and other.get("clickable") == "true"
-                   and node not in other.iter() and contains(bounds(other), *point) for other in page.nodes):
+            if any(
+                other is not node
+                and other.get("clickable") == "true"
+                and node not in other.iter()
+                and contains(bounds(other), *point)
+                for other in page.nodes
+            ):
                 raise PreconditionNotMet("点击位置可能命中其他控件")
             self._perform_gesture("tap", point)
             return {"target": target, "coordinates": point}

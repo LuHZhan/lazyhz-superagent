@@ -58,7 +58,11 @@ class VerificationStartup:
     trace: TraceSink | None
 
     def _capture_start(
-        self, db: Connection, task_id: str, clarify_run_id: str | None, clarification: str,
+        self,
+        db: Connection,
+        task_id: str,
+        clarify_run_id: str | None,
+        clarification: str,
     ) -> _StartSnapshot:
         """在同一事务中核对启动条件并读取验证输入，不执行 Git 操作。
 
@@ -76,8 +80,10 @@ class VerificationStartup:
         """
         previous = dbs.get_latest_run(db, task_id)
         if previous and previous["status"] == "inconclusive":
-            check(previous["id"] == clarify_run_id and nonempty(clarification) and len(clarification) <= 12000,
-                  "请为当前待定验证补充说明，限 12000 字")
+            check(
+                previous["id"] == clarify_run_id and nonempty(clarification) and len(clarification) <= 12000,
+                "请为当前待定验证补充说明，限 12000 字",
+            )
         else:
             check(clarify_run_id is None and not clarification, "待定验证已变化，请刷新")
             dbs.ensure_editable(db, task_id)
@@ -92,15 +98,23 @@ class VerificationStartup:
         check(selected or not any(step["role"] == "real_test" for step in steps), DEVICE_PLAN_REQUIRED)
         repos = candidates(self.environment.workspace, db, task, selected or None)
         return _StartSnapshot(
-            steps=steps, plan_revision=plan_revision,
-            criteria=items, criteria_revision=criteria_revision,
-            candidates=repos, project=project, authorized=authorized, by_repository=bool(selected),
-            requirement=dbs.build_requirement(db, task), handoff=handoff,
+            steps=steps,
+            plan_revision=plan_revision,
+            criteria=items,
+            criteria_revision=criteria_revision,
+            candidates=repos,
+            project=project,
+            authorized=authorized,
+            by_repository=bool(selected),
+            requirement=dbs.build_requirement(db, task),
+            handoff=handoff,
             materials=self.materials.view(db, task_id),
         )
 
     def _freeze_plan(
-        self, snapshot: _StartSnapshot, expected_commits: dict[str, str] | None,
+        self,
+        snapshot: _StartSnapshot,
+        expected_commits: dict[str, str] | None,
     ) -> list[PlanStep]:
         """冻结实际要执行的节点，分仓库方案额外绑定设备和本体资源。
 
@@ -131,7 +145,10 @@ class VerificationStartup:
 
     @staticmethod
     def _bind_knowledge_versions(
-        db: Connection, steps: list[PlanStep], criteria: list[Criterion], expected: dict[str, int] | None,
+        db: Connection,
+        steps: list[PlanStep],
+        criteria: list[Criterion],
+        expected: dict[str, int] | None,
     ) -> None:
         """复核用户预览的项目版本，把版本号写入本次运行的节点副本。
 
@@ -149,13 +166,13 @@ class VerificationStartup:
         for item in criteria:
             if "vac" in item:
                 key = item["vac"]["step_id"]
-                check(key in enabled, f'{item["id"]} 的 VaC 规格未绑定启用项目知识的节点')
+                check(key in enabled, f"{item['id']} 的 VaC 规格未绑定启用项目知识的节点")
                 required.add(key)
         versions = {}
         for key, step in enabled.items():
             scope = step["ontology_scope"]
             version = ontology_dao.get_latest(db, "project", scope)
-            check(version is not None, f'{step["repository_id"]} 尚未初始化项目知识，请先独立维护')
+            check(version is not None, f"{step['repository_id']} 尚未初始化项目知识，请先独立维护")
             check(key in required, f"{key} 缺少已确认的 VaC 规格")
             ontology_dao.load_snapshot(db, scope, version)
             versions[step["repository_id"]] = version
@@ -163,12 +180,18 @@ class VerificationStartup:
         if enabled:
             check(expected is not None, "请先确认所选仓库的项目知识版本")
         if expected is not None:
-            check(isinstance(expected, dict) and all(type(n) is int for n in expected.values())
-                  and expected == versions, "知识版本已变化，请刷新后重新确认")
+            check(
+                isinstance(expected, dict) and all(type(n) is int for n in expected.values()) and expected == versions,
+                "知识版本已变化，请刷新后重新确认",
+            )
 
     def _build_run_context(
-        self, task_id: str, captured: _StartSnapshot, plan_snapshot: list[PlanStep],
-        refs: dict[str, str], repo_commits: dict[str, str],
+        self,
+        task_id: str,
+        captured: _StartSnapshot,
+        plan_snapshot: list[PlanStep],
+        refs: dict[str, str],
+        repo_commits: dict[str, str],
     ) -> dict[str, object]:
         """冻结验证输入及开发交接，聊天记录保留启动时的提交。
 
@@ -185,22 +208,33 @@ class VerificationStartup:
         repos = captured.candidates
         handoff = captured.handoff
         context: dict[str, object] = {
-            **captured.requirement, "task_id": task_id,
-            "acceptance_criteria": captured.criteria, "patches": refs,
+            **captured.requirement,
+            "task_id": task_id,
+            "acceptance_criteria": captured.criteria,
+            "patches": refs,
             "skipped": [key for key in captured.authorized if key not in repos],
             "test_paths": build_test_paths(repos, plan_snapshot),
             "paths": {k: repo.patterns for k, repo in repos.items()},
             "attachments": [item["id"] for item in captured.materials if item["status"] == "ready"],
-            "coding_handoff": {"description": "开发任务分支已交接", "artifacts": list(refs.values()),
-                               "summary": handoff["text"] if handoff else ""},
+            "coding_handoff": {
+                "description": "开发任务分支已交接",
+                "artifacts": list(refs.values()),
+                "summary": handoff["text"] if handoff else "",
+            },
         }
         if handoff:
             context["chat_handoff"] = {"message_id": handoff["id"], "commits": repo_commits}
         return context
 
     def start(
-        self, task_id: str, expected_revision: int | None = None, expected_plan: int | None = None,
-        expected_commits: dict[str, str] | None = None, *, clarify_run_id: str | None = None, clarification: str = "",
+        self,
+        task_id: str,
+        expected_revision: int | None = None,
+        expected_plan: int | None = None,
+        expected_commits: dict[str, str] | None = None,
+        *,
+        clarify_run_id: str | None = None,
+        clarification: str = "",
         knowledge_versions: dict[str, int] | None = None,
     ) -> str:
         """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
@@ -223,8 +257,7 @@ class VerificationStartup:
         with self.environment.store.transaction() as db:
             captured = self._capture_start(db, task_id, clarify_run_id, clarification)
         check(
-            expected_revision in (None, captured.criteria_revision)
-            and expected_plan in (None, captured.plan_revision),
+            expected_revision in (None, captured.criteria_revision) and expected_plan in (None, captured.plan_revision),
             "验收清单或计划已变化，请刷新",
         )
         plan_snapshot = self._freeze_plan(captured, expected_commits)
@@ -245,7 +278,9 @@ class VerificationStartup:
             if clarify_run_id:
                 dbs.finish_inconclusive(db, clarify_run_id)
             dbs.create_run(
-                db, run_id, task_id,
+                db,
+                run_id,
+                task_id,
                 plan_revision=captured.plan_revision,
                 criteria_revision=captured.criteria_revision,
                 plan_snapshot=plan_snapshot,
@@ -256,13 +291,22 @@ class VerificationStartup:
             for repo_id, patch in patches.items():
                 if patch:
                     refs[repo_id] = dbs.save_artifact(
-                        db, run, None, "coding_patch", f"{repo_id}\n{patch}",
+                        db,
+                        run,
+                        None,
+                        "coding_patch",
+                        f"{repo_id}\n{patch}",
                         repository=repo_id if captured.by_repository else None,
                     )
             context = self._build_run_context(task_id, captured, plan_snapshot, refs, repo_commits)
             if clarify_run_id:
                 context["clarification"] = {"message_id": identifier(), "text": clarification.strip()}
             dbs.start_steps(db, task_id, run_id, context)
-        trace_emit_safe(self.trace, "verification.run.started", task_id=task_id, run_id=run_id,
-                  data={"repositories": list(repo_commits), "stepCount": len(plan_snapshot), "status": "running"})
+        trace_emit_safe(
+            self.trace,
+            "verification.run.started",
+            task_id=task_id,
+            run_id=run_id,
+            data={"repositories": list(repo_commits), "stepCount": len(plan_snapshot), "status": "running"},
+        )
         return run_id

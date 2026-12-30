@@ -57,12 +57,13 @@ class ACPIntegrationTest(unittest.TestCase):
         self.sessions.mkdir()
         self.enterContext(patch.dict(os.environ, SA_TEST_PRIVATE="not-for-the-agent"))
         (self.config / "environments.toml").write_text(
-            '[environments.default]\nimage="fixture:local"\nnetwork="none"\n', encoding="utf-8",
+            '[environments.default]\nimage="fixture:local"\nnetwork="none"\n',
+            encoding="utf-8",
         )
         (self.config / "repositories.toml").write_text(
-            '[projects.test]\nauto_read=[]\nauto_repair=[]\n'
+            "[projects.test]\nauto_read=[]\nauto_repair=[]\n"
             '[projects.test.repositories.web]\nrole="frontend"\ndescription="测试仓库"\n'
-            f'clone_path={json.dumps(str(self.root / "seed"))}\n'
+            f"clone_path={json.dumps(str(self.root / 'seed'))}\n"
             f'remote_url={json.dumps(str(self.root / "remote.git"))}\nbase_branch="dev"\n',
             encoding="utf-8",
         )
@@ -75,7 +76,7 @@ class ACPIntegrationTest(unittest.TestCase):
             args = ["-B", str(AGENT), str(self.sessions), peer]
             types.append(
                 f'[types.{type_id}]\nname="{type_id}"\nruntime="acp"\n'
-                f'command={json.dumps(sys.executable)}\nargs={json.dumps(args)}\nisolation_verified=true\n'
+                f"command={json.dumps(sys.executable)}\nargs={json.dumps(args)}\nisolation_verified=true\n"
             )
         (self.config / "workers.toml").write_text("\n".join(types), encoding="utf-8")
 
@@ -85,8 +86,13 @@ class ACPIntegrationTest(unittest.TestCase):
 
     @staticmethod
     def payload(event: str, worker_type: str = "claude") -> dict[str, str]:
-        return {"workerTypeId": worker_type, "eventId": event, "project": "test",
-                "title": event, "instruction": "开始检查 " + event}
+        return {
+            "workerTypeId": worker_type,
+            "eventId": event,
+            "project": "test",
+            "title": event,
+            "instruction": "开始检查 " + event,
+        }
 
     def create(self, server: Workbench, event: str, worker_type: str = "claude") -> str:
         status, data = request(server, "/api/tasks", self.payload(event, worker_type))
@@ -139,8 +145,9 @@ class ACPIntegrationTest(unittest.TestCase):
                 self.assertEqual(done[field], original[field])
             session = self.session(done["threadId"])
             self.assertEqual((session["loads"], session["turns"]), (1, 2))
-            self.assertEqual([m["text"] for m in done["messages"] if m["role"] == "assistant"],
-                             ["claude-question", "claude-result"])
+            self.assertEqual(
+                [m["text"] for m in done["messages"] if m["role"] == "assistant"], ["claude-question", "claude-result"]
+            )
             recorded = []
             with server.app.service.verification.worker(done["id"], "attempt", "verify-step") as (worker, task):
                 output = worker.execute(task, "verify-step", lambda sid, *_: recorded.append(sid))
@@ -156,7 +163,7 @@ class ACPIntegrationTest(unittest.TestCase):
             original = self.wait(server, first, "waiting")
             work_id = original["threadId"]
             assert work_id is not None
-            permission_id, = [p.stem for p in self.sessions.glob("*.json") if p.stem != work_id]
+            (permission_id,) = [p.stem for p in self.sessions.glob("*.json") if p.stem != work_id]
             recorded = []
             with server.app.service.verification.worker(first, "original-check", "verify-step") as (worker, task):
                 worker.execute(task, "verify-step", lambda sid, *_: recorded.append(sid))
@@ -232,7 +239,7 @@ class ACPIntegrationTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("SA_DOCKER_TESTS") == "1", "需显式启用本机 Docker 验收")
     def test_read_only_workspace_blocks_native_container_write(self) -> None:
         done = self._approve_read(real_docker=True)
-        operation, = [op for op in done["workspaceOperations"] if op["tool"] == "workspace_exec"]
+        (operation,) = [op for op in done["workspaceOperations"] if op["tool"] == "workspace_exec"]
         result = operation["result"]
         assert isinstance(result, dict)
         self.assertEqual(result["status"], "failed")
@@ -284,8 +291,7 @@ class ACPIntegrationTest(unittest.TestCase):
             self.assertFalse(request(server, path, {})[1]["confirmed"])
             waiting = self.wait(server, task_id, "waiting")
             self.assertEqual(waiting["threadId"], work["threadId"])
-            self.assertEqual([m["text"] for m in waiting["messages"] if m["role"] == "assistant"],
-                             ["claude-question"])
+            self.assertEqual([m["text"] for m in waiting["messages"] if m["role"] == "assistant"], ["claude-question"])
             self.assertEqual([self.session(p.stem)["turns"] for p in self.sessions.glob("*.json")], [1, 1])
             self.assertEqual(codex.calls, [])
 
@@ -295,8 +301,9 @@ class ACPIntegrationTest(unittest.TestCase):
             permissions = server.app.service.workspaces.permissions
             apply = permissions.apply
 
-            def rollback(db: sqlite3.Connection, task: sqlite3.Row, batch: sqlite3.Row,
-                         value: dict[str, object]) -> None:
+            def rollback(
+                db: sqlite3.Connection, task: sqlite3.Row, batch: sqlite3.Row, value: dict[str, object]
+            ) -> None:
                 apply(db, task, batch, value)
                 raise sqlite3.OperationalError("模拟权限处理事务提交前中断")
 
@@ -307,7 +314,7 @@ class ACPIntegrationTest(unittest.TestCase):
             self.assertIsNone(pending["threadId"])
             with server.app.store.transaction() as db:
                 self.assertEqual(PermissionDAO.get_progress(db, task_id), 0)
-            permission, = self.sessions.glob("*.json")
+            (permission,) = self.sessions.glob("*.json")
             before = permission.read_bytes()
 
         with local_workbench(self.root) as (server, codex, *_):

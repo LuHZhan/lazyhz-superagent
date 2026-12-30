@@ -9,15 +9,23 @@ from .metamodel import METAMODEL, TEMPLATE, ground_graph
 # 参考资料保留原始出处和摘要。更新任一条资料后，下次维护会重新建模。
 _REFERENCES = {
     "props": ("passing-props-to-a-component", "父组件通过 props 将数据或函数传给子组件。子组件只读接收的 props。"),
-    "state": ("state-as-a-snapshot", "组件每次渲染读取当次状态快照。更新状态会请求新的渲染，当前处理函数仍读取原快照。"),
+    "state": (
+        "state-as-a-snapshot",
+        "组件每次渲染读取当次状态快照。更新状态会请求新的渲染，当前处理函数仍读取原快照。",
+    ),
     "events": ("responding-to-events", "响应交互的事件处理函数可以是父组件传入的回调。传递函数和立即调用函数有区别。"),
-    "sharing": ("sharing-state-between-components", "需要协调多个组件的状态时，可把状态提升到共同父组件，通过属性和回调协调子组件。"),
+    "sharing": (
+        "sharing-state-between-components",
+        "需要协调多个组件的状态时，可把状态提升到共同父组件，通过属性和回调协调子组件。",
+    ),
     "render": ("conditional-rendering", "根据属性或状态等条件可以选择不同的 JSX，或不渲染部分内容。"),
-    "identity": ("preserving-and-resetting-state", "组件状态与 UI 树中的位置和组件身份相关。改变类型或 key 可以重置状态。"),
+    "identity": (
+        "preserving-and-resetting-state",
+        "组件状态与 UI 树中的位置和组件身份相关。改变类型或 key 可以重置状态。",
+    ),
 }
 REACT_SOURCES = {
-    key: {"url": "https://react.dev/learn/" + page, "summary": summary}
-    for key, (page, summary) in _REFERENCES.items()
+    key: {"url": "https://react.dev/learn/" + page, "summary": summary} for key, (page, summary) in _REFERENCES.items()
 }
 _CORE = ("component", "props", "state", "callback", "conditional_rendering")
 REACT_PROMPT = """你是技术领域本体 Builder。依据元模型与所给 React 资料归纳可跨仓库复用的概念、关系、约束。
@@ -30,8 +38,13 @@ REACT_PROMPT = """你是技术领域本体 Builder。依据元模型与所给 Re
 
 def react_context() -> dict:
     """公共会话输入与仓库、任务内容、项目范围完全分离。"""
-    return {"role": "domain_builder", "domain": "react", "metamodel": TEMPLATE,
-            "required_ids": list(_CORE), "references": REACT_SOURCES}
+    return {
+        "role": "domain_builder",
+        "domain": "react",
+        "metamodel": TEMPLATE,
+        "required_ids": list(_CORE),
+        "references": REACT_SOURCES,
+    }
 
 
 def react_fingerprint() -> str:
@@ -59,8 +72,11 @@ def ground_react(proposal: dict) -> dict:
     def bind(item: dict, name: str) -> dict:
         """只接受提供的来源编号，禁止模型指定链接和项目证据。"""
         refs = item["sources"]
-        if (not isinstance(refs, list) or not 1 <= len(refs) <= 8
-                or not all(isinstance(ref, str) and ref in REACT_SOURCES for ref in refs)):
+        if (
+            not isinstance(refs, list)
+            or not 1 <= len(refs) <= 8
+            or not all(isinstance(ref, str) and ref in REACT_SOURCES for ref in refs)
+        ):
             raise ValueError(f"{name} 缺少受信的 React 来源")
         sources = []
         for ref in sorted(set(refs)):
@@ -82,5 +98,10 @@ def ground_react(proposal: dict) -> dict:
         edge["to"] = "react:" + edge["to"]
     for rule in graph["constraints"]:
         rule["term"] = "react:" + rule["term"]
-    return {**graph, "metamodel": METAMODEL, "mappings": {}, "evidence": evidence,
-            "build_fingerprint": react_fingerprint()}
+    return {
+        **graph,
+        "metamodel": METAMODEL,
+        "mappings": {},
+        "evidence": evidence,
+        "build_fingerprint": react_fingerprint(),
+    }

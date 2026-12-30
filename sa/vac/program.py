@@ -50,12 +50,19 @@ def validate_spec(spec: object) -> AcceptanceSpec:
         ValueError: 参数、依赖或触发关系无效。
     """
     fields = {"step_id", "screen", "target", "prepare", "trigger", "property", "expected"}
-    if (not isinstance(spec, dict) or spec.keys() != fields or not isinstance(spec["step_id"], str)
-            or not re.fullmatch(r"[\w.:-]{1,200}", spec["step_id"])
-            or not _is_target(spec["screen"]) or not _is_target(spec["target"])
-            or not isinstance(spec["prepare"], list) or len(spec["prepare"]) > STEP_LIMIT - 3
-            or not all(_is_target(name) for name in spec["prepare"])
-            or spec["property"] not in ("visible", "position_unchanged") or type(spec["expected"]) is not bool):
+    if (
+        not isinstance(spec, dict)
+        or spec.keys() != fields
+        or not isinstance(spec["step_id"], str)
+        or not re.fullmatch(r"[\w.:-]{1,200}", spec["step_id"])
+        or not _is_target(spec["screen"])
+        or not _is_target(spec["target"])
+        or not isinstance(spec["prepare"], list)
+        or len(spec["prepare"]) > STEP_LIMIT - 3
+        or not all(_is_target(name) for name in spec["prepare"])
+        or spec["property"] not in ("visible", "position_unchanged")
+        or type(spec["expected"]) is not bool
+    ):
         raise ValueError("VaC 规格需要节点、页面、目标、准备列表、触发方式、属性与布尔预期")
     target, trigger = spec["target"], spec["trigger"]
     if target in spec["prepare"]:
@@ -65,7 +72,8 @@ def validate_spec(spec: object) -> AcceptanceSpec:
         if trigger["target"] in spec["prepare"]:
             raise ValueError("准备动作不能重复触发目标")
         if ("exclude" in trigger and trigger["exclude"] != target) or (
-                trigger["action"] == "back" and trigger["target"] != target):
+            trigger["action"] == "back" and trigger["target"] != target
+        ):
             raise ValueError("排除区域和返回键必须绑定核对目标")
     return cast(AcceptanceSpec, deepcopy(spec))
 
@@ -82,9 +90,14 @@ def compile_program(request: object) -> dict[str, object]:
     Raises:
         ValueError: 存在非白名单表达式、坐标、额外参数或越界步骤。
     """
-    if (not isinstance(request, dict) or set(request) != {"steps", "expect"}
-            or not isinstance(request["steps"], list) or not 1 <= len(request["steps"]) <= STEP_LIMIT
-            or not isinstance(request["expect"], list) or len(request["expect"]) != 1):
+    if (
+        not isinstance(request, dict)
+        or set(request) != {"steps", "expect"}
+        or not isinstance(request["steps"], list)
+        or not 1 <= len(request["steps"]) <= STEP_LIMIT
+        or not isinstance(request["expect"], list)
+        or len(request["expect"]) != 1
+    ):
         raise ValueError("VaC 程序需要 1–32 步和唯一的验收断言")
     steps = []
     for raw in request["steps"]:
@@ -136,14 +149,15 @@ def ensure_acceptance(plan: VaCIR, spec: AcceptanceSpec) -> None:
         raise ValueError("指定的准备与触发动作必须按顺序执行一次，禁止替代或补救")
     start = interactions[len(spec["prepare"]) - 1][0] + 1 if spec["prepare"] else 0
     end = interactions[-1][0] if trigger else len(steps)
-    if trigger and not any(step["target"] == spec["target"] and step["action"] in ("wait_until", "require")
-                           for step in steps[start:end]):
+    if trigger and not any(
+        step["target"] == spec["target"] and step["action"] in ("wait_until", "require") for step in steps[start:end]
+    ):
         raise ValueError("准备完成后须在触发前确认验收目标可见")
     if spec["property"] == "position_unchanged":
-        baseline = [i for i, step in enumerate(steps)
-                    if step == {"action": "read_position", "target": spec["target"]}]
+        baseline = [i for i, step in enumerate(steps) if step == {"action": "read_position", "target": spec["target"]}]
         if len(baseline) != 1 or not start <= baseline[0] < end:
             raise ValueError("位置基线必须在准备完成后、触发前采集一次")
-    if trigger and any(step["action"] in ("require", "wait_until", "find", "bounds", "read_position")
-                       for step in steps[end + 1:]):
+    if trigger and any(
+        step["action"] in ("require", "wait_until", "find", "bounds", "read_position") for step in steps[end + 1 :]
+    ):
         raise ValueError("触发后仅允许读取可见性，不得增加通过前提")

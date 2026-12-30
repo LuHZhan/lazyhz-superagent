@@ -44,7 +44,8 @@ class DependencyTests(unittest.TestCase):
                     with self.subTest(module=path.name, target=target):
                         if folder == "ontology":
                             self.assertTrue(
-                                target == "sa.ontology" or target.startswith("sa.ontology.")
+                                target == "sa.ontology"
+                                or target.startswith("sa.ontology.")
                                 or target.split(".")[0] in sys.stdlib_module_names
                             )
                         else:
@@ -98,9 +99,13 @@ class OntologyTests(unittest.TestCase):
     def test_invalid_classes(self) -> None:
         """拒绝循环、未知引用、槽类型冲突、保留名称和非声明式动作。"""
         for change in [
-            {"parent": "Book"}, {"parent": "Missing"}, {"parent": []},
-            {"slots": {"available": "Person"}}, {"slots": {"author": "Missing"}},
-            {"actions": ["lend", "lend"]}, {"actions": [{"run": "other"}]},
+            {"parent": "Book"},
+            {"parent": "Missing"},
+            {"parent": []},
+            {"slots": {"available": "Person"}},
+            {"slots": {"author": "Missing"}},
+            {"actions": ["lend", "lend"]},
+            {"actions": [{"run": "other"}]},
         ]:
             classes = deepcopy(self.classes)
             classes["Book"].update(change)
@@ -112,9 +117,14 @@ class OntologyTests(unittest.TestCase):
     def test_invalid_instances(self) -> None:
         """关系必须是单个匹配的实例，外部绑定和运行时观测不能混入声明。"""
         for change in [
-            {"class": "Unknown"}, {"slots": {"author": ["writer"]}}, {"slots": {"author": "novel"}},
-            {"slots": {"author": "missing"}}, {"slots": {"available": True}},
-            {"slots": {"owner": "writer"}}, {"id": "external"}, {"label": None},
+            {"class": "Unknown"},
+            {"slots": {"author": ["writer"]}},
+            {"slots": {"author": "novel"}},
+            {"slots": {"author": "missing"}},
+            {"slots": {"available": True}},
+            {"slots": {"owner": "writer"}},
+            {"id": "external"},
+            {"label": None},
         ]:
             instances = deepcopy(self.instances)
             instances["novel"].update(change)
@@ -160,9 +170,16 @@ class ProvenanceTests(unittest.TestCase):
     def test_recheck_revokes_access(self) -> None:
         """来源消失或核对中断，旧的复核结果都要立即失效。"""
         catalog = VersionCatalog({"books": 1}, "second")
-        definition = {"instances": {"novel": {"sources": [
-            {"path": "a", "sha256": "d1"}, {"path": "b", "sha256": "d2"},
-        ]}}}
+        definition = {
+            "instances": {
+                "novel": {
+                    "sources": [
+                        {"path": "a", "sha256": "d1"},
+                        {"path": "b", "sha256": "d2"},
+                    ]
+                }
+            }
+        }
         read = Mock(return_value={"a": "d1", "b": "d2"})
         self.assertEqual(catalog.review("books", definition, "first", read), [])
         read.assert_called_once_with(["a", "b"])

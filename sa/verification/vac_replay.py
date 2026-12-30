@@ -75,17 +75,23 @@ def _load_plan(workspace: WorkspaceTools, source: ReplayRequest) -> _ReplayPlan:
         program, approved = dbs.get_approved_vac(db, run, step)
         check(approved == source.digest, "指定摘要与已审程序不一致")
         config: PlanStep = json.loads(run["plan_snapshot_json"])[step["step_index"]]
-        check(config["role"] == "real_test" and config["id"] == step["step_id"] and config.get("runtime"),
-              "原 VaC 没有匹配的设备方案")
+        check(
+            config["role"] == "real_test" and config["id"] == step["step_id"] and config.get("runtime"),
+            "原 VaC 没有匹配的设备方案",
+        )
         key = config["repository_id"]
         commit = json.loads(run["repo_commits_json"])[key]
         task = dbs.get_task_row(db, task_id)
         context = json.loads(run["context_json"])
         items, revision, confirmed = dbs.get_criteria(db, task_id)
-        check(confirmed and revision == run["criteria_revision"] and items == context["acceptance_criteria"]
-              and dbs.get_plan(db, task_id)[1] == run["plan_revision"]
-              and dbs.build_requirement(db, task)["supplements"] == context["supplements"],
-              "验收清单、补充说明或计划已变化，请重新审核")
+        check(
+            confirmed
+            and revision == run["criteria_revision"]
+            and items == context["acceptance_criteria"]
+            and dbs.get_plan(db, task_id)[1] == run["plan_revision"]
+            and dbs.build_requirement(db, task)["supplements"] == context["supplements"],
+            "验收清单、补充说明或计划已变化，请重新审核",
+        )
         repo = candidates(workspace, db, task, [key])[key]
         ontology = None
         if config.get("ontology"):
@@ -112,9 +118,14 @@ class _ReplayAccess:
         mumu.check_access(self.root, config)
         if config.get("skill"):
             skill = skills(self.root / "verification-skills").get(config["skill"])
-            check(skill and skill["enabled"] and "real_test" in skill["roles"]
-                  and skill["tools"] == config["tools"] and skill.get("vac") == config.get("vac"),
-                  "原 VaC 的设备授权已变化")
+            check(
+                skill
+                and skill["enabled"]
+                and "real_test" in skill["roles"]
+                and skill["tools"] == config["tools"]
+                and skill.get("vac") == config.get("vac"),
+                "原 VaC 的设备授权已变化",
+            )
 
     def authorize(self) -> None:
         """每个操作前核对设备、权限与提交。Git 访问在事务外进行。"""
@@ -123,7 +134,9 @@ class _ReplayAccess:
         with self.workspace.store.transaction() as db:
             task = dbs.get_task_row(db, self.plan.source.task_id)
             current = candidates(self.workspace, db, task, [key])[key]
-        check(self.plan.repo == current and current.head() == self.plan.commit, "受测 commit 或读取权限已变化，请重新审核")
+        check(
+            self.plan.repo == current and current.head() == self.plan.commit, "受测 commit 或读取权限已变化，请重新审核"
+        )
 
 
 class _Record(TypedDict):
@@ -146,8 +159,13 @@ class _ReplayEvidence:
         self.execution = identifier()
         self.records: list[_Record] = []
         self.metadata = {
-            "execution": self.execution, "task": plan.source.task_id, "attempt": plan.source.attempt,
-            "digest": plan.source.digest, "commit": plan.commit, "started_at": now(), "package": plan.config["package"],
+            "execution": self.execution,
+            "task": plan.source.task_id,
+            "attempt": plan.source.attempt,
+            "digest": plan.source.digest,
+            "commit": plan.commit,
+            "started_at": now(),
+            "package": plan.config["package"],
         }
         (output / "program.json").write_bytes(encode(plan.program).encode())
         (output / "source.json").write_text(encode(self.metadata), encoding="utf8")
@@ -158,8 +176,9 @@ class _ReplayEvidence:
         ref = report_id or identifier()
         filename = f"{len(self.records):03}-{kind}.json"
         (self.output / filename).write_bytes(raw)
-        self.records.append({"id": ref, "kind": kind, "file": filename, "time": now(),
-                             "digest": hashlib.sha256(raw).hexdigest()})
+        self.records.append(
+            {"id": ref, "kind": kind, "file": filename, "time": now(), "digest": hashlib.sha256(raw).hexdigest()}
+        )
         return ref
 
     def finish(self, plan: _ReplayPlan, receipt: mumu.DeviceReceipt, result: StepOutput) -> None:
@@ -168,12 +187,22 @@ class _ReplayEvidence:
         specs = None
         if plan.ontology:
             specs = {item["id"]: item["vac"] for item in plan.items if "vac" in item}
-        review_reports(evidence, result, {item["id"] for item in plan.items}, specs=specs,
-                       knowledge_version=plan.config.get("ontology_version"))
+        review_reports(
+            evidence,
+            result,
+            {item["id"] for item in plan.items},
+            specs=specs,
+            knowledge_version=plan.config.get("ontology_version"),
+        )
         fields = ("device", "pid", "app_restarted", "image_id", "container", "commit_id")
         session = {key: receipt[key] for key in fields if key in receipt}
-        summary = {**self.metadata, "device_session": session, "finished_at": now(),
-                   "records": self.records, "output": result}
+        summary = {
+            **self.metadata,
+            "device_session": session,
+            "finished_at": now(),
+            "records": self.records,
+            "output": result,
+        }
         (self.output / "result.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf8")
 
 
@@ -202,9 +231,18 @@ def replay_vac(workspace: WorkspaceTools, root: Path, source: ReplayRequest, out
     executor = workspace.executor
     check(mumu.freeze(root, config, executor) == config["runtime"], "Metro 环境或镜像已变化，请重新审核")
     evidence = _ReplayEvidence(output, plan)
-    with TemporaryDirectory(prefix="sa-replay-") as directory, mumu.session(
-        executor, config, evidence.execution, plan.repo, plan.commit, directory, access.check_device,
-    ) as (device, receipt):
+    with (
+        TemporaryDirectory(prefix="sa-replay-") as directory,
+        mumu.session(
+            executor,
+            config,
+            evidence.execution,
+            plan.repo,
+            plan.commit,
+            directory,
+            access.check_device,
+        ) as (device, receipt),
+    ):
         check(receipt["commit_id"] == plan.commit, "设备加载的代码版本不一致")
         context = CheckContext(device, access.authorize, evidence.write, plan.ontology, source.digest)
         prepared = [prepare_check(*rule, context) for rule in rules]
@@ -242,10 +280,16 @@ def main() -> int:
             workspaces.clone_root = args.data_dir / "workspaces"
             workspaces.source_projects.update({"local:" + p["id"]: p["id"] for p in catalog.local_projects()})
             environments = EnvironmentCatalog.load(root / "environments.toml")
-            with closing(DockerExecutor(args.data_dir / "containers", environments,
-                                        docker_bin=settings.get("SA_DOCKER_BIN") or "docker")) as executor:
-                workspace = WorkspaceTools(workspaces, executor, worktree_enabled=(
-                    settings.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes")))
+            with closing(
+                DockerExecutor(
+                    args.data_dir / "containers", environments, docker_bin=settings.get("SA_DOCKER_BIN") or "docker"
+                )
+            ) as executor:
+                workspace = WorkspaceTools(
+                    workspaces,
+                    executor,
+                    worktree_enabled=(settings.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes")),
+                )
                 source = ReplayRequest(args.task, args.attempt, args.digest)
                 result = replay_vac(workspace, root, source, args.output)
         print(result["result"], result["summary"])

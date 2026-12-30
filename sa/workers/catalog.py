@@ -49,8 +49,16 @@ class WorkerType:
     @property
     def config_id(self) -> str:
         """指纹绑定执行配置，改展示名或暂时禁用不改变原委派。"""
-        settings = (self.id, self.runtime, str(self.command), self.args, self.env,
-                    str(self.home), self.account_ref, self.model)
+        settings = (
+            self.id,
+            self.runtime,
+            str(self.command),
+            self.args,
+            self.env,
+            str(self.home),
+            self.account_ref,
+            self.model,
+        )
         # 未指定推理强度时保留已保存委派的配置指纹。
         if self.reasoning_effort:
             settings += (self.reasoning_effort,)
@@ -71,9 +79,11 @@ def _credential_names(location: str, names: object) -> tuple[str, ...]:
     if not isinstance(names, list):
         raise ValueError(f"{location}.env 需要凭据变量名数组")  # noqa: TRY004 - TOML 配置错误统一返回 ValueError。
     for name in names:
-        if (not isinstance(name, str)
-                or not re.fullmatch(r"[A-Z][A-Z0-9_]*_(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN)", name)
-                or name.startswith(("SA_", "CODING_", "CODEX_", "DEEPSEEK_", "OPENAI_"))):
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Z][A-Z0-9_]*_(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN)", name)
+            or name.startswith(("SA_", "CODING_", "CODEX_", "DEEPSEEK_", "OPENAI_"))
+        ):
             raise ValueError(f"{location}.env 包含无效或保留的凭据变量名")
     return tuple(sorted(set(names)))
 
@@ -87,8 +97,17 @@ def _parse_type(type_id: str, data: object) -> WorkerType:
     location = f"types.{type_id}"
     if not isinstance(data, dict) or not data:
         raise ValueError(f"{location} 需要非空的 TOML 表")
-    if data.keys() - {"name", "runtime", "command", "args", "enabled", "isolation_verified",
-                      "home", "env", "account_ref"}:
+    if data.keys() - {
+        "name",
+        "runtime",
+        "command",
+        "args",
+        "enabled",
+        "isolation_verified",
+        "home",
+        "env",
+        "account_ref",
+    }:
         raise ValueError(f"{location} 包含未支持的字段，请检查 workers.toml")
     name = data.get("name")
     if not _is_text(name):
@@ -120,9 +139,18 @@ def _parse_type(type_id: str, data: object) -> WorkerType:
     credentials = _credential_names(location, data.get("env", []))
     if ("account_ref" in data or credentials) and not _is_text(data.get("account_ref")):
         raise ValueError(f"{location}.account_ref 需要非敏感的账号标识")
-    return WorkerType(type_id, name.strip(), "acp", Path(command), tuple(args), enabled,
-                      isolation_verified=isolated, env=credentials, home=home,
-                      account_ref=data.get("account_ref", ""))
+    return WorkerType(
+        type_id,
+        name.strip(),
+        "acp",
+        Path(command),
+        tuple(args),
+        enabled,
+        isolation_verified=isolated,
+        env=credentials,
+        home=home,
+        account_ref=data.get("account_ref", ""),
+    )
 
 
 @dataclass(frozen=True)
@@ -183,8 +211,7 @@ class WorkerTypeCatalog:
     @property
     def acp_types(self) -> tuple[WorkerType, ...]:
         """列出已启用且经本机确认隔离的 ACP 配置。"""
-        return tuple(item for item in self._types
-                     if item.runtime == "acp" and item.enabled and item.isolation_verified)
+        return tuple(item for item in self._types if item.runtime == "acp" and item.enabled and item.isolation_verified)
 
     def configured(self, codex: WorkerType, probes: dict[str, str | None]) -> Self:
         """合并应用的 Codex 配置和本次握手结果，保留已登记的其他类型。"""

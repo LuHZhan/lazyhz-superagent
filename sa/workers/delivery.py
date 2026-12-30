@@ -46,14 +46,23 @@ class DeliveryJournal:
         """先保留新会话的唯一归属，失效或中断时也禁止转给另一轮工作。"""
         owner = self.identity
         with self.store.transaction() as db:
-            DeliveryDAO.reserve_session(db, owner.worker_type_id, session_id, owner.task_id,
-                                        owner.worker_id, owner.assignment_id)
+            DeliveryDAO.reserve_session(
+                db, owner.worker_type_id, session_id, owner.task_id, owner.worker_id, owner.assignment_id
+            )
 
     def begin(self, session_id: str, *, run_id: str | None, permission: bool) -> Delivery:
         """权限会话不接收工作上下文，按已保存的独立会话核对权限批次。"""
         owner = self.identity
         with self.store.transaction() as db:
-            key = DeliveryDAO.begin(db, owner.task_id, owner.worker_id, owner.assignment_id,
-                                    session_id, run_id, worker_type_id=owner.worker_type_id,
-                                    config_id=owner.config_id, permission=permission)
+            key = DeliveryDAO.begin(
+                db,
+                owner.task_id,
+                owner.worker_id,
+                owner.assignment_id,
+                session_id,
+                run_id,
+                worker_type_id=owner.worker_type_id,
+                config_id=owner.config_id,
+                permission=permission,
+            )
         return Delivery(self.store, key)

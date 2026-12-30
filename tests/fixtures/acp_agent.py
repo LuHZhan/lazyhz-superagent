@@ -29,10 +29,15 @@ class MCP:
     def __init__(self, reader: BinaryIO, writer: BinaryIO) -> None:
         self.reader = reader
         self.writer = writer
-        self.request(1, "initialize", {
-            "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "integration-test", "version": "1"},
-        })
+        self.request(
+            1,
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "integration-test", "version": "1"},
+            },
+        )
         send(self.writer, method="notifications/initialized")
         tools = self.request(2, "tools/list", {})["tools"]
         assert isinstance(tools, list)
@@ -60,7 +65,10 @@ def connect(server: Server) -> Iterator[MCP]:
     env = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR") if name in os.environ}
     env.update({entry["name"]: entry["value"] for entry in server["env"]})
     with subprocess.Popen(
-        [server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
+        [server["command"], *server["args"]],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
     ) as process:
         assert process.stdout is not None and process.stdin is not None
         try:
@@ -133,9 +141,14 @@ def serve(directory: Path, peer: str) -> None:
         method = message["method"]
         if method == "initialize":
             assert message["params"]["protocolVersion"] == 1
-            send(stream, id=message["id"], result={
-                "protocolVersion": 1, "agentCapabilities": {"loadSession": peer != "broken"},
-            })
+            send(
+                stream,
+                id=message["id"],
+                result={
+                    "protocolVersion": 1,
+                    "agentCapabilities": {"loadSession": peer != "broken"},
+                },
+            )
             continue
         if "id" not in message:
             continue
@@ -152,11 +165,17 @@ def serve(directory: Path, peer: str) -> None:
                 saved = json.loads(record.read_text(encoding="utf-8"))
                 assert saved["peer"] == peer and saved["cwd"] == str(Path.cwd())
                 saved["loads"] += 1
-                send(stream, method="session/update", params={
-                    "sessionId": session,
-                    "update": {"sessionUpdate": "agent_message_chunk",
-                               "content": {"type": "text", "text": "history must not be published"}},
-                })
+                send(
+                    stream,
+                    method="session/update",
+                    params={
+                        "sessionId": session,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "history must not be published"},
+                        },
+                    },
+                )
             send(stream, id=message["id"], result={"sessionId": session} if new else {})
             for body in sys.stdin.buffer:
                 turn = json.loads(body)

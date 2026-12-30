@@ -92,12 +92,15 @@ def _validate_clarifications(clarifications: object, message_ids: set[str]) -> N
         raise ValueError("权限澄清关联无效")
     clarification_ids = set()
     for clarification in clarifications:
-        if (not isinstance(clarification, dict) or set(clarification) != {"message_id", "question"}
-                or not isinstance(clarification["message_id"], str)
-                or clarification["message_id"] not in message_ids
-                or clarification["message_id"] in clarification_ids
-                or not isinstance(clarification["question"], str)
-                or not 0 < len(clarification["question"]) <= 2000):
+        if (
+            not isinstance(clarification, dict)
+            or set(clarification) != {"message_id", "question"}
+            or not isinstance(clarification["message_id"], str)
+            or clarification["message_id"] not in message_ids
+            or clarification["message_id"] in clarification_ids
+            or not isinstance(clarification["question"], str)
+            or not 0 < len(clarification["question"]) <= 2000
+        ):
             raise ValueError("权限澄清必须关联本次消息与原问题")
         clarification_ids.add(clarification["message_id"])
 
@@ -114,22 +117,33 @@ def _validate_repositories(repos: list[object], current: object) -> None:
     """
     repo_ids = set()
     for repo in repos:
-        if (not isinstance(repo, dict) or set(repo) != {"id", "role", "description"}
-                or not isinstance(repo["id"], str) or not 0 < len(repo["id"]) <= 128
-                or not isinstance(repo["role"], str) or len(repo["role"]) > 128
-                or not isinstance(repo["description"], str) or len(repo["description"]) > 4000
-                or repo["id"] in repo_ids):
+        if (
+            not isinstance(repo, dict)
+            or set(repo) != {"id", "role", "description"}
+            or not isinstance(repo["id"], str)
+            or not 0 < len(repo["id"]) <= 128
+            or not isinstance(repo["role"], str)
+            or len(repo["role"]) > 128
+            or not isinstance(repo["description"], str)
+            or len(repo["description"]) > 4000
+            or repo["id"] in repo_ids
+        ):
             raise ValueError("权限解析仓库目录无效")
         repo_ids.add(repo["id"])
     if not isinstance(current, list) or len(current) != len(repo_ids):
         raise ValueError("权限解析必须提供各仓库的当前状态")
     seen = set()
     for state in current:
-        if (not isinstance(state, dict) or set(state) != {"repository_id", "read", "write"}
-                or not isinstance(state["repository_id"], str) or state["repository_id"] not in repo_ids
-                or state["repository_id"] in seen or state["read"] not in EFFECTS - {"keep"}
-                or state["write"] not in EFFECTS - {"keep"}
-                or (state["write"] == "allow" and state["read"] != "allow")):
+        if (
+            not isinstance(state, dict)
+            or set(state) != {"repository_id", "read", "write"}
+            or not isinstance(state["repository_id"], str)
+            or state["repository_id"] not in repo_ids
+            or state["repository_id"] in seen
+            or state["read"] not in EFFECTS - {"keep"}
+            or state["write"] not in EFFECTS - {"keep"}
+            or (state["write"] == "allow" and state["read"] != "allow")
+        ):
             raise ValueError("权限解析当前状态无效")
         seen.add(state["repository_id"])
 
@@ -149,8 +163,10 @@ def permission_context(value: object) -> PermissionContext:
     """
     if not isinstance(value, dict):
         raise TypeError("权限解析上下文必须是对象")
-    if set(value) not in ({"messages", "repositories", "current"},
-                          {"messages", "repositories", "current", "clarifications"}):
+    if set(value) not in (
+        {"messages", "repositories", "current"},
+        {"messages", "repositories", "current", "clarifications"},
+    ):
         raise ValueError("权限解析只接受本人消息、仓库目录和当前权限")
     messages, repos, current = value["messages"], value["repositories"], value["current"]
     if not isinstance(messages, list) or not 1 <= len(messages) <= 64:
@@ -159,10 +175,15 @@ def permission_context(value: object) -> PermissionContext:
         raise ValueError("权限解析需提供 1–128 个已登记仓库")
     message_ids = set()
     for message in messages:
-        if (not isinstance(message, dict) or set(message) != {"id", "text"}
-                or not isinstance(message["id"], str) or not 0 < len(message["id"]) <= 256
-                or not isinstance(message["text"], str) or not 0 < len(message["text"]) <= 40000
-                or message["id"] in message_ids):
+        if (
+            not isinstance(message, dict)
+            or set(message) != {"id", "text"}
+            or not isinstance(message["id"], str)
+            or not 0 < len(message["id"]) <= 256
+            or not isinstance(message["text"], str)
+            or not 0 < len(message["text"]) <= 40000
+            or message["id"] in message_ids
+        ):
             raise ValueError("权限解析消息身份或正文无效")
         message_ids.add(message["id"])
     _validate_clarifications(value.get("clarifications", []), message_ids)
@@ -184,24 +205,35 @@ def permission_schema(context: PermissionContext) -> dict[str, object]:
     """
     context = permission_context(context)
     change = {
-        "type": "object", "additionalProperties": False,
+        "type": "object",
+        "additionalProperties": False,
         "properties": {
             "repository_id": {"type": "string", "enum": [repo["id"] for repo in context["repositories"]]},
             "read": {"type": "string", "enum": sorted(EFFECTS)},
             "write": {"type": "string", "enum": sorted(EFFECTS)},
             "evidence": {"type": "string"},
-        }, "required": ["repository_id", "read", "write", "evidence"],
+        },
+        "required": ["repository_id", "read", "write", "evidence"],
     }
     return {
-        "type": "object", "additionalProperties": False,
-        "properties": {"decisions": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False,
-            "properties": {
-                "message_id": {"type": "string", "enum": [message["id"] for message in context["messages"]]},
-                "changes": {"type": "array", "items": change},
-                "question": {"type": "string"},
-            }, "required": ["message_id", "changes", "question"],
-        }}}, "required": ["decisions"],
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "decisions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "message_id": {"type": "string", "enum": [message["id"] for message in context["messages"]]},
+                        "changes": {"type": "array", "items": change},
+                        "question": {"type": "string"},
+                    },
+                    "required": ["message_id", "changes", "question"],
+                },
+            }
+        },
+        "required": ["decisions"],
     }
 
 
@@ -228,20 +260,36 @@ def validate_interpretation(context: PermissionContext, value: object) -> Permis
         raise ValueError("权限意图必须逐条关联全部本人消息")
     states = {state["repository_id"]: dict(state) for state in context["current"]}
     for message, decision in zip(context["messages"], value["decisions"], strict=True):
-        if (not isinstance(decision, dict) or set(decision) != {"message_id", "changes", "question"}
-                or decision["message_id"] != message["id"] or not isinstance(decision["changes"], list)
-                or not isinstance(decision["question"], str) or len(decision["question"]) > 2000):
+        if (
+            not isinstance(decision, dict)
+            or set(decision) != {"message_id", "changes", "question"}
+            or decision["message_id"] != message["id"]
+            or not isinstance(decision["changes"], list)
+            or not isinstance(decision["question"], str)
+            or len(decision["question"]) > 2000
+        ):
             raise ValueError("权限意图的消息关联、顺序或问题无效")
         seen, asks = set(), False
         for change in decision["changes"]:
-            if (not isinstance(change, dict) or set(change) != {"repository_id", "read", "write", "evidence"}
-                    or not isinstance(change["repository_id"], str) or change["repository_id"] not in states
-                    or change["repository_id"] in seen or not isinstance(change["read"], str)
-                    or not isinstance(change["write"], str) or change["read"] not in EFFECTS
-                    or change["write"] not in EFFECTS):
+            if (
+                not isinstance(change, dict)
+                or set(change) != {"repository_id", "read", "write", "evidence"}
+                or not isinstance(change["repository_id"], str)
+                or change["repository_id"] not in states
+                or change["repository_id"] in seen
+                or not isinstance(change["read"], str)
+                or not isinstance(change["write"], str)
+                or change["read"] not in EFFECTS
+                or change["write"] not in EFFECTS
+            ):
                 raise ValueError("权限意图的仓库、操作或重复条目无效")
             evidence = change["evidence"]
-            if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 4000 or evidence not in message["text"]:
+            if (
+                not isinstance(evidence, str)
+                or not evidence.strip()
+                or len(evidence) > 4000
+                or evidence not in message["text"]
+            ):
                 raise ValueError("权限意图缺少对应本人消息的原文依据")
             seen.add(change["repository_id"])
             state = states[change["repository_id"]]

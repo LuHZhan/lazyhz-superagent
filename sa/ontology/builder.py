@@ -117,7 +117,8 @@ def _build_classes(specs: dict[str, ClassSpec]) -> dict[str, OntologyClass]:
 
 
 def _build_instances(
-    specs: dict[str, object], classes: dict[str, OntologyClass],
+    specs: dict[str, object],
+    classes: dict[str, OntologyClass],
 ) -> dict[str, Instance]:
     """先登记所有实例，再检查单值关系，允许同一本体内的前向引用。
 

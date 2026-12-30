@@ -30,11 +30,19 @@ CONTEXT = {
         {"repository_id": "api", "read": "allow", "write": "ask"},
     ],
 }
-INTENT = {"decisions": [{"message_id": "event:1", "changes": [
-    {"repository_id": "web", "read": "keep", "write": "deny", "evidence": "前端已有修改保持不动"},
-], "question": ""}]}
+INTENT = {
+    "decisions": [
+        {
+            "message_id": "event:1",
+            "changes": [
+                {"repository_id": "web", "read": "keep", "write": "deny", "evidence": "前端已有修改保持不动"},
+            ],
+            "question": "",
+        }
+    ]
+}
 
-PEER = r'''
+PEER = r"""
 import json, pathlib, sys, uuid
 mode, folder = sys.argv[1:]
 folder = pathlib.Path(folder)
@@ -104,7 +112,7 @@ for line in sys.stdin:
         reply({'thread':history})
     else:
         raise AssertionError(msg)
-'''
+"""
 
 
 class PermissionValidationTests(unittest.TestCase):
@@ -112,13 +120,16 @@ class PermissionValidationTests(unittest.TestCase):
         self.assertEqual(validate_interpretation(CONTEXT, INTENT), INTENT)
         self.assertEqual(CONTEXT["current"][0]["write"], "allow")
         schema = permission_schema(CONTEXT)
-        self.assertEqual(schema["properties"]["decisions"]["items"]["properties"]["changes"]["items"]
-                         ["properties"]["repository_id"]["enum"], ["web", "api"])
+        self.assertEqual(
+            schema["properties"]["decisions"]["items"]["properties"]["changes"]["items"]["properties"]["repository_id"][
+                "enum"
+            ],
+            ["web", "api"],
+        )
 
     def test_rejects_mismatched_message_repo_and_invented_evidence(self):
         invalid = []
-        for key, value in (("repository_id", "outside"), ("evidence", "批准写入"),
-                           ("read", "root"), ("write", [])):
+        for key, value in (("repository_id", "outside"), ("evidence", "批准写入"), ("read", "root"), ("write", [])):
             intent = copy.deepcopy(INTENT)
             intent["decisions"][0]["changes"][0][key] = value
             invalid.append(intent)
@@ -164,11 +175,17 @@ class PermissionRuntimeTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.auth = FakeAuth()
         self.tools = Mock()
-        self.worker = CodexWorkerRuntime(sys.executable, self.root / "home", self.root / "work", self.tools,
-                                  auth=self.auth, model="test-model")
+        self.worker = CodexWorkerRuntime(
+            sys.executable, self.root / "home", self.root / "work", self.tools, auth=self.auth, model="test-model"
+        )
         self.addCleanup(self.worker.close)
-        self.task = {"id": "task-a", "threadId": "execution-session", "description": "BUG-SECRET",
-                     "instruction": "BUG-SECRET", "messages": [{"text": "BUG-SECRET"}]}
+        self.task = {
+            "id": "task-a",
+            "threadId": "execution-session",
+            "description": "BUG-SECRET",
+            "instruction": "BUG-SECRET",
+            "messages": [{"text": "BUG-SECRET"}],
+        }
         self.saved = []
 
     def command(self, mode):
@@ -215,15 +232,23 @@ class PermissionRuntimeTests(unittest.TestCase):
 
     def test_execution_turn_carries_permission_and_requested_access_separately(self):
         self.tools.definitions.return_value = []
-        task = self.task | {"issue": "123", "title": "BUG", "repositoryCatalog": CONTEXT["repositories"],
+        task = self.task | {
+            "issue": "123",
+            "title": "BUG",
+            "repositoryCatalog": CONTEXT["repositories"],
             "permissions": [{"repositoryId": "web", "read": "allow", "write": "deny"}],
-            "repositoryRequests": [{"repositoryId": "web", "status": "ready", "access": "write",
-                                    "grantedAccess": "read"}]}
+            "repositoryRequests": [
+                {"repositoryId": "web", "status": "ready", "access": "write", "grantedAccess": "read"}
+            ],
+        }
         rpc = Mock(account="test-account", check_auth=None)
-        rpc.rpc = AsyncMock(side_effect=[
-            {"thread": {"id": "execution-new"}, "modelProvider": self.worker.provider},
-            {"data": []}, {"turn": {"id": "turn-new"}},
-        ])
+        rpc.rpc = AsyncMock(
+            side_effect=[
+                {"thread": {"id": "execution-new"}, "modelProvider": self.worker.provider},
+                {"data": []},
+                {"turn": {"id": "turn-new"}},
+            ]
+        )
         rpc.output = AsyncMock(return_value=WorkerOutput("result", "已读取，未修改"))
 
         @asynccontextmanager

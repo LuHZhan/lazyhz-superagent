@@ -35,18 +35,27 @@ CODE = {"id": "code", "role": "coding_test"}
 HUMAN = {"id": "review", "role": "human"}
 ITEMS = [{"description": "回归通过"}, {"description": "界面正常"}]
 BRANCH = "sa/bug-1-123456789abc"
-CHAPTERS = ('<hierarchy><node package="com.example.reader" resource-id="com.example.reader:id/chapters" '
-            'bounds="[0,0][480,800]"><node package="com.example.reader" resource-id="com.example.reader:id/chapter_entry" '
-            'bounds="[10,10][110,60]" clickable="true" enabled="true"/>{}</node></hierarchy>')
+CHAPTERS = (
+    '<hierarchy><node package="com.example.reader" resource-id="com.example.reader:id/chapters" '
+    'bounds="[0,0][480,800]"><node package="com.example.reader" resource-id="com.example.reader:id/chapter_entry" '
+    'bounds="[10,10][110,60]" clickable="true" enabled="true"/>{}</node></hierarchy>'
+)
 OPENED = CHAPTERS.format(
     '<node package="com.example.reader" resource-id="com.example.reader:id/backdrop" bounds="[0,0][480,800]"/>'
-    '<node package="com.example.reader" resource-id="com.example.reader:id/chapter_dialog" bounds="[0,300][480,800]"/>')
+    '<node package="com.example.reader" resource-id="com.example.reader:id/chapter_dialog" bounds="[0,300][480,800]"/>'
+)
 CLOSED = CHAPTERS.format("")
-CHECK = dict(criterion_id="AC-2", request=dict(
-    steps=[dict(action="tap_element", target="chapter_entry"),
-           dict(action="wait_until_visible", target="chapter_dialog"),
-           dict(action="tap_outside", target="chapter_dialog")],
-    expect=[dict(target="chapter_dialog", property="visible", expected=False)]))
+CHECK = dict(
+    criterion_id="AC-2",
+    request=dict(
+        steps=[
+            dict(action="tap_element", target="chapter_entry"),
+            dict(action="wait_until_visible", target="chapter_dialog"),
+            dict(action="tap_outside", target="chapter_dialog"),
+        ],
+        expect=[dict(target="chapter_dialog", property="visible", expected=False)],
+    ),
+)
 
 
 def select_device_plan(case, skill, *, write=False):
@@ -106,8 +115,7 @@ execute = false
     revision = case.engine.view("task")["planRevision"]
     case.engine.select_plans("task", [{"repository_id": "app", "plan_id": "basic"}], revision)
     case.client = Device("127.0.0.1:16416", 5038)
-    case.client.call = Mock(side_effect=[CLOSED, "", OPENED, OPENED, "",
-                                         CLOSED, CLOSED])
+    case.client.call = Mock(side_effect=[CLOSED, "", OPENED, OPENED, "", CLOSED, CLOSED])
 
 
 def simulate_session(case):
@@ -116,6 +124,7 @@ def simulate_session(case):
     Args:
         case: 已选择设备方案的测试实例。
     """
+
     @contextmanager
     def session(executor, step, attempt, repo, version, directory, check):
         check()
@@ -126,33 +135,60 @@ def simulate_session(case):
 
 
 def report(ref, result="pass"):
-    return dict(result=result, description="运行回归", summary="回归结果",
-                evidence=[dict(criterion_id="AC-1", expected="通过", observed="已执行", references=[ref])],
-                artifacts=[ref], uncovered=["AC-2"],
-                uncertainty=dict(reason="设计有冲突", references=[ref], resume_condition="补充说明")
-                if result == "inconclusive" else None)
+    return dict(
+        result=result,
+        description="运行回归",
+        summary="回归结果",
+        evidence=[dict(criterion_id="AC-1", expected="通过", observed="已执行", references=[ref])],
+        artifacts=[ref],
+        uncovered=["AC-2"],
+        uncertainty=dict(reason="设计有冲突", references=[ref], resume_condition="补充说明")
+        if result == "inconclusive"
+        else None,
+    )
 
 
 class ProtocolTests(unittest.TestCase):
     def test_white_list(self):
         for path in ["src/a.test.ts", "src/ui/a.test.ts", "tests/test.py"]:
             allowed_path(path, ["src/**/*.test.ts", "tests/**"])
-        for path in ["tests/../src/app.py", "src/a.py", "tests//one", "tests/.gIt/HEAD",
-                     "tests\\a", "tests/foo:bar", "/tests/x", "tests/CON", "tests/.. /x"]:
+        for path in [
+            "tests/../src/app.py",
+            "src/a.py",
+            "tests//one",
+            "tests/.gIt/HEAD",
+            "tests\\a",
+            "tests/foo:bar",
+            "/tests/x",
+            "tests/CON",
+            "tests/.. /x",
+        ]:
             with self.subTest(path=path), self.assertRaises(ValueError):
                 allowed_path(path, ["tests/**"])
 
     def test_role_limits(self):
-        for steps in [[HUMAN], [CODE, CODE], [CODE, HUMAN | {"write": True}], [CODE, HUMAN | {"execute": False}],
-                      [CODE, HUMAN | {"name": "编码测试"}], [CODE | {"skill": "app"}],
-                      [CODE, {"id": "extra", "role": "custom"}],
-                      [CODE, {"id": "extra", "role": "real_test", "skill": "missing"}], []]:
+        for steps in [
+            [HUMAN],
+            [CODE, CODE],
+            [CODE, HUMAN | {"write": True}],
+            [CODE, HUMAN | {"execute": False}],
+            [CODE, HUMAN | {"name": "编码测试"}],
+            [CODE | {"skill": "app"}],
+            [CODE, {"id": "extra", "role": "custom"}],
+            [CODE, {"id": "extra", "role": "real_test", "skill": "missing"}],
+            [],
+        ]:
             with self.assertRaises(ValueError):
                 plan(steps, {})
 
     def test_untrusted_result(self):
-        for output in [report("foreign"), report("id") | {"uncovered": []}, report("id", "inconclusive") | {
-                "uncertainty": None}, report("id") | {"artifacts": ["bad"]}, report("id") | {"evidence": []}]:
+        for output in [
+            report("foreign"),
+            report("id") | {"uncovered": []},
+            report("id", "inconclusive") | {"uncertainty": None},
+            report("id") | {"artifacts": ["bad"]},
+            report("id") | {"evidence": []},
+        ]:
             with self.assertRaises(ValueError):
                 validate(output, {"AC-1", "AC-2"}, {"id": dict(tool="test_exec", success=True)}, "coding_test")
         for role, success in [("real_test", True), ("coding_test", False)]:
@@ -165,9 +201,14 @@ class RuleScopeTests(unittest.TestCase):
         """AI 只能指定控件与检查，不能决定应用、权限或结果。"""
         item = {**CHECK, "screen": "page", "targets": {"page": {"id": "home"}}}
         step = {"package": "com.example.reader"}
-        for extra in ({"package": "com.other"}, {"result": "pass"}, {"actions": ["tap"]},
-                      {"targets": {"page": {"id": "com.other:id/home"}}}, {"screen": "unknown"},
-                      {"targets": {"page": {"id": "home", "xpath": "*"}}}):
+        for extra in (
+            {"package": "com.other"},
+            {"result": "pass"},
+            {"actions": ["tap"]},
+            {"targets": {"page": {"id": "com.other:id/home"}}},
+            {"screen": "unknown"},
+            {"targets": {"page": {"id": "home", "xpath": "*"}}},
+        ):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 bind_rules({"checks": [item | extra]}, step, ["AC-2"])
         with self.assertRaisesRegex(ValueError, "不能改写"):
@@ -178,8 +219,7 @@ class VerificationTests(unittest.TestCase):
     def setUp(self):
         """模拟升级前已保存的独立任务计划，覆盖原有编辑和执行流程。"""
         VerificationTests.setup_task(self)
-        legacy = plan([{"role": "coding_test", "id": "code-test"},
-                       {"role": "real_test", "id": "real-test"}], {})
+        legacy = plan([{"role": "coding_test", "id": "code-test"}, {"role": "real_test", "id": "real-test"}], {})
         with self.store.transaction() as db:
             records.save_plan(db, "task", legacy, 0)
 
@@ -200,8 +240,9 @@ class VerificationTests(unittest.TestCase):
         _git(self.path, "add", "app.py")
         _git(self.path, "commit", "-m", "candidate")
         self.head = _git(self.path, "rev-parse", "HEAD")
-        self.repo = Repository("app", "客户端", "app", self.root / "original", "remote", "main", True,
-                               test_paths=("tests/**",))
+        self.repo = Repository(
+            "app", "客户端", "app", self.root / "original", "remote", "main", True, test_paths=("tests/**",)
+        )
         self.executor = Mock()
         self.executor.execute.return_value = dict(exitCode=0, status="completed", stdout="ok", truncated=False)
         self.inputs, self.responses = [], []
@@ -209,10 +250,12 @@ class VerificationTests(unittest.TestCase):
         with self.store.transaction() as db:
             db.execute("""INSERT INTO tasks(id,source,source_instance,issue,title,instruction,description,stage,status,
                           workspace_kind) VALUES('task','local','local:demo','1','任务','修复','需求','work','completed','clone')""")
-            db.execute("""INSERT INTO repository_requests(task_id,repo_id,status,config,reason,branch,worktree_path,
+            db.execute(
+                """INSERT INTO repository_requests(task_id,repo_id,status,config,reason,branch,worktree_path,
                           granted_access,granted_decision,workspace_kind,base_sha)
                           VALUES('task','app','ready',?,'修改',?,?,'write','approve','clone',?)""",
-                       (_config_identity(self.repo), BRANCH, str(self.path), self.base))
+                (_config_identity(self.repo), BRANCH, str(self.path), self.base),
+            )
         self.engine.confirm_criteria("task", ITEMS)
 
     def open(self):
@@ -236,6 +279,7 @@ class VerificationTests(unittest.TestCase):
         Returns:
             使用可控回复的 Worker 运行时。
         """
+
         def turn(task, text, session, record):
             record(session or identity.worker_id, "turn")
             if task.get("vacRole") == "reviewer":
@@ -245,9 +289,12 @@ class VerificationTests(unittest.TestCase):
                     self.assertIsNone(session)
                     self.reviewer_definitions = tools.definitions(task)
                     self.assertEqual(set(context), {"phase", "acceptance_criteria"})
-                    return WorkerOutput("result", encode({"points": {
-                        item["id"]: [item["description"]] for item in context["acceptance_criteria"]
-                    }}))
+                    return WorkerOutput(
+                        "result",
+                        encode(
+                            {"points": {item["id"]: [item["description"]] for item in context["acceptance_criteria"]}}
+                        ),
+                    )
                 self.assertEqual(session, identity.worker_id)
                 if phase == "diagnosis":
                     self.assertEqual(tools.definitions(task), self.reviewer_definitions)
@@ -262,12 +309,23 @@ class VerificationTests(unittest.TestCase):
                     self.assertNotIn("pass", self.diagnosed)
                     if getattr(self, "diagnosis_error", None):
                         raise self.diagnosis_error
-                decision = "inconclusive" if phase == "diagnosis" else (
-                    "execute" if context["program"]["checks"] else "inconclusive")
+                decision = (
+                    "inconclusive"
+                    if phase == "diagnosis"
+                    else ("execute" if context["program"]["checks"] else "inconclusive")
+                )
                 if getattr(self, "decisions", None):
                     decision = self.decisions.pop(0)
-                return WorkerOutput("result", encode({"decision": decision, "reason": "核对验收点",
-                                                     "digest": getattr(self, "digest", context["digest"])}))
+                return WorkerOutput(
+                    "result",
+                    encode(
+                        {
+                            "decision": decision,
+                            "reason": "核对验收点",
+                            "digest": getattr(self, "digest", context["digest"]),
+                        }
+                    ),
+                )
             if not tools:
                 return WorkerOutput("result", "保留末尾失败信息" if "END-OF-REPORT" in text else "")
             if session and task.get("vacRole") != "writer":
@@ -279,10 +337,15 @@ class VerificationTests(unittest.TestCase):
                 reply = tools.call(task, "prepare_criteria", {"criteria": rows}, "prepare")
                 self.assertIn("position_unchanged", reply["vac_index"])
                 self.assertIn("线宽", reply["vac_index"])
-                return WorkerOutput("result", encode([
-                    {"index": 2, "methods": ["vac"], "gap": ""},
-                    {"index": 1, "methods": ["human"], "gap": "无法测量线宽或比对设计稿"},
-                ]))
+                return WorkerOutput(
+                    "result",
+                    encode(
+                        [
+                            {"index": 2, "methods": ["vac"], "gap": ""},
+                            {"index": 1, "methods": ["human"], "gap": "无法测量线宽或比对设计稿"},
+                        ]
+                    ),
+                )
             context = json.loads(text)
             self.inputs.append(context)
             if self.responses:
@@ -294,10 +357,18 @@ class VerificationTests(unittest.TestCase):
             if context["role"] == "custom" and any(t["name"] == "device_screenshot" for t in tools.definitions(task)):
                 return WorkerOutput("result", encode(self.compare(task, tools)))
             if context["role"] == "real_test":
-                expected = {"test_read", "artifact_read", "vac_capability_read",
-                            "source_search", "source_lines", "source_files"}
-                expected.update(set(tools.host.config.get("tools", ["device_screenshot", "device_ui_tree"]))
-                                & {"device_screenshot", "device_ui_tree"})
+                expected = {
+                    "test_read",
+                    "artifact_read",
+                    "vac_capability_read",
+                    "source_search",
+                    "source_lines",
+                    "source_files",
+                }
+                expected.update(
+                    set(tools.host.config.get("tools", ["device_screenshot", "device_ui_tree"]))
+                    & {"device_screenshot", "device_ui_tree"}
+                )
                 self.assertEqual({d["name"] for d in tools.definitions(task)}, expected)
                 with self.assertRaisesRegex(ValueError, "未授权"):
                     tools.call(task, "device_action", {}, "denied")
@@ -311,28 +382,46 @@ class VerificationTests(unittest.TestCase):
             paths = {r["id"]: r["permissions"]["write_paths"] for r in context["repositories"]}
             if paths["app"]:
                 with self.assertRaisesRegex(ValueError, "超出 test_paths"):
-                    tools.call(task, "test_write_tool", dict(repository_id="app", path="app.py",
-                                                             content="x=0"), "business")
-                tools.call(task, "test_write_tool", dict(repository_id="app", path="tests/test.py",
-                                                         content="assert 42 == 42\n"), "write")
+                    tools.call(
+                        task, "test_write_tool", dict(repository_id="app", path="app.py", content="x=0"), "business"
+                    )
+                tools.call(
+                    task,
+                    "test_write_tool",
+                    dict(repository_id="app", path="tests/test.py", content="assert 42 == 42\n"),
+                    "write",
+                )
                 if "__tests__/**" in paths["app"]:
-                    tools.call(task, "test_write_tool", dict(repository_id="app", path="__tests__/ui/test.py",
-                                                             content="assert True\n"), "write-ui")
+                    tools.call(
+                        task,
+                        "test_write_tool",
+                        dict(repository_id="app", path="__tests__/ui/test.py", content="assert True\n"),
+                        "write-ui",
+                    )
             else:
                 self.assertNotIn("test_write_tool", [tool["name"] for tool in tools.definitions(task)])
-            script = ("import os, pathlib; assert not os.path.exists('.git'); "
-                      "assert pathlib.Path('app.py').read_text().strip()=='x=42'; "
-                      "assert not os.access('app.py', os.W_OK); print('ok')")
+            script = (
+                "import os, pathlib; assert not os.path.exists('.git'); "
+                "assert pathlib.Path('app.py').read_text().strip()=='x=42'; "
+                "assert not os.access('app.py', os.W_OK); print('ok')"
+            )
             if len(context["repositories"]) == 2:
                 with self.assertRaisesRegex(ValueError, "没有测试文件写入权限"):
-                    tools.call(task, "test_write_tool", dict(repository_id="api", path="tests/test.py",
-                                                             content="assert False"), "other")
-                script += ("; assert pathlib.Path('/workspace/api/version').read_text()=='api'; "
-                           "assert not os.access('/workspace/api/version', os.W_OK); "
-                           "assert not os.access('tests/test.py', os.W_OK); "
-                           "exec(pathlib.Path('tests/test.py').read_text())")
+                    tools.call(
+                        task,
+                        "test_write_tool",
+                        dict(repository_id="api", path="tests/test.py", content="assert False"),
+                        "other",
+                    )
+                script += (
+                    "; assert pathlib.Path('/workspace/api/version').read_text()=='api'; "
+                    "assert not os.access('/workspace/api/version', os.W_OK); "
+                    "assert not os.access('tests/test.py', os.W_OK); "
+                    "exec(pathlib.Path('tests/test.py').read_text())"
+                )
             result = tools.call(task, "test_exec", dict(repository_id="app", argv=["python", "-c", script]), "exec")
             return WorkerOutput("result", encode(report(result["id"], value)))
+
         return Mock(run_turn=turn)
 
     def run_step(self):
@@ -357,8 +446,10 @@ class VerificationTests(unittest.TestCase):
         self.engine.start("task")
         run = self.engine.view("task")["run"]
         self.assertEqual(run["criteria"][0]["guidance"], draft[0]["guidance"])
-        self.assertEqual(run["attempts"][0]["input"]["acceptance_criteria"][0],
-                         {"id": saved["criteria"][0]["id"], "description": draft[0]["description"]})
+        self.assertEqual(
+            run["attempts"][0]["input"]["acceptance_criteria"][0],
+            {"id": saved["criteria"][0]["id"], "description": draft[0]["description"]},
+        )
 
     def test_commit_error_ends_run(self):
         """测试文件提交失败时，撤销本次写入并停止验证。"""
@@ -481,8 +572,10 @@ class VerificationTests(unittest.TestCase):
         (self.path / "__tests__").mkdir()
         self.engine.save_plan("task", [CODE | {"prompt": "核对边界"}, HUMAN])
         draft = self.engine.view("task")
-        self.assertEqual(draft["testPaths"], [
-            dict(id="app", patterns=["tests/**"], directories=["__tests__/"], writeDenied=False, writable=False)])
+        self.assertEqual(
+            draft["testPaths"],
+            [dict(id="app", patterns=["tests/**"], directories=["__tests__/"], writeDenied=False, writable=False)],
+        )
         self.assertIn("核对边界", draft["prompts"]["code"])
         self.assertNotIn("review", draft["prompts"])
         self.assertIsNone(self.engine.claim())
@@ -517,8 +610,10 @@ class VerificationTests(unittest.TestCase):
         run = self.run_step()
         self.assertEqual(run["attempts"][-1]["status"], "waiting_human", run["error"])
         self.assertEqual(self.inputs[0]["repositories"][0]["permissions"]["write_paths"], list(app.test_paths))
-        self.assertEqual(_git(self.path, "diff", "--name-only", self.head, "HEAD").splitlines(),
-                         ["__tests__/ui/test.py", "tests/test.py"])
+        self.assertEqual(
+            _git(self.path, "diff", "--name-only", self.head, "HEAD").splitlines(),
+            ["__tests__/ui/test.py", "tests/test.py"],
+        )
         self.assertEqual(run["attempts"][-1]["input"]["repositories"][0]["permissions"]["write_paths"], [])
         with self.store.transaction() as db:
             task = records.get_task_row(db, "task")
@@ -568,8 +663,10 @@ class VerificationTests(unittest.TestCase):
         """无 Skill 时沿用仓库环境，AI 根据业务控件编写检查。"""
         select_device_plan(self, "")
         simulate_session(self)
-        targets = {name: {"id": f"com.example.reader:id/{name}"} for name in (
-            "chapters", "chapter_entry", "chapter_dialog", "backdrop")}
+        targets = {
+            name: {"id": f"com.example.reader:id/{name}"}
+            for name in ("chapters", "chapter_entry", "chapter_dialog", "backdrop")
+        }
         targets["chapter_dialog"]["outside"] = "backdrop"
         self.rules = {"checks": [{**CHECK, "screen": "chapters", "targets": targets}]}
         self.engine.start("task", expected_commits={"app": self.head})
@@ -582,7 +679,9 @@ class VerificationTests(unittest.TestCase):
 
         def respond(*args, **kwargs):
             with self.store.transaction() as db:
-                review = db.execute("SELECT content FROM verification_artifacts WHERE kind='review_decision'").fetchone()
+                review = db.execute(
+                    "SELECT content FROM verification_artifacts WHERE kind='review_decision'"
+                ).fetchone()
                 self.assertEqual(json.loads(review[0])["decision"], "execute")
             return next(calls)
 
@@ -603,8 +702,9 @@ class VerificationTests(unittest.TestCase):
     def test_review_inherits_worker_binding(self) -> None:
         """自定义 Worker 类型下，编写和审查继承同一配置与尝试，使用独立身份。"""
         with self.store.transaction() as db:
-            db.execute("UPDATE tasks SET worker_type_id=?,worker_config_id=? WHERE id=?",
-                       ("custom", "test-config", "task"))
+            db.execute(
+                "UPDATE tasks SET worker_type_id=?,worker_config_id=? WHERE id=?", ("custom", "test-config", "task")
+            )
         self._start_builtin()
         registry = self.engine.sessions.parent
         with patch.object(registry, "factory", wraps=registry.factory) as factory:
@@ -614,8 +714,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(len(identities), 2)
         self.assertEqual(len({item.worker_id for item in identities}), 2)
         self.assertEqual(len({item.assignment_id for item in identities}), 1)
-        self.assertEqual({(item.worker_type_id, item.config_id) for item in identities},
-                         {("custom", "test-config")})
+        self.assertEqual({(item.worker_type_id, item.config_id) for item in identities}, {("custom", "test-config")})
 
     def test_revise_before_execution(self) -> None:
         """退回首稿后复审，只有最终程序可以执行一次。"""
@@ -647,8 +746,10 @@ class VerificationTests(unittest.TestCase):
             other = json.loads(row["content"])
             other["data"]["bindings"]["targets"]["chapter_entry"]["id"] = "unreviewed"
             changed = encode(other).encode()
-            db.execute("UPDATE verification_artifacts SET content=?,digest=? WHERE id=?",
-                       (changed, hashlib.sha256(changed).hexdigest(), row["id"]))
+            db.execute(
+                "UPDATE verification_artifacts SET content=?,digest=? WHERE id=?",
+                (changed, hashlib.sha256(changed).hexdigest(), row["id"]),
+            )
             with self.assertRaisesRegex(ValueError, "执行目标与已审程序不一致"):
                 records.check_output(db, completed, step, output)
 
@@ -763,8 +864,9 @@ class VerificationTests(unittest.TestCase):
         """后续规则越权或伪造判定时，第一条也不能执行。"""
         self._start_builtin()
         rule = self.rules["checks"][0]
-        self.rules["checks"].append({**rule, "request": {**CHECK["request"],
-                                    "steps": [{"action": "tap", "coordinates": [2, 3]}]}})
+        self.rules["checks"].append(
+            {**rule, "request": {**CHECK["request"], "steps": [{"action": "tap", "coordinates": [2, 3]}]}}
+        )
         run = self.run_step()
         self.assertEqual(run["status"], "failed")
         self.assertIn("行为未授权", run["error"])
@@ -796,15 +898,23 @@ class VerificationTests(unittest.TestCase):
         """同一批的失败项不能被后面的通过项覆盖。"""
         self._start_builtin()
         rule = self.rules["checks"][0]
-        self.rules["checks"].append({**rule, "criterion_id": "AC-1", "request": {
-            "steps": [{"action": "find_element", "target": "chapters"}],
-            "expect": [{"target": "chapters", "property": "visible", "expected": True}]}})
+        self.rules["checks"].append(
+            {
+                **rule,
+                "criterion_id": "AC-1",
+                "request": {
+                    "steps": [{"action": "find_element", "target": "chapters"}],
+                    "expect": [{"target": "chapters", "property": "visible", "expected": True}],
+                },
+            }
+        )
         self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED, CLOSED, CLOSED, CLOSED]
         run = self.run_step()
         self.assertEqual(run["status"], "failed", run["error"])
         self.assertEqual(run["attempts"][-1]["result"], "fail")
-        self.assertEqual([f["detail"]["result"] for f in run["artifacts"] if f["kind"] == "vac_report"],
-                         ["fail", "pass"])
+        self.assertEqual(
+            [f["detail"]["result"] for f in run["artifacts"] if f["kind"] == "vac_report"], ["fail", "pass"]
+        )
         self.assertEqual(self.diagnosed, ["fail"])
 
     def test_real_test_handoff(self) -> None:
@@ -817,12 +927,15 @@ class VerificationTests(unittest.TestCase):
         self.assertNotIn("正文更新", run["prompts"]["app:android"])
         self.assertEqual([s["role"] for s in self.inputs], ["coding_test", "real_test"])
         self.assertEqual(self.inputs[1]["repositories"][0]["permissions"]["write_paths"], [])
-        self.assertEqual([c.args[1] for c in self.client.call.call_args_list if c.args[0] == "device_action"],
-                         [dict(action="tap", coordinates=[60, 35]), dict(action="tap", coordinates=[240, 150])])
+        self.assertEqual(
+            [c.args[1] for c in self.client.call.call_args_list if c.args[0] == "device_action"],
+            [dict(action="tap", coordinates=[60, 35]), dict(action="tap", coordinates=[240, 150])],
+        )
         ref = run["attempts"][-1]["output"]["evidence"][0]["references"][0]
         data = json.loads(self.engine.read_artifact("task", ref)["content"])
-        reports = [c.kwargs["data"] for c in self.service.trace.emit.call_args_list
-                   if c.args[0] == "verification.vac.report"]
+        reports = [
+            c.kwargs["data"] for c in self.service.trace.emit.call_args_list if c.args[0] == "verification.vac.report"
+        ]
         self.assertEqual([(item["reportId"], item["status"]) for item in reports], [(ref, "pass")])
         self.assertEqual((data["result"], len(data["steps"])), ("pass", 3))
         self.assertFalse(data["assertions"][0]["observed"])
@@ -916,9 +1029,13 @@ class VerificationTests(unittest.TestCase):
         with self.store.transaction() as db:
             self.assertIs(records.is_human_step_submitted(db, "task", data["attemptId"], "review"), True)
         events = [c for c in trace.emit.call_args_list if c.kwargs["data"].get("role") == "human"]
-        self.assertEqual([(c.args[0], c.kwargs["data"]["attemptId"]) for c in events], [
-            ("verification.step.waiting", data["attemptId"]), ("verification.step.finished", data["attemptId"]),
-        ])
+        self.assertEqual(
+            [(c.args[0], c.kwargs["data"]["attemptId"]) for c in events],
+            [
+                ("verification.step.waiting", data["attemptId"]),
+                ("verification.step.finished", data["attemptId"]),
+            ],
+        )
         self.assertEqual(self.engine.view("task")["run"]["status"], "verified")
         self.assertEqual(self.engine.verified_candidate("task")["repositories"], run["commits"])
         self.assertEqual(self.store.tasks()[0]["status"], "completed")
@@ -948,13 +1065,25 @@ class VerificationTests(unittest.TestCase):
             run = records.get_latest_run(db, "task")
             step = records.get_latest_attempt(db, run["id"])
             ref = records.save_artifact(db, run, job["id"], "report", "ok", tool="test_exec")
-            records.accept_step_result(db, run, step, report(ref) | {"uncovered": [], "evidence": [
-                dict(criterion_id="AC-3", expected="ok", observed="ok", references=[ref])]})
+            records.accept_step_result(
+                db,
+                run,
+                step,
+                report(ref)
+                | {
+                    "uncovered": [],
+                    "evidence": [dict(criterion_id="AC-3", expected="ok", observed="ok", references=[ref])],
+                },
+            )
         attempt = self.engine.view("task")["run"]["attempts"][-1]["id"]
         _git(self.path, "commit", "--allow-empty", "-m", "new version")
         with self.assertRaisesRegex(ValueError, "commit"):
-            self.engine.step_action("task", "review", "human-submit",
-                                    dict(attemptId=attempt, covered=["AC-3"], evidence="ok", result="pass"))
+            self.engine.step_action(
+                "task",
+                "review",
+                "human-submit",
+                dict(attemptId=attempt, covered=["AC-3"], evidence="ok", result="pass"),
+            )
         self.assertEqual(self.engine.view("task")["run"]["status"], "failed")
         self.assertFalse(self.engine.view("task")["locked"])
 
@@ -1043,7 +1172,7 @@ class VerificationTests(unittest.TestCase):
         scheduler = Scheduler(self.service)
         self.addCleanup(scheduler.close)
         scheduler.start()
-        deadline = time.monotonic()+60
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             run = self.engine.view("task")["run"]
             if run["status"] != "running":
@@ -1069,10 +1198,12 @@ class VerificationTests(unittest.TestCase):
         _git(path, "add", "version")
         _git(path, "commit", "-m", "api version")
         with self.store.transaction() as db:
-            db.execute("""INSERT INTO repository_requests(task_id,repo_id,status,config,reason,branch,worktree_path,
+            db.execute(
+                """INSERT INTO repository_requests(task_id,repo_id,status,config,reason,branch,worktree_path,
                           granted_access,workspace_kind,base_sha)
                           VALUES('task','api','ready',?,'读取',?,?,'read','clone',?)""",
-                       (_config_identity(api), BRANCH, str(path), _git(path, "rev-parse", "HEAD")))
+                (_config_identity(api), BRANCH, str(path), _git(path, "rev-parse", "HEAD")),
+            )
         catalog = EnvironmentCatalog({"default": Environment("default", os.environ["SA_VERIFY_TEST_IMAGE"])})
         self.tools.executor = DockerExecutor(self.root / "containers", catalog)
         self.addCleanup(self.tools.executor.close)

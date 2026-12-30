@@ -91,9 +91,17 @@ class TaskIntake:
             ValueError: 事件无效或相同标识对应不同内容。
         """
         received_at = now()
-        if not all(isinstance(v, str) and v.strip() for v in
-                   (trigger.source, trigger.source_instance, trigger.event_id, trigger.thread_id,
-                    trigger.actor_id, trigger.content)):
+        if not all(
+            isinstance(v, str) and v.strip()
+            for v in (
+                trigger.source,
+                trigger.source_instance,
+                trigger.event_id,
+                trigger.thread_id,
+                trigger.actor_id,
+                trigger.content,
+            )
+        ):
             raise ValueError("事件缺少身份、来源或正文")
         is_local = trigger.source == "localhost"
         if is_local and trigger.worker_type_id is not None:
@@ -138,10 +146,21 @@ class TaskIntake:
                 ConversationDAO.link_attachments(db, message_id, keys)
             ConversationDAO.link_thread(db, task_id, trigger.source_instance, trigger.thread_id)
             EventDAO.append_ready(db, task_id, trigger, priority, worker_input)
-        trace_emit_safe(self.trace, f"task.{kind}", task_id=task_id,
-                  data={"title": trigger.title, "text": trigger.content, "source": trigger.source,
-                        "sourceInstance": trigger.source_instance, "threadId": trigger.thread_id,
-                        "eventId": trigger.event_id, "questionId": trigger.reply_to, "receivedAt": received_at})
+        trace_emit_safe(
+            self.trace,
+            f"task.{kind}",
+            task_id=task_id,
+            data={
+                "title": trigger.title,
+                "text": trigger.content,
+                "source": trigger.source,
+                "sourceInstance": trigger.source_instance,
+                "threadId": trigger.thread_id,
+                "eventId": trigger.event_id,
+                "questionId": trigger.reply_to,
+                "receivedAt": received_at,
+            },
+        )
         if is_reply:
             self.trace_timing.reply(self.store, self.trace, task_id, trigger.reply_to, editing, received_at)
         self.trace_timing.observe(self.store, self.trace, task_id, reason=kind)
@@ -174,10 +193,17 @@ class TaskIntake:
             visible = IssueDAO.is_visible_in_inbox(db, trigger.source_instance, trigger.issue)
             if blocked or not visible:
                 raise ValueError(blocked or "缺陷已离开当前监听范围，请刷新后查看")
-        TaskDAO.create(db, task_id, trigger, worker_type_id=worker_type_id,
-                       worker_type_name=worker_type.name, worker_config_id=worker_type.config_id,
-                       stage="skipped" if blocked else "route",
-                       status="paused" if blocked else "queued", error=blocked)
+        TaskDAO.create(
+            db,
+            task_id,
+            trigger,
+            worker_type_id=worker_type_id,
+            worker_type_name=worker_type.name,
+            worker_config_id=worker_type.config_id,
+            stage="skipped" if blocked else "route",
+            status="paused" if blocked else "queued",
+            error=blocked,
+        )
         if trigger.criteria_draft:
             if not isinstance(trigger.criteria_draft, str):
                 raise ValueError("验收条件应为每行一条的文本")
@@ -206,9 +232,7 @@ class TaskIntake:
         original = EventDAO.get_held_input(db, task_id, question["run_id"])
         if original is None:
             raise ValueError("无法核对权限澄清对应的原指令，已保留原问题")
-        return (f"继续执行以下待办指令：\n{original}\n\n"
-                f"权限澄清：\n{question['text']}\n\n"
-                f"你的答复：\n{trigger.content}")
+        return f"继续执行以下待办指令：\n{original}\n\n权限澄清：\n{question['text']}\n\n你的答复：\n{trigger.content}"
 
     @staticmethod
     def _follow_up(db: sqlite3.Connection, trigger: Trigger) -> str:

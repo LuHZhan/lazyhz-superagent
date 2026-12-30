@@ -19,7 +19,7 @@ class DemoRouter:
         """
         instruction = trigger.content.rsplit("\nuser：", 1)[-1].strip()
         for prefix in ("另建任务：", "另建任务:"):
-            if instruction.startswith(prefix) and instruction[len(prefix):].strip():
+            if instruction.startswith(prefix) and instruction[len(prefix) :].strip():
                 return RoutingDecision("new", None, "为独立目标建立演示任务")
         if len(candidates) == 1:
             return RoutingDecision("existing", candidates[0]["id"], "演示模式沿用当前任务")

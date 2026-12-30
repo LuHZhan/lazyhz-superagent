@@ -36,17 +36,21 @@ class ProgramDriverTests(unittest.TestCase):
             data["data"]["bindings"] = self.config
             data["data"]["ontology"] = {"version": 1}
         content = json.dumps(data).encode()
-        self.rows.append({"kind": kind, "id": key, "content": content,
-                          "digest": hashlib.sha256(content).hexdigest()})
+        self.rows.append({"kind": kind, "id": key, "content": content, "digest": hashlib.sha256(content).hexdigest()})
         return key
 
     def _run(self, replies: list) -> dict:
         """使用正式的程序编译、预检、驱动、判定和证据复核。"""
         spec = validate_spec(self.spec)
         actions = READS | {"tap", "swipe", "back"}
-        self.config = {"package": chapter.PACKAGE, "actions": sorted(actions), "spec": spec,
-                       "targets": {name: {"id": chapter.PACKAGE + ":id/" + name} for name in chapter.NAMES},
-                       "screen": "chapters", "dynamic": True}
+        self.config = {
+            "package": chapter.PACKAGE,
+            "actions": sorted(actions),
+            "spec": spec,
+            "targets": {name: {"id": chapter.PACKAGE + ":id/" + name} for name in chapter.NAMES},
+            "screen": "chapters",
+            "dynamic": True,
+        }
         if self.container:
             self.config["targets"]["chapter_entry"]["container"] = self.container
         self.call.side_effect = replies
@@ -55,8 +59,10 @@ class ProgramDriverTests(unittest.TestCase):
         plan = validate_and_bind(compile_program(self.request), driver)
         ensure_acceptance(plan, spec)
         result = run_check(plan, driver, evidence)
-        self.output = {"result": result["result"],
-                       "evidence": [{"criterion_id": "AC-2", "references": [result["report_id"]]}]}
+        self.output = {
+            "result": result["result"],
+            "evidence": [{"criterion_id": "AC-2", "references": [result["report_id"]]}],
+        }
         review_reports(self.rows, self.output, {"AC-2"}, specs={"AC-2": spec}, knowledge_version=1)
         return result
 
@@ -65,8 +71,9 @@ class ProgramDriverTests(unittest.TestCase):
         result = self._run([harness.CLOSED, "", chapter.OPENED, chapter.OPENED, "", harness.CLOSED, harness.CLOSED])
         self.assertEqual(result["result"], "pass")
         gestures = [call.args[1] for call in self.call.call_args_list if call.args[0] == "device_action"]
-        self.assertEqual(gestures, [{"action": "tap", "coordinates": [60, 35]},
-                                    {"action": "tap", "coordinates": [240, 150]}])
+        self.assertEqual(
+            gestures, [{"action": "tap", "coordinates": [60, 35]}, {"action": "tap", "coordinates": [240, 150]}]
+        )
         with self.assertRaisesRegex(ValueError, "知识版本"):
             review_reports(self.rows, self.output, {"AC-2"}, specs={"AC-2": self.spec}, knowledge_version=2)
         with self.assertRaisesRegex(ValueError, "独立验收规格"):

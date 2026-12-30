@@ -25,8 +25,12 @@ SOURCE = """<View testID="com.example.reader:id/chapters">
 """
 OPENED = harness.OPENED.replace('id/backdrop"', 'id/backdrop" clickable="true" enabled="true"')
 SPEC = {
-    "step_id": "app:android", "screen": "chapters", "prepare": ["chapter_entry"],
-    "target": "chapter_dialog", "property": "visible", "expected": False,
+    "step_id": "app:android",
+    "screen": "chapters",
+    "prepare": ["chapter_entry"],
+    "target": "chapter_dialog",
+    "property": "visible",
+    "expected": False,
     "trigger": {"action": "tap", "target": "backdrop", "exclude": "chapter_dialog"},
 }
 NAMES = ["chapters", "chapter_entry", "backdrop", "chapter_dialog"]
@@ -42,8 +46,11 @@ CHECK = {
         "steps": [
             {"action": "tap", "target": "chapter_entry"},
             {"action": "wait_until", "target": "chapter_dialog"},
-            {"action": "tap", "target": "backdrop",
-             "point": {"safe_point": {"subtract": [{"bounds": "backdrop"}, {"bounds": "chapter_dialog"}]}}},
+            {
+                "action": "tap",
+                "target": "backdrop",
+                "point": {"safe_point": {"subtract": [{"bounds": "backdrop"}, {"bounds": "chapter_dialog"}]}},
+            },
         ],
         "expect": [{"target": "chapter_dialog", "property": "visible", "expected": False}],
     },
@@ -63,25 +70,34 @@ class OntologyFlowTests(unittest.TestCase):
         _git(self.path, "add", "Chapters.tsx")
         _git(self.path, "commit", "-m", "章节详情页")
         self.head = _git(self.path, "rev-parse", "HEAD")
-        self.engine.confirm_criteria("task", [
-            {"id": "AC-1", "description": "回归通过"},
-            {"id": "AC-2", "description": "点击章节详情弹层外空白处，弹层关闭", "vac": SPEC},
-        ])
+        self.engine.confirm_criteria(
+            "task",
+            [
+                {"id": "AC-1", "description": "回归通过"},
+                {"id": "AC-2", "description": "点击章节详情弹层外空白处，弹层关闭", "vac": SPEC},
+            ],
+        )
         harness.select_device_plan(self, "")
         inventory = self.engine.plans.inventory()
         self.assertEqual(set(inventory["ontologyPrompts"]), {"builder", "tester"})
         repo = inventory["repositories"][0]
         repo["config"]["steps"]["android"]["ontology"] = True
-        self.engine.plans.save_form({
-            "project": "demo", "repository": "app", "revision": repo["revision"], "config": repo["config"],
-        })
+        self.engine.plans.save_form(
+            {
+                "project": "demo",
+                "repository": "app",
+                "revision": repo["revision"],
+                "config": repo["config"],
+            }
+        )
         revision = self.engine.view("task")["planRevision"]
         self.engine.select_plans("task", [{"repository_id": "app", "plan_id": "basic"}], revision)
         self.assertNotIn("builderPrompts", self.engine.view("task"))
         harness.simulate_session(self)
         self.executor.search_source.side_effect = self._search_source
         self.executor.source_digests.side_effect = lambda _id, _env, mounts, _repo, paths: source_digests(
-            mounts[0].path, paths,
+            mounts[0].path,
+            paths,
         )
         self.client.call.side_effect = [harness.CLOSED, "", OPENED, OPENED, "", harness.CLOSED, harness.CLOSED]
         self.proposal = deepcopy(PROPOSAL)
@@ -89,8 +105,9 @@ class OntologyFlowTests(unittest.TestCase):
         self.sessions = []
         if publish:
             manifest = self.engine.maintain_ontology("task", "app", ["react-native"], None)
-            self.assertEqual(manifest, {"version": 1, "dependencies": {"react-native": 1}, "metamodel": 1,
-                                        "frameworks": {}})
+            self.assertEqual(
+                manifest, {"version": 1, "dependencies": {"react-native": 1}, "metamodel": 1, "frameworks": {}}
+            )
             self.assertEqual(self.engine.view("task")["knowledge"]["repositories"]["app"]["targets"], sorted(NAMES))
             self.client.call.assert_not_called()
         if not start:
@@ -100,7 +117,13 @@ class OntologyFlowTests(unittest.TestCase):
         self.assertEqual(run["status"], "running", run["error"])
 
     def _search_source(
-        self, attempt: str, environment: str, mounts: list[WorkspaceMount], repo: str, query: str, path_filter: str,
+        self,
+        attempt: str,
+        environment: str,
+        mounts: list[WorkspaceMount],
+        repo: str,
+        query: str,
+        path_filter: str,
     ) -> dict:
         """在实际导出的受测版本运行与容器相同的搜索程序。
 
@@ -166,8 +189,9 @@ class OntologyFlowTests(unittest.TestCase):
                 hits = tools.call(task, "source_search", {"query": PACKAGE + ":id/", "path_filter": ""}, "find")
                 self.assertEqual([hit["ref"] for hit in hits["matches"]], ["S1", "S2", "S3", "S4"])
                 return WorkerOutput("result", encode(self.proposal))
-            self.assertEqual(names, {"test_read", "artifact_read", "vac_capability_read",
-                                     "browse_semantics", "resolve_semantics"})
+            self.assertEqual(
+                names, {"test_read", "artifact_read", "vac_capability_read", "browse_semantics", "resolve_semantics"}
+            )
             self.assertIn("resolve_semantics", task["verificationPrompt"])
             expected = {item["id"] for item in context["acceptance_criteria"] if item.get("vac")}
             self.assertEqual(set(context["ontology"]["coverage"]), expected)
@@ -207,7 +231,9 @@ class OntologyFlowTests(unittest.TestCase):
                 夹具中的下一份界面树或动作回执。
             """
             with self.store.transaction() as db:
-                review = db.execute("SELECT content FROM verification_artifacts WHERE kind='review_decision'").fetchone()
+                review = db.execute(
+                    "SELECT content FROM verification_artifacts WHERE kind='review_decision'"
+                ).fetchone()
                 self.assertEqual(json.loads(review[0])["decision"], "execute")
             self.assertIn(name, {"device_ui_tree", "device_action"})
             self.assertIsInstance(arguments, dict)
@@ -241,7 +267,13 @@ class OntologyFlowTests(unittest.TestCase):
         self.head = _git(self.path, "rev-parse", "HEAD")
         self.sessions.clear()
         self.client.call.side_effect = [
-            harness.CLOSED, "", OPENED, OPENED, "", OPENED, OPENED,
+            harness.CLOSED,
+            "",
+            OPENED,
+            OPENED,
+            "",
+            OPENED,
+            OPENED,
         ]
         self.engine.start("task", expected_commits={"app": self.head}, knowledge_versions={"app": 1})
         self.assertEqual(self.run_step()["status"], "running")
@@ -327,8 +359,9 @@ class OntologyFlowTests(unittest.TestCase):
         self.assertEqual(updated["version"], 2)
         self.assertEqual(updated["dependencies"], {"react-native": 1})
         with self.assertRaisesRegex(ValueError, "知识版本已变化"):
-            self.engine.start("task", expected_commits=preview["commits"],
-                              knowledge_versions=preview["knowledgeVersions"])
+            self.engine.start(
+                "task", expected_commits=preview["commits"], knowledge_versions=preview["knowledgeVersions"]
+            )
         self.assertIsNone(self.engine.view("task")["run"])
         self.client.call.assert_not_called()
 

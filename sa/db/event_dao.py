@@ -41,10 +41,12 @@ class EventDAO:
         """
         recorded = set()
         for start in range(0, len(event_ids), 500):
-            batch = event_ids[start:start + 500]
+            batch = event_ids[start : start + 500]
             placeholders = ",".join("?" for _ in batch)
-            rows = db.execute(f"SELECT event_id FROM events WHERE source_instance=? "
-                              f"AND event_id IN ({placeholders})", (source_instance, *batch))
+            rows = db.execute(
+                f"SELECT event_id FROM events WHERE source_instance=? AND event_id IN ({placeholders})",
+                (source_instance, *batch),
+            )
             recorded.update(row["event_id"] for row in rows)
         return recorded
 
@@ -60,9 +62,12 @@ class EventDAO:
         Returns:
             原运行、会话与回合标识，未找到或回执缺失时为 None。
         """
-        event = db.execute("""SELECT run_id,native_session,native_turn FROM events
+        event = db.execute(
+            """SELECT run_id,native_session,native_turn FROM events
                            WHERE task_id=? AND state='uncertain' AND run_id IS NOT NULL
-                           AND native_session=? LIMIT 1""", (task_id, session_id)).fetchone()
+                           AND native_session=? LIMIT 1""",
+            (task_id, session_id),
+        ).fetchone()
         if not event or event["native_turn"] is not None:
             return event
         if DeliveryDAO.get_completed(db, task_id, event["run_id"], event["native_session"], None):
@@ -107,8 +112,9 @@ class EventDAO:
 
     @staticmethod
     def get_by_key(db: sqlite3.Connection, source_instance: str, event_id: str) -> sqlite3.Row | None:
-        return db.execute("SELECT task_id,data FROM events WHERE source_instance=? AND event_id=?",
-                          (source_instance, event_id)).fetchone()
+        return db.execute(
+            "SELECT task_id,data FROM events WHERE source_instance=? AND event_id=?", (source_instance, event_id)
+        ).fetchone()
 
     @staticmethod
     def append_ready(db: sqlite3.Connection, task_id: str, trigger: Trigger, priority: int, worker_input: str) -> None:
@@ -121,10 +127,18 @@ class EventDAO:
             priority: 续聊输入优先于普通输入。
             worker_input: 实际交给 Worker 的正文，可能已合并澄清信息。
         """
-        db.execute("""INSERT INTO events(source_instance,event_id,task_id,data,priority,state,worker_input)
+        db.execute(
+            """INSERT INTO events(source_instance,event_id,task_id,data,priority,state,worker_input)
                    VALUES (?,?,?,?,?,'ready',?)""",
-                   (trigger.source_instance, trigger.event_id, task_id,
-                    json.dumps(asdict(trigger), ensure_ascii=False), priority, worker_input))
+            (
+                trigger.source_instance,
+                trigger.event_id,
+                task_id,
+                json.dumps(asdict(trigger), ensure_ascii=False),
+                priority,
+                worker_input,
+            ),
+        )
 
     @staticmethod
     def list_by_task(db: sqlite3.Connection, task_id: str) -> list[sqlite3.Row]:
@@ -146,13 +160,17 @@ class EventDAO:
         Returns:
             尚未产生原生回合的指令，不存在时为 None。
         """
-        row = db.execute("""SELECT worker_input FROM events WHERE task_id=? AND run_id=?
-                         AND state='done' AND native_turn IS NULL""", (task_id, run_id)).fetchone()
+        row = db.execute(
+            """SELECT worker_input FROM events WHERE task_id=? AND run_id=?
+                         AND state='done' AND native_turn IS NULL""",
+            (task_id, run_id),
+        ).fetchone()
         return row["worker_input"] if row else None
 
     @staticmethod
-    def consolidate_clarification(db: sqlite3.Connection, task_id: str, source_instance: str,
-                                  event_id: str, worker_input: str) -> None:
+    def consolidate_clarification(
+        db: sqlite3.Connection, task_id: str, source_instance: str, event_id: str, worker_input: str
+    ) -> None:
         """将澄清上下文写入保留的事件，其余待投递事件标记为已处理。
 
         Args:
@@ -162,10 +180,15 @@ class EventDAO:
             event_id: 保留事件的编号。
             worker_input: 合并原指令和答复后的正文。
         """
-        db.execute("""UPDATE events SET state='done' WHERE task_id=? AND state='ready'
-                   AND (source_instance,event_id) != (?,?)""", (task_id, source_instance, event_id))
-        db.execute("UPDATE events SET worker_input=? WHERE source_instance=? AND event_id=?",
-                   (worker_input, source_instance, event_id))
+        db.execute(
+            """UPDATE events SET state='done' WHERE task_id=? AND state='ready'
+                   AND (source_instance,event_id) != (?,?)""",
+            (task_id, source_instance, event_id),
+        )
+        db.execute(
+            "UPDATE events SET worker_input=? WHERE source_instance=? AND event_id=?",
+            (worker_input, source_instance, event_id),
+        )
 
     @staticmethod
     def supersede_pending_inputs(db: sqlite3.Connection, task_id: str, *, exclude_source: str) -> list[str]:
@@ -179,24 +202,35 @@ class EventDAO:
         Returns:
             按入库顺序排列的被替代正文。
         """
-        rows = db.execute("""SELECT worker_input FROM events WHERE task_id=? AND state='ready'
-                          AND source_instance!=? ORDER BY rowid""", (task_id, exclude_source)).fetchall()
+        rows = db.execute(
+            """SELECT worker_input FROM events WHERE task_id=? AND state='ready'
+                          AND source_instance!=? ORDER BY rowid""",
+            (task_id, exclude_source),
+        ).fetchall()
         if rows:
-            db.execute("""UPDATE events SET state='superseded' WHERE task_id=? AND state='ready'
-                       AND source_instance!=?""", (task_id, exclude_source))
+            db.execute(
+                """UPDATE events SET state='superseded' WHERE task_id=? AND state='ready'
+                       AND source_instance!=?""",
+                (task_id, exclude_source),
+            )
         return [row["worker_input"] for row in rows]
 
     @staticmethod
     def prepend_latest_input(db: sqlite3.Connection, task_id: str, prefix: str) -> None:
-        db.execute("""UPDATE events SET worker_input=? || worker_input WHERE rowid=(
-                   SELECT max(rowid) FROM events WHERE task_id=? AND state='ready')""", (prefix, task_id))
+        db.execute(
+            """UPDATE events SET worker_input=? || worker_input WHERE rowid=(
+                   SELECT max(rowid) FROM events WHERE task_id=? AND state='ready')""",
+            (prefix, task_id),
+        )
 
     @staticmethod
     def transfer_to_task(db: sqlite3.Connection, draft: str, target: str) -> None:
         db.execute("UPDATE events SET task_id=? WHERE task_id=?", (target, draft))
 
     @staticmethod
-    def confirm_delivery(db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str | None) -> bool:
+    def confirm_delivery(
+        db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str | None
+    ) -> bool:
         """按原投递的完整身份确认结果，只有未知状态允许转为已处理。
 
         Args:
@@ -211,9 +245,11 @@ class EventDAO:
         """
         if turn_id is None and not DeliveryDAO.get_completed(db, task_id, run_id, session_id, None):
             return False
-        changed = db.execute("""UPDATE events SET state='done' WHERE task_id=? AND run_id=?
+        changed = db.execute(
+            """UPDATE events SET state='done' WHERE task_id=? AND run_id=?
                              AND native_session=? AND native_turn IS ? AND state='uncertain'""",
-                             (task_id, run_id, session_id, turn_id))
+            (task_id, run_id, session_id, turn_id),
+        )
         return changed.rowcount == 1
 
     @staticmethod
@@ -227,12 +263,14 @@ class EventDAO:
         Returns:
             候选事件，没有可执行项时为 None。该查询本身不领取任务。
         """
-        return db.execute("""SELECT e.* FROM events e JOIN tasks t ON e.task_id=t.id WHERE e.state='ready'
+        return db.execute(
+            """SELECT e.* FROM events e JOIN tasks t ON e.task_id=t.id WHERE e.state='ready'
                            AND t.status='queued' AND t.stage='work' AND t.run_id IS NULL
                            AND NOT EXISTS (SELECT 1 FROM verification_runs v WHERE v.task_id=t.id
                                            AND v.status IN ('running','inconclusive') AND v.finished_at IS NULL)
                            AND (? OR e.priority=1) ORDER BY e.priority DESC,e.rowid LIMIT 1""",
-                          (allow_new,)).fetchone()
+            (allow_new,),
+        ).fetchone()
 
     @staticmethod
     def start_run(db: sqlite3.Connection, source_instance: str, event_id: str, run_id: str) -> None:
@@ -244,8 +282,11 @@ class EventDAO:
             event_id: 实例内的事件编号。
             run_id: 本次领取分配的运行标识。
         """
-        db.execute("""UPDATE events SET state='running',run_id=?,native_session=NULL,native_turn=NULL
-                   WHERE source_instance=? AND event_id=?""", (run_id, source_instance, event_id))
+        db.execute(
+            """UPDATE events SET state='running',run_id=?,native_session=NULL,native_turn=NULL
+                   WHERE source_instance=? AND event_id=?""",
+            (run_id, source_instance, event_id),
+        )
 
     @staticmethod
     def save_session(db: sqlite3.Connection, task_id: str, run_id: str, session_id: str, turn_id: str | None) -> None:
@@ -258,8 +299,11 @@ class EventDAO:
             session_id: 发送前记录的原生会话。
             turn_id: 输入被接收后取得的回合编号，尚未确认时为空。
         """
-        db.execute("""UPDATE events SET native_session=?,native_turn=COALESCE(?,native_turn)
-                   WHERE task_id=? AND run_id=? AND state='running'""", (session_id, turn_id, task_id, run_id))
+        db.execute(
+            """UPDATE events SET native_session=?,native_turn=COALESCE(?,native_turn)
+                   WHERE task_id=? AND run_id=? AND state='running'""",
+            (session_id, turn_id, task_id, run_id),
+        )
 
     @staticmethod
     def set_delivery_state(db: sqlite3.Connection, source_instance: str, event_id: str, state: DeliveryState) -> None:
@@ -271,12 +315,19 @@ class EventDAO:
             event_id: 实例内的事件编号。
             state: 本次处理确定的投递状态。
         """
-        db.execute("UPDATE events SET state=? WHERE source_instance=? AND event_id=?",
-                   (state, source_instance, event_id))
+        db.execute(
+            "UPDATE events SET state=? WHERE source_instance=? AND event_id=?", (state, source_instance, event_id)
+        )
 
     @staticmethod
-    def set_run_state(db: sqlite3.Connection, task_id: str, run_id: str, state: DeliveryState, *,
-                      expected: DeliveryState | None = None) -> None:
+    def set_run_state(
+        db: sqlite3.Connection,
+        task_id: str,
+        run_id: str,
+        state: DeliveryState,
+        *,
+        expected: DeliveryState | None = None,
+    ) -> None:
         """按任务和运行标识更新投递状态，可限制变更前的状态。
 
         Args:
@@ -289,8 +340,9 @@ class EventDAO:
         if expected is None:
             db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=?", (state, task_id, run_id))
         else:
-            db.execute("UPDATE events SET state=? WHERE task_id=? AND run_id=? AND state=?",
-                       (state, task_id, run_id, expected))
+            db.execute(
+                "UPDATE events SET state=? WHERE task_id=? AND run_id=? AND state=?", (state, task_id, run_id, expected)
+            )
 
     @staticmethod
     def get_task_cursor(db: sqlite3.Connection, task_id: str) -> int:
@@ -317,10 +369,12 @@ class EventDAO:
         Returns:
             带事件游标的指令记录。
         """
-        return db.execute("""SELECT rowid AS cursor,* FROM events WHERE task_id=? AND rowid>?
+        return db.execute(
+            """SELECT rowid AS cursor,* FROM events WHERE task_id=? AND rowid>?
             AND ((source_instance=? AND json_extract(data,'$.source')=?)
                  OR json_extract(data,'$.source')='localhost') ORDER BY rowid""",
-            (task["id"], after, task["source_instance"], task["source"])).fetchall()
+            (task["id"], after, task["source_instance"], task["source"]),
+        ).fetchall()
 
     @staticmethod
     def get_ready_key(db: sqlite3.Connection, task_id: str) -> sqlite3.Row | None:
@@ -333,5 +387,8 @@ class EventDAO:
         Returns:
             信源实例和事件 ID，队列为空时为 None。
         """
-        return db.execute("""SELECT source_instance,event_id FROM events WHERE task_id=? AND state='ready'
-                          ORDER BY priority DESC,rowid LIMIT 1""", (task_id,)).fetchone()
+        return db.execute(
+            """SELECT source_instance,event_id FROM events WHERE task_id=? AND state='ready'
+                          ORDER BY priority DESC,rowid LIMIT 1""",
+            (task_id,),
+        ).fetchone()

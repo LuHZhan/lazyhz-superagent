@@ -179,11 +179,17 @@ def validate_guidance(value: Guidance) -> Guidance:
     """
     check(isinstance(value, dict) and set(value) == {"methods", "gap"}, "验收建议需要验证方式与 VaC 能力缺口")
     methods, gap = value["methods"], value["gap"]
-    check(isinstance(methods, list) and methods
-          and all(m in ("coding_test", "vac", "custom", "human") for m in methods)
-          and len(methods) == len(set(methods)), "验收建议的验证方式无效或重复")
-    check(isinstance(gap, str) and len(gap) <= 500 and (bool(gap.strip()) == ("vac" not in methods)),
-          "VaC 无法完整核验时须注明能力缺口，不能同时标为可完整核验")
+    check(
+        isinstance(methods, list)
+        and methods
+        and all(m in ("coding_test", "vac", "custom", "human") for m in methods)
+        and len(methods) == len(set(methods)),
+        "验收建议的验证方式无效或重复",
+    )
+    check(
+        isinstance(gap, str) and len(gap) <= 500 and (bool(gap.strip()) == ("vac" not in methods)),
+        "VaC 无法完整核验时须注明能力缺口，不能同时标为可完整核验",
+    )
     return {"methods": methods, "gap": gap.strip()}
 
 
@@ -211,16 +217,29 @@ def parse_skill(key: str, raw: bytes) -> SkillDefinition:
     roles, tools = meta.get("roles"), meta.get("tools", [])
     device = meta.get("requires_device", False)
     check(isinstance(meta.get("enabled", True), bool), f"{key} 的启用状态无效")
-    check(isinstance(roles, list) and roles and all(r in ("real_test", "custom") for r in roles)
-          and isinstance(tools, list) and all(isinstance(t, str) and t in DEVICE_TOOLS for t in tools)
-          and isinstance(device, bool) and (device == bool(tools))
-          and (not device or meta.get("device_type") == "android_mumu"), f"{key} 的角色或设备工具无效")
+    check(
+        isinstance(roles, list)
+        and roles
+        and all(r in ("real_test", "custom") for r in roles)
+        and isinstance(tools, list)
+        and all(isinstance(t, str) and t in DEVICE_TOOLS for t in tools)
+        and isinstance(device, bool)
+        and (device == bool(tools))
+        and (not device or meta.get("device_type") == "android_mumu"),
+        f"{key} 的角色或设备工具无效",
+    )
     if "vac" in meta:
         check("real_test" in roles, "只有 VaC 测试可以声明 VaC")
         check_bindings(meta["vac"], tools)
         device_schema(meta["vac"])
-    return {**meta, "enabled": meta.get("enabled", True), "tools": tools, "requires_device": device,
-            "body": parts[2], "revision": hashlib.sha256(raw).hexdigest()}
+    return {
+        **meta,
+        "enabled": meta.get("enabled", True),
+        "tools": tools,
+        "requires_device": device,
+        "body": parts[2],
+        "revision": hashlib.sha256(raw).hexdigest(),
+    }
 
 
 def skills(root: Path) -> dict[str, SkillDefinition]:
@@ -281,7 +300,12 @@ def build_prompt(step: PlanStep, catalog: dict[str, SkillDefinition]) -> str:
 
 
 def _bind_skill(
-    step: PlanStep, skill: str, catalog: dict[str, SkillDefinition], *, freeze: bool, repository_draft: bool,
+    step: PlanStep,
+    skill: str,
+    catalog: dict[str, SkillDefinition],
+    *,
+    freeze: bool,
+    repository_draft: bool,
 ) -> None:
     """核对角色允许的 Skill，冻结执行计划时才写入已授权工具和 VaC 绑定。
 
@@ -317,8 +341,11 @@ def _bind_skill(
 
 
 def plan(
-    steps: list[PlanStep], catalog: dict[str, SkillDefinition], *,
-    freeze: bool = False, repository_draft: bool = False,
+    steps: list[PlanStep],
+    catalog: dict[str, SkillDefinition],
+    *,
+    freeze: bool = False,
+    repository_draft: bool = False,
 ) -> list[PlanStep]:
     """清理工作台配置，VaC 默认使用平台能力，显式指定的 Skill 必须有效。
 
@@ -339,10 +366,17 @@ def plan(
     for i, raw in enumerate(steps):
         check(isinstance(raw, dict), "节点格式错误")
         role, key = raw.get("role"), raw.get("id")
-        check(isinstance(role, str) and role in ROLES and (role == "coding_test") == (i == 0), "编码测试必须且只能在首位")
+        check(
+            isinstance(role, str) and role in ROLES and (role == "coding_test") == (i == 0), "编码测试必须且只能在首位"
+        )
         name = raw.get("name", ROLES[role])
-        check(isinstance(key, str) and KEY.fullmatch(key) and nonempty(name)
-              and all(key != s["id"] and name.strip() != s["name"] for s in result), "节点 ID 和名称须有效且唯一")
+        check(
+            isinstance(key, str)
+            and KEY.fullmatch(key)
+            and nonempty(name)
+            and all(key != s["id"] and name.strip() != s["name"] for s in result),
+            "节点 ID 和名称须有效且唯一",
+        )
         prompt = raw.get("prompt", "")
         check(isinstance(prompt, str) and len(prompt) <= 12000, "节点说明过长或无效")
         step: PlanStep = {"id": key, "role": role, "name": name.strip(), "prompt": prompt}
@@ -370,8 +404,12 @@ def plan(
 
 
 def ids(value: object, allowed: Container[str]) -> set[str]:
-    check(isinstance(value, list) and all(isinstance(v, str) and v in allowed for v in value)
-          and len(value) == len(set(value)), "引用不存在、重复或不属于本次验证")
+    check(
+        isinstance(value, list)
+        and all(isinstance(v, str) and v in allowed for v in value)
+        and len(value) == len(set(value)),
+        "引用不存在、重复或不属于本次验证",
+    )
     return set(value)
 
 
@@ -412,12 +450,19 @@ def validate(output: StepOutput, criteria: set[str], records: Mapping[str, Row],
     Raises:
         ValueError: 协议无效或引用超出本次授权。
     """
-    check(isinstance(output, dict) and set(output) == {
-        "result", "description", "evidence", "artifacts", "summary", "uncovered", "uncertainty"
-    }, "节点输出字段与协议不符")
+    check(
+        isinstance(output, dict)
+        and set(output) == {"result", "description", "evidence", "artifacts", "summary", "uncovered", "uncertainty"},
+        "节点输出字段与协议不符",
+    )
     result = output["result"]
-    check(result in ("pass", "fail", "inconclusive") and nonempty(output["description"])
-          and nonempty(output["summary"]) and isinstance(output["evidence"], list), "结论、范围、摘要或依据不完整")
+    check(
+        result in ("pass", "fail", "inconclusive")
+        and nonempty(output["description"])
+        and nonempty(output["summary"])
+        and isinstance(output["evidence"], list),
+        "结论、范围、摘要或依据不完整",
+    )
     ids(output["artifacts"], records)
     uncovered = ids(output["uncovered"], criteria)
     allowed_tools = {
@@ -428,8 +473,13 @@ def validate(output: StepOutput, criteria: set[str], records: Mapping[str, Row],
     }
     covered = set()
     for entry in output["evidence"]:
-        check(isinstance(entry, dict) and set(entry) == {"criterion_id", "expected", "observed", "references"}
-              and nonempty(entry["expected"]) and nonempty(entry["observed"]), "验收项或观察记录无效")
+        check(
+            isinstance(entry, dict)
+            and set(entry) == {"criterion_id", "expected", "observed", "references"}
+            and nonempty(entry["expected"])
+            and nonempty(entry["observed"]),
+            "验收项或观察记录无效",
+        )
         criterion = entry["criterion_id"]
         if criterion is None:
             check(role == "custom", "仅自定义 Agent 可以提交独立证据")
@@ -437,14 +487,22 @@ def validate(output: StepOutput, criteria: set[str], records: Mapping[str, Row],
             check(nonempty(criterion) and criterion in criteria, "验收项或观察记录无效")
             covered.add(criterion)
         refs = ids(entry["references"], records)
-        check(refs and any(records[k]["tool"] in allowed_tools[role] for k in refs), "需要本步实际执行、设备观察或人工验收的依据")
+        check(
+            refs and any(records[k]["tool"] in allowed_tools[role] for k in refs),
+            "需要本步实际执行、设备观察或人工验收的依据",
+        )
         check(result != "pass" or all(records[k]["success"] for k in refs), "失败回执不能证明通过")
     check(not covered & uncovered and covered | uncovered == criteria, "请逐项举证或列入 uncovered")
     unknown = output["uncertainty"]
     if result == "inconclusive":
-        check(isinstance(unknown, dict) and set(unknown) == {"reason", "references", "resume_condition"}
-              and nonempty(unknown["reason"]) and nonempty(unknown["resume_condition"])
-              and ids(unknown["references"], records), "待定需要原因、真实依据和继续条件")
+        check(
+            isinstance(unknown, dict)
+            and set(unknown) == {"reason", "references", "resume_condition"}
+            and nonempty(unknown["reason"])
+            and nonempty(unknown["resume_condition"])
+            and ids(unknown["references"], records),
+            "待定需要原因、真实依据和继续条件",
+        )
     else:
         check(unknown is None and output["evidence"], "通过或失败需要有效证据，且 uncertainty 为 null")
     return sorted(covered)

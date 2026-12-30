@@ -23,13 +23,32 @@ from sa.workers.worker import Workers
 
 
 def command(event="1", issue="123", text="排查读档崩溃"):
-    return Trigger("coding", "coding:team/project", event, f"bug:{issue}", issue,
-                   f"BUG {issue}", "owner", text, description="旧存档在加载时退出")
+    return Trigger(
+        "coding",
+        "coding:team/project",
+        event,
+        f"bug:{issue}",
+        issue,
+        f"BUG {issue}",
+        "owner",
+        text,
+        description="旧存档在加载时退出",
+    )
 
 
 def reply(task, text):
-    return Trigger("localhost", "localhost", task["questionId"], "local:" + task["id"],
-                   "", "", "owner", text, task["id"], task["questionId"])
+    return Trigger(
+        "localhost",
+        "localhost",
+        task["questionId"],
+        "local:" + task["id"],
+        "",
+        "",
+        "owner",
+        text,
+        task["id"],
+        task["questionId"],
+    )
 
 
 class ServiceTest(unittest.TestCase):
@@ -68,10 +87,13 @@ class ServiceTest(unittest.TestCase):
         return run
 
     def test_task_reply_can_narrow_repository_scope_before_backend_request(self):
-        backend = Repository("api", "生成服务", "backend", self.directory / "api",
-                             str(self.directory / "api.git"), "dev", True)
+        backend = Repository(
+            "api", "生成服务", "backend", self.directory / "api", str(self.directory / "api.git"), "dev", True
+        )
         catalog = RepositoryCatalog({"project": {backend.id: backend}})
-        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), catalog)
+        self.service = TaskService(
+            self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), catalog
+        )
         instruction = command(text="修这张 BUG")
         self.service.workspaces.source_projects[instruction.source_instance] = "project"
         self.route(instruction)
@@ -112,14 +134,18 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(run.task["threadId"], "native-session")
         self.assertEqual(task["description"], "旧存档在加载时退出")
         self.assertEqual(task["status"], "completed")
-        self.assertEqual([m["text"] for m in task["messages"]], ["排查读档崩溃", "哪个章节？", "第八章", "已采用第八章复现步骤"])
+        self.assertEqual(
+            [m["text"] for m in task["messages"]], ["排查读档崩溃", "哪个章节？", "第八章", "已采用第八章复现步骤"]
+        )
         self.router.route.assert_called_once()
 
     def test_accept_rolls_back_task_and_conversation_if_event_insert_fails(self):
         """事件写入失败时，任务、附件和对话必须一起回滚。"""
         trigger = replace(command(), attachments=[{"name": "截图", "sourceUrl": "/image/1"}])
-        with patch.object(EventDAO, "append_ready", side_effect=RuntimeError("写入事件失败")), \
-                self.assertRaisesRegex(RuntimeError, "写入事件失败"):
+        with (
+            patch.object(EventDAO, "append_ready", side_effect=RuntimeError("写入事件失败")),
+            self.assertRaisesRegex(RuntimeError, "写入事件失败"),
+        ):
             self.service.accept(trigger)
         with self.store.transaction() as db:
             self.assertIsNone(db.execute("SELECT 1 FROM tasks").fetchone())
@@ -133,8 +159,10 @@ class ServiceTest(unittest.TestCase):
 
     def test_claim_rolls_back_task_if_event_cannot_start(self):
         task_id = self.route(command())
-        with patch.object(EventDAO, "start_run", side_effect=RuntimeError("领取事件失败")), \
-                self.assertRaisesRegex(RuntimeError, "领取事件失败"):
+        with (
+            patch.object(EventDAO, "start_run", side_effect=RuntimeError("领取事件失败")),
+            self.assertRaisesRegex(RuntimeError, "领取事件失败"),
+        ):
             self.service.claim(True)
         run = self.service.claim(True)
         self.assertEqual(run.task["id"], task_id)
@@ -201,12 +229,12 @@ class ServiceTest(unittest.TestCase):
         self.service.get_worker_types = lambda: catalog
         self.router.route.return_value = RoutingDecision("clarify", None, "独立处理吗？")
         task_id = self.route(replace(command(), worker_type_id="other"))
-        pending, = self.store.tasks()
+        (pending,) = self.store.tasks()
         self.store.close()
         self.open()
         self.router.route.return_value = RoutingDecision("new", None, "新建")
         self.route(reply(pending, "独立处理"))
-        failed, = self.store.tasks()
+        (failed,) = self.store.tasks()
         self.assertEqual((failed["workerTypeId"], failed["workerId"], failed["status"]), ("other", None, "failed"))
         self.service.get_worker_types = lambda: catalog
         self.service.retry(task_id)
@@ -218,7 +246,7 @@ class ServiceTest(unittest.TestCase):
     def test_v9_worker_without_fingerprint_resumes_existing_codex_session(self) -> None:
         self.route(command())
         self.run_turn("question", "哪个章节？")
-        before, = self.store.tasks()
+        (before,) = self.store.tasks()
         with self.store.transaction() as db:
             db.execute("ALTER TABLE tasks DROP COLUMN worker_config_id")
             db.execute("ALTER TABLE tasks DROP COLUMN worker_type_name")
@@ -227,7 +255,7 @@ class ServiceTest(unittest.TestCase):
             db.execute("PRAGMA user_version=9")
         self.store.close()
         self.open()
-        current, = self.store.tasks()
+        (current,) = self.store.tasks()
         self.assertIsNone(current["workerConfigId"])
         self.route(reply(current, "第八章"))
         run = self.run_turn("result", "完成")
@@ -255,11 +283,14 @@ class ServiceTest(unittest.TestCase):
         """别名写入失败时保留草稿附件，重试成功后仅目标任务持有该附件。"""
         target = self.route(command("1"))
         self.router.route.return_value = RoutingDecision("existing", target, "继续原任务")
-        draft = self.service.accept(replace(command("2", text="新的线索"),
-                                            attachments=[{"name": "日志", "sourceUrl": "/log/1"}]))
+        draft = self.service.accept(
+            replace(command("2", text="新的线索"), attachments=[{"name": "日志", "sourceUrl": "/log/1"}])
+        )
         before = self.store.tasks()
-        with patch.object(TaskDAO, "replace_draft_with_alias", side_effect=RuntimeError("写入别名失败")), \
-                self.assertRaisesRegex(RuntimeError, "写入别名失败"):
+        with (
+            patch.object(TaskDAO, "replace_draft_with_alias", side_effect=RuntimeError("写入别名失败")),
+            self.assertRaisesRegex(RuntimeError, "写入别名失败"),
+        ):
             self.service.route_next()
         self.assertEqual(self.store.tasks(), before)
         self.assertTrue(self.service.route_next())
@@ -350,8 +381,7 @@ class ServiceTest(unittest.TestCase):
         original = command()
         task_id = self.route(original)
         self.run_turn("result", "已完成")
-        follow_up = Trigger("localhost", "localhost", "next", "local:" + task_id,
-                            "", "", "owner", "继续检查", task_id)
+        follow_up = Trigger("localhost", "localhost", "next", "local:" + task_id, "", "", "owner", "继续检查", task_id)
         self.assertTrue(self.store.tasks()[0]["canFollowUp"])
         for in_scope, closed, reason in ((False, False, "处理人已转出范围"), (False, True, "BUG 已关闭")):
             with self.subTest(in_scope=in_scope, closed=closed):
@@ -368,8 +398,10 @@ class ServiceTest(unittest.TestCase):
         original = command()
         key = (original.source_instance, original.issue)
         self.service.sync_issue_status(*key, in_scope=True, closed=False)
-        with patch.object(TaskDAO, "hold_by_issue", side_effect=RuntimeError("暂停失败")), \
-                self.assertRaisesRegex(RuntimeError, "暂停失败"):
+        with (
+            patch.object(TaskDAO, "hold_by_issue", side_effect=RuntimeError("暂停失败")),
+            self.assertRaisesRegex(RuntimeError, "暂停失败"),
+        ):
             self.service.sync_issue_status(*key, in_scope=False, closed=False)
         with self.store.transaction() as db:
             self.assertEqual(IssueDAO.get_status(db, *key), IssueStatus(in_scope=True, closed=False))
@@ -544,10 +576,14 @@ class ServiceTest(unittest.TestCase):
         with self.store.transaction() as db:
             rows = [dict(row) for row in db.execute("SELECT * FROM events WHERE task_id=? ORDER BY rowid", (tid,))]
         self.assertEqual(len(rows), 2)
-        self.assertEqual((rows[0]["state"], rows[0]["run_id"], rows[0]["native_session"], rows[0]["native_turn"]),
-                         ("superseded", old_run.id, "native-retry", "turn-interrupted"))
-        self.assertEqual((rows[1]["source_instance"], rows[1]["state"], rows[1]["worker_input"]),
-                         ("sa:continuation", "ready", old_run.text))
+        self.assertEqual(
+            (rows[0]["state"], rows[0]["run_id"], rows[0]["native_session"], rows[0]["native_turn"]),
+            ("superseded", old_run.id, "native-retry", "turn-interrupted"),
+        )
+        self.assertEqual(
+            (rows[1]["source_instance"], rows[1]["state"], rows[1]["worker_input"]),
+            ("sa:continuation", "ready", old_run.text),
+        )
         self.assertIsNone(rows[1]["native_turn"])
         with self.assertRaises(ValueError):
             self.service.retry_interrupted(tid, "turn-interrupted")
@@ -576,9 +612,11 @@ class ServiceTest(unittest.TestCase):
     def test_interrupted_retry_rejects_any_recorded_tool_operation(self):
         tid, run = self.interrupted_task()
         with self.store.transaction() as db:
-            db.execute("""INSERT INTO workspace_operations
+            db.execute(
+                """INSERT INTO workspace_operations
                 (id,task_id,run_id,tool,arguments,state,started_at) VALUES (?,?,?,'workspace_request','{}','pending','now')""",
-                ("operation", tid, run.id))
+                ("operation", tid, run.id),
+            )
         with self.assertRaisesRegex(ValueError, "含操作"):
             self.service.retry_interrupted(tid, "turn-interrupted")
         self.worker.confirm_interrupted.assert_not_called()
@@ -596,8 +634,7 @@ class ServiceTest(unittest.TestCase):
             self.service.retry_interrupted(tid, "turn-interrupted")
         self.worker.confirm_interrupted.side_effect = None
         with self.store.transaction() as db:
-            self.service.workspaces.enqueue(db, TaskDAO.get_by_id(db, tid),
-                                             "sa:workspace", "新的补充")
+            self.service.workspaces.enqueue(db, TaskDAO.get_by_id(db, tid), "sa:workspace", "新的补充")
             db.execute("UPDATE tasks SET status='uncertain' WHERE id=?", (tid,))
         self.worker.confirm_interrupted.reset_mock()
         with self.assertRaisesRegex(ValueError, "已有新输入"):
@@ -625,13 +662,20 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.worker.interpret_permissions.call_count, 1)
         with self.store.transaction() as db:
             before = [tuple(row) for row in db.execute("SELECT * FROM permission_progress WHERE task_id=?", (tid,))]
-            permissions = [tuple(row) for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=?", (tid,))]
+            permissions = [
+                tuple(row) for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=?", (tid,))
+            ]
         self.service.retry_interrupted(tid, "turn-interrupted")
         self.run_turn("result", "已续办")
         self.assertEqual(self.worker.interpret_permissions.call_count, 1)
         with self.store.transaction() as db:
-            self.assertEqual(before, [tuple(row) for row in db.execute("SELECT * FROM permission_progress WHERE task_id=?", (tid,))])
-            self.assertEqual(permissions, [tuple(row) for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=?", (tid,))])
+            self.assertEqual(
+                before, [tuple(row) for row in db.execute("SELECT * FROM permission_progress WHERE task_id=?", (tid,))]
+            )
+            self.assertEqual(
+                permissions,
+                [tuple(row) for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=?", (tid,))],
+            )
 
     def test_slow_router_does_not_block_intake_or_human_reply(self):
         first = self.route(command("first", "123"))
@@ -760,7 +804,10 @@ class ServiceTest(unittest.TestCase):
 
         self.worker.run_turn.side_effect = finish
         scheduler = Scheduler(self.service)
-        with self.assertLogs("sa.tasks.scheduler", level="WARNING"), patch.object(threading.Thread, "start", start_worker):
+        with (
+            self.assertLogs("sa.tasks.scheduler", level="WARNING"),
+            patch.object(threading.Thread, "start", start_worker),
+        ):
             try:
                 scheduler.start()
                 self.assertTrue(finished.wait(4))

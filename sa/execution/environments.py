@@ -45,8 +45,18 @@ def _parse_environment(key: str, data: object) -> Environment | None:
     """
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", key) or not isinstance(data, dict):
         raise ValueError("执行环境 ID 或配置表无效")
-    unknown = set(data) - {"image", "cpus", "memory_mb", "pids_limit", "tmpfs_mb",
-                           "timeout_seconds", "user", "network", "python", "enabled"}
+    unknown = set(data) - {
+        "image",
+        "cpus",
+        "memory_mb",
+        "pids_limit",
+        "tmpfs_mb",
+        "timeout_seconds",
+        "user",
+        "network",
+        "python",
+        "enabled",
+    }
     if unknown:
         raise ValueError(f"环境 {key} 含未支持的配置字段：{', '.join(sorted(unknown))}")
     enabled = data.get("enabled", True)
@@ -67,12 +77,16 @@ def _parse_environment(key: str, data: object) -> Environment | None:
     if not isinstance(python, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", python):
         raise ValueError("环境 python 需要镜像内 Python 3 命令名")
     profile = Environment(
-        id=key, image=image, cpus=float(cpus),
+        id=key,
+        image=image,
+        cpus=float(cpus),
         memory_mb=_integer(data, "memory_mb", 512, 64, 65536),
         pids_limit=_integer(data, "pids_limit", 128, 8, 4096),
         tmpfs_mb=_integer(data, "tmpfs_mb", 128, 8, 4096),
         timeout_seconds=_integer(data, "timeout_seconds", 120, 1, 3600),
-        user=user, network="none", python=python,
+        user=user,
+        network="none",
+        python=python,
     )
     return profile if enabled else None
 

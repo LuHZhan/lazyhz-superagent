@@ -70,7 +70,10 @@ class TaskWorkspaces:
         return self.catalog.for_project(project) if project and self.catalog else {}
 
     def worker_context(
-        self, row: sqlite3.Row, task: TaskView, db: sqlite3.Connection | None = None,
+        self,
+        row: sqlite3.Row,
+        task: TaskView,
+        db: sqlite3.Connection | None = None,
     ) -> None:
         """将同一事务内的仓库目录、审批进度和读写意图写入任务快照。
 
@@ -86,14 +89,21 @@ class TaskWorkspaces:
         repos = self._repositories(row)
         if repos:
             task["repositoryCatalog"] = [
-                {"id": r.id, "description": r.description, "role": r.role, "environment": r.environment} for r in repos.values()
+                {"id": r.id, "description": r.description, "role": r.role, "environment": r.environment}
+                for r in repos.values()
             ]
-        task["permissions"] = [{"repositoryId": repo.id, **self.permissions.effects(db, row, repo)}
-                               for repo in repos.values()]
+        task["permissions"] = [
+            {"repositoryId": repo.id, **self.permissions.effects(db, row, repo)} for repo in repos.values()
+        ]
         task["permissionsPending"] = self.permissions.pending(db, row)
         task["repositoryRequests"] = [
-            {"repositoryId": r["repoId"], "status": r["status"], "reason": r["reason"],
-             "access": r["access"], "grantedAccess": r["grantedAccess"]}
+            {
+                "repositoryId": r["repoId"],
+                "status": r["status"],
+                "reason": r["reason"],
+                "access": r["access"],
+                "grantedAccess": r["grantedAccess"],
+            }
             for r in task["repositories"]
         ]
 
@@ -110,7 +120,11 @@ class TaskWorkspaces:
         return self.permissions.head(db, task)
 
     def _permitted(
-        self, db: sqlite3.Connection, task: sqlite3.Row, repo: Repository, request: sqlite3.Row | dict[str, object] | None,
+        self,
+        db: sqlite3.Connection,
+        task: sqlite3.Row,
+        repo: Repository,
+        request: sqlite3.Row | dict[str, object] | None,
     ) -> bool:
         """结合最新指令和正式审批，判断仓库当前能否按申请范围挂载。
 
@@ -144,8 +158,17 @@ class TaskWorkspaces:
             source: 准备或反馈事件的内部来源。
             text: 待准备的仓库 ID 或面向 Worker 的反馈。
         """
-        trigger = Trigger(source, source, identifier(), "task:" + task["id"], task["issue"],
-                          task["title"], "sa", text, task_id=task["id"])
+        trigger = Trigger(
+            source,
+            source,
+            identifier(),
+            "task:" + task["id"],
+            task["issue"],
+            task["title"],
+            "sa",
+            text,
+            task_id=task["id"],
+        )
         EventDAO.append_ready(db, task["id"], trigger, priority=1, worker_input=text)
         TaskDAO.queue_workspace_input(db, task["id"])
 
@@ -160,8 +183,9 @@ class TaskWorkspaces:
         """
         request = WorkspaceDAO.get_request(db, task["id"], repo_id)
         verb = "读取" if request["access"] == "read" else "修改"
-        question = self.store.add_message(db, task["id"], "assistant",
-            f"需要{verb}仓库 {repo_id}。原因：{reason}。是否允许这张任务{verb}该仓库？")
+        question = self.store.add_message(
+            db, task["id"], "assistant", f"需要{verb}仓库 {repo_id}。原因：{reason}。是否允许这张任务{verb}该仓库？"
+        )
         WorkspaceDAO.ask_permission(db, task["id"], repo_id, question)
         TaskDAO.apply_run_result(db, task["id"], status="waiting", question_id=question)
 
@@ -184,8 +208,9 @@ class TaskWorkspaces:
         repo = self._repositories(task).get(repo_id)
         if repo is None:
             # Paths are resolved exclusively through the installed catalog.
-            question = self.store.add_message(db, task_id, "assistant",
-                f"本项目没有登记仓库 {repo_id}。这张任务应使用哪个已登记的仓库？")
+            question = self.store.add_message(
+                db, task_id, "assistant", f"本项目没有登记仓库 {repo_id}。这张任务应使用哪个已登记的仓库？"
+            )
             TaskDAO.apply_run_result(db, task_id, status="waiting", question_id=question)
             return
         existing = WorkspaceDAO.get_request(db, task_id, repo_id)
@@ -206,8 +231,16 @@ class TaskWorkspaces:
             WorkspaceDAO.renew_request(db, task_id, repo_id, access, reason, cursor)
         else:
             kind = task["workspace_kind"] or ("clone" if self.clone_root else "worktree")
-            WorkspaceDAO.create_request(db, task_id, repo_id, reason=reason, config=_config_identity(repo),
-                                        access=access, workspace_kind=kind, cursor=cursor)
+            WorkspaceDAO.create_request(
+                db,
+                task_id,
+                repo_id,
+                reason=reason,
+                config=_config_identity(repo),
+                access=access,
+                workspace_kind=kind,
+                cursor=cursor,
+            )
         current = WorkspaceDAO.get_request(db, task_id, repo_id)
         if self._permitted(db, task, repo, current):
             self.enqueue(db, task, PREPARE, repo_id)
@@ -359,12 +392,15 @@ class TaskWorkspaces:
                 raise ValueError("仓库配置缺失或与受理时不同，请核对原 clone、远端和开发分支")
             if request["workspace_kind"] == "clone":
                 from ..repositories.clones import prepare_clone
+
                 if self.clone_root is None:
                     raise ValueError("原任务使用独立 clone，需要启用工作区执行配置后恢复")
                 workspace = prepare_clone(repo, task_id, task["issue"], self.clone_root)
             else:
                 workspace = self._queued_worktree(run, repo, task["issue"])
-            if self.prepare_environment and (request["workspace_kind"] == "clone" or task["workspace_kind"] == "worktree"):
+            if self.prepare_environment and (
+                request["workspace_kind"] == "clone" or task["workspace_kind"] == "worktree"
+            ):
                 self.prepare_environment(task_id, run.id, repo, workspace, request["access"])
         except _PreparationDeferred:
             return
@@ -376,8 +412,13 @@ class TaskWorkspaces:
             return
         with self.store.transaction() as db:
             task = TaskDAO.get_by_id(db, task_id)
-            WorkspaceDAO.finish_preparation(db, task_id, repo_id, workspace.branch, workspace.base_sha,
-                                            str(workspace.path))
+            WorkspaceDAO.finish_preparation(
+                db, task_id, repo_id, workspace.branch, workspace.base_sha, str(workspace.path)
+            )
             EventDAO.set_run_state(db, task_id, run.id, "done")
-            self.enqueue(db, task, FEEDBACK,
-                          f"仓库 {repo_id} 的工作区已准备，已批准 {request['access']} 权限。基线 {workspace.base_sha}。")
+            self.enqueue(
+                db,
+                task,
+                FEEDBACK,
+                f"仓库 {repo_id} 的工作区已准备，已批准 {request['access']} 权限。基线 {workspace.base_sha}。",
+            )

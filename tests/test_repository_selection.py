@@ -55,7 +55,9 @@ class RepositorySelectionTest(unittest.TestCase):
         self.permission_changes = [(WEB, "allow", "allow"), (APP, "allow", "allow")]
         self.worker.interpret_permissions.side_effect = self.interpret
         self.service = TaskService(
-            self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)),
+            self.store,
+            self.router,
+            Workers(lambda identity, tools: Mock(wraps=self.worker)),
             RepositoryCatalog({"project": self.repos}),
         )
         self.service.workspaces.source_projects["coding:team/project"] = "project"
@@ -67,15 +69,24 @@ class RepositorySelectionTest(unittest.TestCase):
         self.sessions = []
 
     def interpret(self, task, context, save):
-        return {"decisions": [{"message_id": message["id"], "question": "", "changes": [
-            {"repository_id": repo, "read": read, "write": write, "evidence": message["text"]}
-            for repo, read, write in self.permission_changes
-        ]} for message in context["messages"]]}
+        return {
+            "decisions": [
+                {
+                    "message_id": message["id"],
+                    "question": "",
+                    "changes": [
+                        {"repository_id": repo, "read": read, "write": write, "evidence": message["text"]}
+                        for repo, read, write in self.permission_changes
+                    ],
+                }
+                for message in context["messages"]
+            ]
+        }
 
     @staticmethod
     def read_file(task_id, environment, mounts, repository_id, path, offset, limit):
         mount = next(item for item in mounts if item.repository_id == repository_id)
-        return {"text": (mount.path / path).read_text(encoding="utf-8")[offset:offset + limit]}
+        return {"text": (mount.path / path).read_text(encoding="utf-8")[offset : offset + limit]}
 
     @staticmethod
     def apply_patch(task_id, environment, mounts, repository_id, path, old_text, new_text):
@@ -109,6 +120,7 @@ class RepositorySelectionTest(unittest.TestCase):
                 return action(task)
             except WorkerToolDeferred as deferred:
                 return deferred.output
+
         self.worker.run_turn.side_effect = respond
         run = self.service.claim(True)
         self.assertIsNotNone(run)
@@ -120,10 +132,18 @@ class RepositorySelectionTest(unittest.TestCase):
         def action(task):
             if before:
                 before(task)
-            self.tools.call(task, "workspace_request", {
-                "repository_id": APP, "access": access, "reason": reason,
-            }, "request-" + access)
+            self.tools.call(
+                task,
+                "workspace_request",
+                {
+                    "repository_id": APP,
+                    "access": access,
+                    "reason": reason,
+                },
+                "request-" + access,
+            )
             return WorkerOutput("result", "工作区已就绪")
+
         return self.step(action)
 
     def prepare(self):
@@ -137,9 +157,17 @@ class RepositorySelectionTest(unittest.TestCase):
         return task["repositories"][0]
 
     def patch(self, task):
-        return self.tools.call(task, "workspace_apply_patch", {
-            "repository_id": APP, "path": "banner.txt", "old_text": "first-image-only", "new_text": "carousel",
-        }, "patch-banner")
+        return self.tools.call(
+            task,
+            "workspace_apply_patch",
+            {
+                "repository_id": APP,
+                "path": "banner.txt",
+                "old_text": "first-image-only",
+                "new_text": "carousel",
+            },
+            "patch-banner",
+        )
 
     def test_app_read_then_write_preserves_task_session_branch_and_local_changes(self):
         self.accept()
@@ -152,14 +180,21 @@ class RepositorySelectionTest(unittest.TestCase):
         (path / "existing-note.txt").write_text("retain this task's material", encoding="utf-8")
 
         def inspect(task):
-            ready = self.tools.call(task, "workspace_request", {
-                "repository_id": APP, "access": "read", "reason": READ_REASON,
-            }, "confirm-read")
-            self.assertEqual((ready["status"], ready["access"], ready["path"]),
-                             ("ready", "read", "/workspace/" + APP))
+            ready = self.tools.call(
+                task,
+                "workspace_request",
+                {
+                    "repository_id": APP,
+                    "access": "read",
+                    "reason": READ_REASON,
+                },
+                "confirm-read",
+            )
+            self.assertEqual((ready["status"], ready["access"], ready["path"]), ("ready", "read", "/workspace/" + APP))
             listing = self.tools.call(task, "workspace_list", {}, "list-candidates")
-            self.assertEqual({item["id"]: item["role"] for item in listing["repositories"]},
-                             {WEB: "frontend", APP: "mobile"})
+            self.assertEqual(
+                {item["id"]: item["role"] for item in listing["repositories"]}, {WEB: "frontend", APP: "mobile"}
+            )
             app_info = next(item for item in listing["repositories"] if item["id"] == APP)
             self.assertEqual(app_info["effectiveAccess"], "read")
             self.assertEqual(listing["requests"][0]["repoId"], APP)
@@ -171,13 +206,20 @@ class RepositorySelectionTest(unittest.TestCase):
                 self.assertNotIn(str(repository.clone_path), payload)
                 self.assertNotIn(repository.remote_url, payload)
             self.assertNotIn(str(path), payload)
-            result = self.tools.call(task, "workspace_read", {
-                "repository_id": APP, "path": "banner.txt",
-            }, "read-banner")
+            result = self.tools.call(
+                task,
+                "workspace_read",
+                {
+                    "repository_id": APP,
+                    "path": "banner.txt",
+                },
+                "read-banner",
+            )
             self.assertEqual(result["result"]["text"], "first-image-only")
             with self.assertRaisesRegex(ValueError, "读取权限"):
                 self.patch(task)
             self.executor.apply_patch.assert_not_called()
+
         self.request("write", WRITE_REASON, before=inspect)
         upgraded = self.prepare()
         self.assertEqual(upgraded["worktreePath"], initial["worktreePath"])
@@ -189,6 +231,7 @@ class RepositorySelectionTest(unittest.TestCase):
         def repair(task):
             self.assertEqual(self.patch(task)["status"], "completed")
             return WorkerOutput("result", "已修复轮播实现")
+
         self.step(repair)
         final = self.task()
         self.assertEqual(final["status"], "completed")
@@ -229,20 +272,44 @@ class RepositorySelectionTest(unittest.TestCase):
         def rejected(task):
             for name, arguments in (
                 ("workspace_read", {"repository_id": APP, "path": "banner.txt"}),
-                ("workspace_apply_patch", {"repository_id": APP, "path": "banner.txt",
-                                           "old_text": "first-image-only", "new_text": "forbidden"}),
+                (
+                    "workspace_apply_patch",
+                    {
+                        "repository_id": APP,
+                        "path": "banner.txt",
+                        "old_text": "first-image-only",
+                        "new_text": "forbidden",
+                    },
+                ),
                 ("workspace_exec", {"repository_id": APP, "argv": ["cat", "banner.txt"]}),
                 ("workspace_request", {"repository_id": "unknown", "access": "read", "reason": READ_REASON}),
-                ("workspace_request", {"repository_id": str(self.repos[APP].clone_path), "access": "read", "reason": READ_REASON}),
-                ("workspace_request", {"repository_id": APP, "access": "read", "reason": READ_REASON, "task_id": "another-task"}),
-                ("workspace_request", {"repository_id": APP, "access": "read", "reason": READ_REASON, "clone_path": str(self.root)}),
+                (
+                    "workspace_request",
+                    {"repository_id": str(self.repos[APP].clone_path), "access": "read", "reason": READ_REASON},
+                ),
+                (
+                    "workspace_request",
+                    {"repository_id": APP, "access": "read", "reason": READ_REASON, "task_id": "another-task"},
+                ),
+                (
+                    "workspace_request",
+                    {"repository_id": APP, "access": "read", "reason": READ_REASON, "clone_path": str(self.root)},
+                ),
             ):
                 with self.subTest(tool=name, arguments=arguments), self.assertRaises(ValueError):
                     self.tools.call(task, name, arguments, "rejected-" + name)
-            self.tools.call(task, "workspace_request", {
-                "repository_id": APP, "access": "read", "reason": READ_REASON,
-            }, "read-needs-approval")
+            self.tools.call(
+                task,
+                "workspace_request",
+                {
+                    "repository_id": APP,
+                    "access": "read",
+                    "reason": READ_REASON,
+                },
+                "read-needs-approval",
+            )
             self.fail("Read denial unexpectedly returned a ready workspace")
+
         self.step(rejected)
         pending = self.task()
         self.assertEqual(pending["status"], "waiting")
@@ -259,14 +326,19 @@ class RepositorySelectionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "有效权限"):
                 self.patch(task)
             with self.assertRaises(WorkerToolDeferred) as pending:
-                self.tools.call(task, "workspace_request", {
-                    "repository_id": APP, "access": "write", "reason": WRITE_REASON,
-                }, "request-write")
-            self.assertEqual(pending.exception.output,
-                             WorkerOutput("repository_request", WRITE_REASON, APP, "write"))
+                self.tools.call(
+                    task,
+                    "workspace_request",
+                    {
+                        "repository_id": APP,
+                        "access": "write",
+                        "reason": WRITE_REASON,
+                    },
+                    "request-write",
+                )
+            self.assertEqual(pending.exception.output, WorkerOutput("repository_request", WRITE_REASON, APP, "write"))
             with self.store.transaction() as db:
-                operation = db.execute("SELECT * FROM workspace_operations WHERE task_id=?",
-                                       (task["id"],)).fetchone()
+                operation = db.execute("SELECT * FROM workspace_operations WHERE task_id=?", (task["id"],)).fetchone()
                 self.assertEqual(operation["state"], "pending")
                 self.assertEqual(json.loads(operation["arguments"])["access"], "write")
             # A published request is not a mounted write grant, even in this same Turn.
@@ -274,6 +346,7 @@ class RepositorySelectionTest(unittest.TestCase):
                 self.patch(task)
             self.executor.apply_patch.assert_not_called()
             return pending.exception.output
+
         self.step(request_write)
         queued = self.task()
         self.assertEqual(queued["repositories"][0]["status"], "preparing")
@@ -281,13 +354,29 @@ class RepositorySelectionTest(unittest.TestCase):
         ready_record = self.prepare()
 
         def continue_write(task):
-            ready = self.tools.call(task, "workspace_request", {
-                "repository_id": APP, "access": "write", "reason": WRITE_REASON,
-            }, "confirm-write")
-            self.assertEqual(ready, {"status": "ready", "repositoryId": APP, "access": "write",
-                                     "path": "/workspace/" + APP, "environment": "default"})
+            ready = self.tools.call(
+                task,
+                "workspace_request",
+                {
+                    "repository_id": APP,
+                    "access": "write",
+                    "reason": WRITE_REASON,
+                },
+                "confirm-write",
+            )
+            self.assertEqual(
+                ready,
+                {
+                    "status": "ready",
+                    "repositoryId": APP,
+                    "access": "write",
+                    "path": "/workspace/" + APP,
+                    "environment": "default",
+                },
+            )
             self.assertEqual(self.patch(task)["status"], "completed")
             return WorkerOutput("result", "写入权限就绪后完成修改")
+
         self.step(continue_write)
         self.assertEqual(self.task()["status"], "completed")
         self.assertEqual(Path(ready_record["worktreePath"], "banner.txt").read_text(encoding="utf-8"), "carousel")
@@ -315,8 +404,10 @@ class RepositorySelectionTest(unittest.TestCase):
 
     def test_busy_worktree_waits_while_another_clone_prepares(self):
         self.tools.worktree_enabled = True
-        runs = [self.claim_worktree_preparation(issue, repo_id)
-                for issue, repo_id in [("123", APP), ("124", APP), ("125", WEB)]]
+        runs = [
+            self.claim_worktree_preparation(issue, repo_id)
+            for issue, repo_id in [("123", APP), ("124", APP), ("125", WEB)]
+        ]
         app_git = self.repos[APP].clone_path / ".git"
         with ThreadPoolExecutor(max_workers=3) as pool:
             with _clone_lock(app_git):
@@ -377,10 +468,18 @@ class RepositorySelectionTest(unittest.TestCase):
             save("worker-session-b")
             save("worker-session-b", "turn-" + task["runId"])
             with self.assertRaises(WorkerToolDeferred) as pending:
-                self.tools.call(task, "workspace_request", {
-                    "repository_id": APP, "access": "write", "reason": "独立 BUG 的 App 修复",
-                }, "request-write")
+                self.tools.call(
+                    task,
+                    "workspace_request",
+                    {
+                        "repository_id": APP,
+                        "access": "write",
+                        "reason": "独立 BUG 的 App 修复",
+                    },
+                    "request-write",
+                )
             return pending.exception.output
+
         self.worker.run_turn.side_effect = request_second
         request_b = self.service.claim(True)
         self.assertEqual(request_b.task["id"], task_b)
@@ -397,8 +496,9 @@ class RepositorySelectionTest(unittest.TestCase):
         run_b = self.service.claim(True)
         self.assertEqual(run_b.task["id"], task_b)
         self.assertTrue(self.service.resolve_permissions(run_b))
-        self.assertEqual({task["id"]: task["status"] for task in self.store.tasks()},
-                         {task_a: "running", task_b: "running"})
+        self.assertEqual(
+            {task["id"]: task["status"] for task in self.store.tasks()}, {task_a: "running", task_b: "running"}
+        )
 
         tools_a = BoundWorkerTools(WorkerIdentity.from_task(run_a.task), self.tools)
         tools_b = BoundWorkerTools(WorkerIdentity.from_task(run_b.task), self.tools)
@@ -406,34 +506,72 @@ class RepositorySelectionTest(unittest.TestCase):
             (run_a, tools_a, record_a, record_b, "task-a-carousel"),
             (run_b, tools_b, record_b, record_a, "task-b-carousel"),
         ):
-            ready = bound.call(run.task, "workspace_request", {
-                "repository_id": APP, "access": "write", "reason": WRITE_REASON,
-            }, "confirm-write")
-            self.assertEqual((ready["status"], ready["access"], ready["path"]),
-                             ("ready", "write", "/workspace/" + APP))
+            ready = bound.call(
+                run.task,
+                "workspace_request",
+                {
+                    "repository_id": APP,
+                    "access": "write",
+                    "reason": WRITE_REASON,
+                },
+                "confirm-write",
+            )
+            self.assertEqual((ready["status"], ready["access"], ready["path"]), ("ready", "write", "/workspace/" + APP))
             # Identical model-visible paths resolve only through this Task's mount table.
-            result = bound.call(run.task, "workspace_apply_patch", {
-                "repository_id": APP, "path": "banner.txt", "old_text": "first-image-only", "new_text": text,
-            }, "same-call-id")
+            result = bound.call(
+                run.task,
+                "workspace_apply_patch",
+                {
+                    "repository_id": APP,
+                    "path": "banner.txt",
+                    "old_text": "first-image-only",
+                    "new_text": text,
+                },
+                "same-call-id",
+            )
             self.assertEqual(result["status"], "completed")
             call = self.executor.apply_patch.call_args
             self.assertEqual(call.args[0], run.task["id"])
-            self.assertEqual([(mount.repository_id, str(mount.path), mount.access) for mount in call.args[2]],
-                             [(APP, own_record["worktreePath"], "write")])
-            for key, value in (("task_id", task_b if run.task["id"] == task_a else task_a),
-                               ("clone_path", other_record["worktreePath"])):
+            self.assertEqual(
+                [(mount.repository_id, str(mount.path), mount.access) for mount in call.args[2]],
+                [(APP, own_record["worktreePath"], "write")],
+            )
+            for key, value in (
+                ("task_id", task_b if run.task["id"] == task_a else task_a),
+                ("clone_path", other_record["worktreePath"]),
+            ):
                 with self.assertRaisesRegex(ValueError, "额外字段"):
-                    bound.call(run.task, "workspace_read", {
-                        "repository_id": APP, "path": "banner.txt", key: value,
-                    }, "foreign-" + key)
+                    bound.call(
+                        run.task,
+                        "workspace_read",
+                        {
+                            "repository_id": APP,
+                            "path": "banner.txt",
+                            key: value,
+                        },
+                        "foreign-" + key,
+                    )
             with self.assertRaisesRegex(ValueError, "未登记"):
-                bound.call(run.task, "workspace_read", {
-                    "repository_id": other_record["worktreePath"], "path": "banner.txt",
-                }, "foreign-repository")
+                bound.call(
+                    run.task,
+                    "workspace_read",
+                    {
+                        "repository_id": other_record["worktreePath"],
+                        "path": "banner.txt",
+                    },
+                    "foreign-repository",
+                )
             for index, cwd in enumerate((other_record["worktreePath"], "../other-task", "/workspace/other-task")):
-                rejected = bound.call(run.task, "workspace_exec", {
-                    "repository_id": APP, "argv": ["cat", "banner.txt"], "cwd": cwd,
-                }, "foreign-cwd-" + str(index))
+                rejected = bound.call(
+                    run.task,
+                    "workspace_exec",
+                    {
+                        "repository_id": APP,
+                        "argv": ["cat", "banner.txt"],
+                        "cwd": cwd,
+                    },
+                    "foreign-cwd-" + str(index),
+                )
                 self.assertEqual(rejected["status"], "failed")
             self.executor.execute.assert_not_called()
         with self.assertRaisesRegex(BackendError, "身份"):

@@ -52,8 +52,15 @@ class CapabilityTests(unittest.TestCase):
             draft.call({}, "prepare_criteria", {"criteria": ["分割线可见", CRITERIA[1]]}, "second")
         with self.assertRaisesRegex(ValueError, "只能提交"):
             draft.call({}, "device_screenshot", {}, "third")
-        for replacement in [{"index": 2}, {"description": "分割线可见"}, {"methods": ["pixel"]},
-                            {"methods": ["vac"]}, {"gap": ""}, {"methods": []}, {"index": True}]:
+        for replacement in [
+            {"index": 2},
+            {"description": "分割线可见"},
+            {"methods": ["pixel"]},
+            {"methods": ["vac"]},
+            {"gap": ""},
+            {"methods": []},
+            {"index": True},
+        ]:
             with self.subTest(replacement=replacement), self.assertRaises(ValueError):
                 draft.annotated_items(encode([NOTES[0] | replacement, NOTES[1]]))
         with self.assertRaisesRegex(ValueError, "逐项"):

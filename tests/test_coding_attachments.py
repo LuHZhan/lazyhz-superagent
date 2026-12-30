@@ -39,10 +39,12 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("&b=2", items[-1]["sourceUrl"])
 
     def test_code_examples_and_regular_navigation_links_are_ignored(self):
-        self.assertEqual(discover_materials('```md\n![x](/fake.png)\n```\n`![x](/fake.png)`\n[文档](https://example.com)'), [])
+        self.assertEqual(
+            discover_materials("```md\n![x](/fake.png)\n```\n`![x](/fake.png)`\n[文档](https://example.com)"), []
+        )
 
     def test_unsafe_image_reference_is_recorded_for_explicit_failure(self):
-        item, = discover_materials('![图片](http://127.0.0.1/private)')
+        (item,) = discover_materials("![图片](http://127.0.0.1/private)")
         self.assertEqual(item["sourceUrl"], "http://127.0.0.1/private")
         self.assertEqual(item["kind"], "image")
 
@@ -50,21 +52,24 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(discover_materials("![image](" + "a" * 12_000), [])
 
     def test_overflow_is_explicit_and_names_are_bounded(self):
-        result = discover_materials("\n".join(f'![{i}](/api/project/1/files/{i}/imagePreview)' for i in range(110)))
+        result = discover_materials("\n".join(f"![{i}](/api/project/1/files/{i}/imagePreview)" for i in range(110)))
         self.assertEqual(len(result), 101)
         self.assertIn("超过数量上限", result[-1]["error"])
-        self.assertLessEqual(len(discover_materials(f'![{"a" * 400}]({KM})')[0]["name"]), 180)
+        self.assertLessEqual(len(discover_materials(f"![{'a' * 400}]({KM})")[0]["name"]), 180)
 
 
 class FetchTests(unittest.TestCase):
     def setUp(self):
-        self.config = CodingConfig("https://example.coding.net/open-api", "demo", "7",
-                                   frozenset({"7"}), frozenset({"3"}), "do-not-export")
-        self.reference = {**discover_materials(f'![截图]({KM})')[0], "issueCode": "4617"}
+        self.config = CodingConfig(
+            "https://example.coding.net/open-api", "demo", "7", frozenset({"7"}), frozenset({"3"}), "do-not-export"
+        )
+        self.reference = {**discover_materials(f"![截图]({KM})")[0], "issueCode": "4617"}
         self.response = Response()
         self.connection = Mock()
         self.connection.getresponse.side_effect = lambda: self.response
-        self.transport = patch("sa.sources.coding.attachments.http.client.HTTPSConnection", return_value=self.connection).start()
+        self.transport = patch(
+            "sa.sources.coding.attachments.http.client.HTTPSConnection", return_value=self.connection
+        ).start()
         self.addCleanup(patch.stopall)
         self.api_calls = []
 
@@ -73,10 +78,11 @@ class FetchTests(unittest.TestCase):
             if action == "DescribeIssueFileUrl":
                 return {"DescriptionImageUrl": [COS], "CommentImageUrl": [COS], "AttachmentFileUrl": [], "Url": COS}
             if action == "DescribeIssue":
-                return {"Issue": {"Code": 4617, "Description": f'![截图]({KM})'}}
+                return {"Issue": {"Code": 4617, "Description": f"![截图]({KM})"}}
             if action == "DescribeIssueCommentList":
-                return {"CommentList": [{"CommentId": 8, "RawContent": f'![截图]({KM})'}]}
+                return {"CommentList": [{"CommentId": 8, "RawContent": f"![截图]({KM})"}]}
             self.fail(action)
+
         self.api_patcher = patch("sa.sources.coding.attachments._api", side_effect=api)
         self.api = self.api_patcher.start()
 
@@ -84,7 +90,9 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(fetch_material(self.config, self.reference), ("image/png", PNG))
         self.assertEqual(self.api_calls[0], ("DescribeIssueFileUrl", {"IssueCode": 4617, "QueryComment": False}))
         self.assertEqual(self.api_calls[1][0], "DescribeIssue")
-        self.transport.assert_called_once_with("coding-net-production-file-1257242599.cos.ap-shanghai.myqcloud.com", timeout=15)
+        self.transport.assert_called_once_with(
+            "coding-net-production-file-1257242599.cos.ap-shanghai.myqcloud.com", timeout=15
+        )
         self.assertNotIn("Authorization", self.connection.request.call_args.kwargs["headers"])
         self.assertNotIn("Cookie", self.connection.request.call_args.kwargs["headers"])
         self.connection.close.assert_called_once()
@@ -135,20 +143,33 @@ class FetchTests(unittest.TestCase):
         self.transport.assert_not_called()
 
     def test_unsafe_source_urls_never_send_credentials(self):
-        for url in ("http://127.0.0.1/a", "file:///etc/passwd", "https://evil.net" + KM,
-                    "https://example.coding.net@evil.net" + KM, "//evil.net" + KM,
-                    "https://example.coding.net:8443" + KM, "/api/delete/project/12",
-                    "https://example.coding.net" + KM + "\r\nX: evil", "https://evil.net\\@example.coding.net" + KM):
+        for url in (
+            "http://127.0.0.1/a",
+            "file:///etc/passwd",
+            "https://evil.net" + KM,
+            "https://example.coding.net@evil.net" + KM,
+            "//evil.net" + KM,
+            "https://example.coding.net:8443" + KM,
+            "/api/delete/project/12",
+            "https://example.coding.net" + KM + "\r\nX: evil",
+            "https://evil.net\\@example.coding.net" + KM,
+        ):
             with self.subTest(url=url), self.assertRaises(MaterialError):
                 fetch_material(self.config, {**self.reference, "sourceUrl": url})
         self.api.assert_not_called()
         self.transport.assert_not_called()
 
     def test_api_download_target_must_be_verified_https_cos_host(self):
-        for url in ("https://127.0.0.1/private", "http://coding-net-production-file-1.cos.ap-shanghai.myqcloud.com/one.png",
-                    "https://coding-net-production-file-1.cos.ap-shanghai.myqcloud.com.evil.net/one.png",
-                    "https://user:secret@coding-net-production-file-1.cos.ap-shanghai.myqcloud.com/one.png"):
-            self.api.side_effect = [{"DescriptionImageUrl": [url]}, {"Issue": {"Code": 4617, "Description": f'![截图]({KM})'}}]
+        for url in (
+            "https://127.0.0.1/private",
+            "http://coding-net-production-file-1.cos.ap-shanghai.myqcloud.com/one.png",
+            "https://coding-net-production-file-1.cos.ap-shanghai.myqcloud.com.evil.net/one.png",
+            "https://user:secret@coding-net-production-file-1.cos.ap-shanghai.myqcloud.com/one.png",
+        ):
+            self.api.side_effect = [
+                {"DescriptionImageUrl": [url]},
+                {"Issue": {"Code": 4617, "Description": f"![截图]({KM})"}},
+            ]
             with self.subTest(url=url), self.assertRaises(MaterialError):
                 fetch_material(self.config, self.reference)
         self.transport.assert_not_called()
@@ -167,13 +188,23 @@ class FetchTests(unittest.TestCase):
         self.assertNotIn("private", str(error.exception))
 
     def test_json_or_html_error_page_cannot_be_saved_as_image(self):
-        for data, mime in ((b'{"code":3015}', "application/json"), (b"<html>signin</html>", "image/png"), (PNG, "text/html")):
+        for data, mime in (
+            (b'{"code":3015}', "application/json"),
+            (b"<html>signin</html>", "image/png"),
+            (PNG, "text/html"),
+        ):
             self.response = Response(data, mime=mime)
             with self.subTest(mime=mime), self.assertRaisesRegex(MaterialError, "图片内容"):
                 fetch_material(self.config, self.reference)
 
     def test_content_length_and_stream_size_are_bounded(self):
-        for response in (Response(length=MAX_BYTES + 1), Response(b"x" * (MAX_BYTES + 1)), Response(PNG, length=100), Response(length="invalid"), Response(length="9" * 5000)):
+        for response in (
+            Response(length=MAX_BYTES + 1),
+            Response(b"x" * (MAX_BYTES + 1)),
+            Response(PNG, length=100),
+            Response(length="invalid"),
+            Response(length="9" * 5000),
+        ):
             self.response = response
             with self.assertRaises(MaterialError):
                 fetch_material(self.config, self.reference)

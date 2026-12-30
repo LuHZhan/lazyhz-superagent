@@ -41,8 +41,9 @@ class RepositoryLabelsTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.config = CodingConfig("https://example.coding.net/open-api", "project", "7",
-                                   frozenset({"7"}), frozenset({"3"}), "test-only")
+        self.config = CodingConfig(
+            "https://example.coding.net/open-api", "project", "7", frozenset({"7"}), frozenset({"3"}), "test-only"
+        )
         self.router = Mock()
         self.router.route.return_value = RoutingDecision("new", None, "建立任务")
         self.runtime = CaptureRuntime()
@@ -59,11 +60,19 @@ class RepositoryLabelsTests(unittest.TestCase):
 
     def poll(self, fields, *, code=4617, event=1, detail=None, extra_comments=None):
         created = int(self.store.listening_since(self.config.source_instance) * 1000) + 5000
-        issue = {"Code": code, "AssigneeId": 7, "IssueStatusId": 1,
-                 "Name": "Banner 轮播异常", "Description": "首页只能显示一张图片", **fields}
+        issue = {
+            "Code": code,
+            "AssigneeId": 7,
+            "IssueStatusId": 1,
+            "Name": "Banner 轮播异常",
+            "Description": "首页只能显示一张图片",
+            **fields,
+        }
         self.issues[code] = issue
-        comments = [{"CommentId": event, "CreatorId": 7, "CreatedAt": created,
-                     "RawContent": "@SA 排查轮播问题"}, *(extra_comments or [])]
+        comments = [
+            {"CommentId": event, "CreatorId": 7, "CreatedAt": created, "RawContent": "@SA 排查轮播问题"},
+            *(extra_comments or []),
+        ]
 
         def call(action, **params):
             if action == "DescribeIssueListWithPage":
@@ -97,8 +106,18 @@ class RepositoryLabelsTests(unittest.TestCase):
         self.store.close()
         self.open()
         self.assertEqual(self.service.list_tasks()[0]["labels"], [APP_LABEL])
-        answer = Trigger("localhost", "localhost", task["questionId"], "local:" + task["id"],
-                         "", "", "owner", "版本 1.12", task_id=task["id"], reply_to=task["questionId"])
+        answer = Trigger(
+            "localhost",
+            "localhost",
+            task["questionId"],
+            "local:" + task["id"],
+            "",
+            "",
+            "owner",
+            "版本 1.12",
+            task_id=task["id"],
+            reply_to=task["questionId"],
+        )
         self.service.accept(answer)
         self.runtime.output = WorkerOutput("result", "已读取版本补充")
         self.execute()
@@ -116,9 +135,16 @@ class RepositoryLabelsTests(unittest.TestCase):
         self.assertNotIn("DescribeIssue", [call.args[0] for call in repeated.call_args_list])
 
     def test_unavailable_or_missing_optional_metadata_never_blocks_acceptance(self):
-        for code, detail in enumerate((RuntimeError("CODING 网络失败"), RuntimeError("CODING HTTP 403"),
-                                       {"Code": 999, "Labels": [APP]}, None,
-                                       {"Code": 4621}), start=4617):
+        for code, detail in enumerate(
+            (
+                RuntimeError("CODING 网络失败"),
+                RuntimeError("CODING HTTP 403"),
+                {"Code": 999, "Labels": [APP]},
+                None,
+                {"Code": 4621},
+            ),
+            start=4617,
+        ):
             with self.subTest(code=code):
                 self.poll({}, code=code, event=code, detail=detail)
                 task = next(task for task in self.service.list_tasks() if task["issue"] == str(code))
@@ -127,8 +153,16 @@ class RepositoryLabelsTests(unittest.TestCase):
                 self.assertEqual(task["description"], "首页只能显示一张图片")
 
     def test_empty_null_or_invalid_labels_are_optional_and_grant_nothing(self):
-        for code, labels in enumerate(([], None, "APP端", [{"Id": True, "Name": "APP端"}],
-                                       [APP | {"permissions": "write", "repository_id": "castloop-app"}]), start=4617):
+        for code, labels in enumerate(
+            (
+                [],
+                None,
+                "APP端",
+                [{"Id": True, "Name": "APP端"}],
+                [APP | {"permissions": "write", "repository_id": "castloop-app"}],
+            ),
+            start=4617,
+        ):
             with self.subTest(labels=labels):
                 api = self.poll({"Labels": labels}, code=code, event=code)
                 self.assertNotIn("DescribeIssue", [call.args[0] for call in api.call_args_list])
@@ -173,8 +207,18 @@ class RepositoryLabelsTests(unittest.TestCase):
         self.execute()
         self.assertEqual(self.runtime.calls[-1][0]["labels"], [WEB_LABEL])
         task = self.service.list_tasks()[0]
-        answer = Trigger("localhost", "localhost", task["questionId"], "local:" + target,
-                         "", "", "owner", "版本 1.12", task_id=target, reply_to=task["questionId"])
+        answer = Trigger(
+            "localhost",
+            "localhost",
+            task["questionId"],
+            "local:" + target,
+            "",
+            "",
+            "owner",
+            "版本 1.12",
+            task_id=target,
+            reply_to=task["questionId"],
+        )
         self.service.accept(answer)
         self.assertEqual(self.service.list_tasks()[0]["labels"], [WEB_LABEL])
         self.store.close()
@@ -192,8 +236,18 @@ class RepositoryLabelsTests(unittest.TestCase):
         self.assertEqual(self.service.accept(local), task_id)
         self.execute()
         task = self.service.list_tasks()[0]
-        answer = Trigger("localhost", "localhost", task["questionId"], "local:" + task_id,
-                         "", "", "owner", "1.12", task_id=task_id, reply_to=task["questionId"])
+        answer = Trigger(
+            "localhost",
+            "localhost",
+            task["questionId"],
+            "local:" + task_id,
+            "",
+            "",
+            "owner",
+            "1.12",
+            task_id=task_id,
+            reply_to=task["questionId"],
+        )
         self.service.accept(answer)
         with self.store.transaction() as db:
             row = db.execute("SELECT data FROM events WHERE event_id=?", (task["questionId"],)).fetchone()

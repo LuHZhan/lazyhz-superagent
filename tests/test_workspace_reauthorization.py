@@ -107,9 +107,17 @@ class WorkspaceReauthorization(unittest.TestCase):
         task = self.store.tasks()[0]
         self.assertEqual(task["repositories"][0]["worktreePath"], original_path)
         run = self.claim_tools()
-        result = self.tools.call(run.task, "workspace_apply_patch", {
-            "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after",
-        }, "patch-after-renewal")
+        result = self.tools.call(
+            run.task,
+            "workspace_apply_patch",
+            {
+                "repository_id": "api",
+                "path": "app.txt",
+                "old_text": "before",
+                "new_text": "after",
+            },
+            "patch-after-renewal",
+        )
         self.assertEqual(result["status"], "completed")
         self.executor.apply_patch.assert_called_once()
 

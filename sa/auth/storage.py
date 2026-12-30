@@ -37,8 +37,15 @@ def _dpapi(value: bytes, *, protect: bool) -> bytes:
     """
     crypt = ctypes.WinDLL("crypt32", use_last_error=True)
     fn = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
-    fn.argtypes = [ctypes.POINTER(_Blob), ctypes.c_void_p, ctypes.POINTER(_Blob),
-                   ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_Blob)]
+    fn.argtypes = [
+        ctypes.POINTER(_Blob),
+        ctypes.c_void_p,
+        ctypes.POINTER(_Blob),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_Blob),
+    ]
     fn.restype = wintypes.BOOL
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.LocalFree.argtypes = [ctypes.c_void_p]
@@ -75,13 +82,22 @@ def _windows_owner_acl(path: Path, *, directory: bool) -> None:
     kernel.LocalFree.restype = ctypes.c_void_p
     advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
     advapi.OpenProcessToken.restype = wintypes.BOOL
-    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
-                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
     advapi.GetTokenInformation.restype = wintypes.BOOL
     advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
     advapi.ConvertSidToStringSidW.restype = wintypes.BOOL
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+    ]
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
     advapi.SetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
     advapi.SetFileSecurityW.restype = wintypes.BOOL
@@ -195,9 +211,11 @@ class CredentialStore:
                     stream.seek(0)
                     if os.name == "nt":
                         import msvcrt
+
                         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     else:
                         import fcntl
+
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     acquired = True
                     break
@@ -214,9 +232,11 @@ class CredentialStore:
                     stream.seek(0)
                     if os.name == "nt":
                         import msvcrt
+
                         msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
                     else:
                         import fcntl
+
                         fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
                 stream.close()
             lock.release()

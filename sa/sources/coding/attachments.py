@@ -24,7 +24,7 @@ MAX_REFERENCES = 100
 _RESOURCE = re.compile(r"/api/project/([0-9]+)/files/([0-9]+)/(?:imagePreview|download)")
 _KM_IMAGE = re.compile(r"/api/km/v1/spaces/page/[0-9]+/blocks/[A-Za-z0-9_-]+/external/imagePreview")
 _COS = re.compile(r"coding-net-production-file-[0-9]+\.cos\.[a-z0-9-]+\.myqcloud\.com")
-_LINK = re.compile(r'''(!?)\[([^\]\n]*)\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^()]*\))+))(?:\s+["'][^\n]*?["'])?\s*\)''')
+_LINK = re.compile(r"""(!?)\[([^\]\n]*)\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^()]*\))+))(?:\s+["'][^\n]*?["'])?\s*\)""")
 _REFERENCE = re.compile(r"!\[([^\]\n]*)\]\[([^\]\n]*)\]")
 _DEFINITION = re.compile(r"(?m)^\s{0,3}\[([^\]\n]+)\]:\s*<?([^\s>]+)>?")
 
@@ -119,15 +119,24 @@ def discover_materials(description: str, comment: str = "") -> list[MaterialRefe
             if url in seen:
                 continue
             seen.add(url)
-            unique.append({"name": _name(name, kind), "sourceUrl": url,
-                           "kind": kind, "origin": origin, "ordinal": len(unique)})
+            unique.append(
+                {"name": _name(name, kind), "sourceUrl": url, "kind": kind, "origin": origin, "ordinal": len(unique)}
+            )
         image_count = sum(ref["kind"] == "image" for ref in unique)
         for reference in unique:
             reference["imageCount"] = image_count
             if len(result) == MAX_REFERENCES:
-                result.append({"name": "其余附件", "sourceUrl": "", "kind": "file",
-                               "origin": origin, "ordinal": len(unique), "imageCount": image_count,
-                               "error": "附件引用超过数量上限，未继续读取。"})
+                result.append(
+                    {
+                        "name": "其余附件",
+                        "sourceUrl": "",
+                        "kind": "file",
+                        "origin": origin,
+                        "ordinal": len(unique),
+                        "imageCount": image_count,
+                        "error": "附件引用超过数量上限，未继续读取。",
+                    }
+                )
                 return result
             result.append(reference)
     return result
@@ -151,7 +160,12 @@ def _url(value: object) -> SplitResult:
         raise MaterialError("附件地址无效，未下载。")
     try:
         parsed = urlsplit(value)
-        if parsed.username is not None or parsed.password is not None or parsed.fragment or parsed.port not in (None, 443):
+        if (
+            parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+            or parsed.port not in (None, 443)
+        ):
             raise ValueError
         return parsed
     except ValueError:
@@ -195,8 +209,9 @@ def _download_url(config: CodingConfig, reference: MaterialReference) -> str:
     """
     source = _url(reference.get("sourceUrl"))
     endpoint = _url(config.endpoint)
-    same_team = ((not source.scheme and not source.netloc and source.path.startswith("/"))
-                 or (source.scheme == "https" and source.hostname == endpoint.hostname))
+    same_team = (not source.scheme and not source.netloc and source.path.startswith("/")) or (
+        source.scheme == "https" and source.hostname == endpoint.hostname
+    )
     direct_cos = source.scheme == "https" and _COS.fullmatch(source.hostname or "")
     resource = _RESOURCE.fullmatch(source.path) if same_team else None
     km_image = _KM_IMAGE.fullmatch(source.path) if same_team else None

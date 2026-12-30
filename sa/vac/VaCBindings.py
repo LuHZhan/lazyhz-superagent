@@ -15,9 +15,15 @@ REQUIRED_TARGET_LINKS = {
     "open_item_and_return": "detail",
     "check_visibility": "container",
 }
-SUPPORTED_ACTIONS = READ_ACTIONS | GESTURE_COORDINATE_COUNTS.keys() | REQUIRED_TARGET_LINKS.keys() | {
-    "tap_element", "press_back",
-}
+SUPPORTED_ACTIONS = (
+    READ_ACTIONS
+    | GESTURE_COORDINATE_COUNTS.keys()
+    | REQUIRED_TARGET_LINKS.keys()
+    | {
+        "tap_element",
+        "press_back",
+    }
+)
 
 # 保留测试方案、Skill 配置和既有驱动使用的导入名称。
 READS = READ_ACTIONS
@@ -149,9 +155,7 @@ def _action_schemas(config: DeviceBindings) -> list[dict[str, object]]:
         fields: dict[str, object] = {"action": {"type": "string", "enum": [action]}}
         if action not in GESTURE_COORDINATE_COUNTS:
             required_link = REQUIRED_TARGET_LINKS.get(action)
-            allowed_targets = [
-                name for name, spec in targets.items() if required_link is None or required_link in spec
-            ]
+            allowed_targets = [name for name, spec in targets.items() if required_link is None or required_link in spec]
             if not allowed_targets:
                 continue
             fields["target"] = {"type": "string", "enum": allowed_targets}
@@ -162,9 +166,14 @@ def _action_schemas(config: DeviceBindings) -> list[dict[str, object]]:
                 "minItems": coordinate_count,
                 "maxItems": coordinate_count,
             }
-        step_schemas.append({
-            "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False,
-        })
+        step_schemas.append(
+            {
+                "type": "object",
+                "properties": fields,
+                "required": list(fields),
+                "additionalProperties": False,
+            }
+        )
     if not step_schemas:
         raise ValueError("VaC 没有绑定可执行的目标")
     return step_schemas
@@ -199,7 +208,10 @@ def device_schema(config: DeviceBindings) -> dict[str, object]:
         "additionalProperties": False,
         "properties": {
             "steps": {
-                "type": "array", "minItems": 1, "maxItems": STEP_LIMIT, "items": {"anyOf": step_schemas},
+                "type": "array",
+                "minItems": 1,
+                "maxItems": STEP_LIMIT,
+                "items": {"anyOf": step_schemas},
             },
             "expect": {
                 "type": "array",

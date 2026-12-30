@@ -40,6 +40,7 @@ class RepositoryPlanTests(unittest.TestCase):
 
     def factory(self, identity, tools):
         """每次只接收和修改本组仓库，尝试读取另一组时应被拒绝。"""
+
         def turn(task, text, session, record):
             record(identity.worker_id, "turn")
             context = json.loads(text)
@@ -55,8 +56,12 @@ class RepositoryPlanTests(unittest.TestCase):
                 ref = self.inputs[0]["coding_handoff"]["artifacts"][0]
                 with self.assertRaisesRegex(ValueError, "未授权"):
                     tools.call(task, "artifact_read", {"id": ref, "offset": 0}, "read")
-            tools.call(task, "test_write_tool", {"repository_id": key, "path": "tests/test.py",
-                                                  "content": "assert True\n"}, "write")
+            tools.call(
+                task,
+                "test_write_tool",
+                {"repository_id": key, "path": "tests/test.py", "content": "assert True\n"},
+                "write",
+            )
             result = tools.call(task, "test_exec", {"repository_id": key, "argv": ["pytest"]}, "exec")
             self.assertEqual([mount.repository_id for mount in self.executor.execute.call_args.args[2]], [key])
             output = harness.report(result["id"])
@@ -74,10 +79,12 @@ class RepositoryPlanTests(unittest.TestCase):
         shutil.copytree(self.path, path)
         self.service.workspaces.catalog = RepositoryCatalog({"demo": {"app": self.repo, "api": repo}})
         with self.store.transaction() as db:
-            db.execute("""INSERT INTO repository_requests(task_id,repo_id,status,config,reason,branch,worktree_path,
+            db.execute(
+                """INSERT INTO repository_requests(task_id,repo_id,status,config,reason,branch,worktree_path,
                           granted_access,granted_decision,workspace_kind,base_sha)
                           VALUES('task','api','ready',?,'修改',?,?,'write','approve','clone',?)""",
-                       (_config_identity(repo), harness.BRANCH, str(path), self.base))
+                (_config_identity(repo), harness.BRANCH, str(path), self.base),
+            )
         groups = []
         for key in ("api", "app"):
             self.engine.plans.save("demo", key, document(key), EMPTY)
@@ -95,7 +102,10 @@ class RepositoryPlanTests(unittest.TestCase):
         step = run["attempts"][-1]
         data = {"attemptId": step["id"], "evidence": "界面正常", "covered": ["AC-1"]}
         for result in ("pass", "fail"):
-            for fields, message in (({"covered": []}, "请选择实测项"), ({"evidence": " "}, "需要人工结论和实际验收依据")):
+            for fields, message in (
+                ({"covered": []}, "请选择实测项"),
+                ({"evidence": " "}, "需要人工结论和实际验收依据"),
+            ):
                 with self.assertRaisesRegex(ValueError, message):
                     self.engine.step_action("task", step["step_id"], "human-submit", data | {"result": result} | fields)
         waiting = self.engine.view("task")["run"]
@@ -134,10 +144,14 @@ class RepositoryPlanTests(unittest.TestCase):
         self.assertEqual(self.engine.view("task", failed["id"])["run"]["status"], "failed")
         events = self.service.trace.emit.call_args_list
         finished = [c.kwargs["data"] for c in events if c.args[0] == "verification.step.finished"]
-        self.assertEqual([(e["repositoryId"], e["status"]) for e in finished],
-                         [("api", "pass"), ("app", "failed_execution"), ("api", "pass"), ("app", "pass")])
-        self.assertEqual([c.kwargs["data"]["status"] for c in events if c.args[0] == "verification.run.finished"],
-                         ["failed", "verified"])
+        self.assertEqual(
+            [(e["repositoryId"], e["status"]) for e in finished],
+            [("api", "pass"), ("app", "failed_execution"), ("api", "pass"), ("app", "pass")],
+        )
+        self.assertEqual(
+            [c.kwargs["data"]["status"] for c in events if c.args[0] == "verification.run.finished"],
+            ["failed", "verified"],
+        )
 
     def test_grouped_execution(self):
         """两次补测分别推进各自版本，最终合并固定验收项覆盖。"""
@@ -154,11 +168,12 @@ class RepositoryPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "受测版本已变化"):
             self.engine.start("task", expected_commits={"api": self.head})
         self.engine.start("task", expected_commits=commits)
-        task, = self.service.list_tasks()
+        (task,) = self.service.list_tasks()
         self.assertEqual(task["projectId"], "demo")
         self.assertTrue(task["verificationActive"])
-        self.assertEqual(self.engine.plans.inventory()["lockedResources"]["environments"],
-                         {self.repo.environment: ["task"]})
+        self.assertEqual(
+            self.engine.plans.inventory()["lockedResources"]["environments"], {self.repo.environment: ["task"]}
+        )
         with self.assertRaisesRegex(ValueError, "锁定"):
             self.engine.select_plans("task", [], 1)
         first = self.run_step()
@@ -200,8 +215,10 @@ class RepositoryPlanTests(unittest.TestCase):
         """仅选择 App 也要核对任务的完整清单。描述中的仓库名不决定举证资格。"""
         _, app = self._select_pair()
         self.engine.select_plans("task", [app], 1)
-        criteria = [{"id": "AC-1", "description": "API 返回最新字段"},
-                    {"id": "AC-2", "description": "API 更新后，App 能显示最新状态"}]
+        criteria = [
+            {"id": "AC-1", "description": "API 返回最新字段"},
+            {"id": "AC-2", "description": "API 更新后，App 能显示最新状态"},
+        ]
         self.engine.confirm_criteria("task", criteria)
         self.engine.start("task", expected_commits={"app": self.head})
         run = self.run_step()
@@ -260,7 +277,7 @@ class RepositoryPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "选择只接受"):
             self.engine.select_plans("task", [group], 0)
         inventory = plans.inventory()
-        repo, = inventory["repositories"]
+        (repo,) = inventory["repositories"]
         self.assertEqual(set(inventory["rolePrompts"]), {"coding_test", "custom", "real_test"})
         self.assertIn("test_write_tool", inventory["rolePrompts"]["coding_test"])
         self.assertIn("编写 VaC 规则", inventory["rolePrompts"]["real_test"])
@@ -274,14 +291,22 @@ class RepositoryPlanTests(unittest.TestCase):
         config = plans.save("demo", "app", document("app"), EMPTY)
         doc = config["config"]
         doc["plans"]["device"] = {"name": "设备验证", "steps": ["code", "android"]}
-        node = {"name": "真机验证", "role": "real_test", "service": "metro", "device": "mumu",
-                "scheme": "reader", "package": "com.example.reader", "prompt": "验证弹层"}
+        node = {
+            "name": "真机验证",
+            "role": "real_test",
+            "service": "metro",
+            "device": "mumu",
+            "scheme": "reader",
+            "package": "com.example.reader",
+            "prompt": "验证弹层",
+        }
         doc["steps"]["android"] = node
         for skill in (None, "dialog", ""):
             if skill is not None:
                 node["skill"] = skill
-            config = plans.save_form({"project": "demo", "repository": "app",
-                                      "revision": config["revision"], "config": doc})
+            config = plans.save_form(
+                {"project": "demo", "repository": "app", "revision": config["revision"], "config": doc}
+            )
             self.assertEqual(config["config"]["steps"]["android"], node)
 
         self.engine.select_plans("task", [{"repository_id": "app", "plan_id": "device"}], 0)
@@ -296,13 +321,16 @@ class RepositoryPlanTests(unittest.TestCase):
 
         doc["steps"]["android"] = {"role": "custom", "skill": ""}
         with self.assertRaisesRegex(ValueError, "Skill"):
-            plans.save_form({"project": "demo", "repository": "app",
-                             "revision": config["revision"], "config": doc})
+            plans.save_form({"project": "demo", "repository": "app", "revision": config["revision"], "config": doc})
 
     def test_missing_skill_only_blocks_affected_plan_at_start(self):
         """缺少 Skill 时保留可修正的方案，禁止带着无效引用执行。"""
         plans = self.engine.plans
-        saved = plans.save("demo", "app", document("app") + """
+        saved = plans.save(
+            "demo",
+            "app",
+            document("app")
+            + """
 [plans.visual]
 name = "视觉验证"
 steps = ["code", "compare"]
@@ -310,7 +338,9 @@ steps = ["code", "compare"]
 name = "截图对比"
 role = "custom"
 skill = "diff"
-""", EMPTY)
+""",
+            EMPTY,
+        )
         self.assertEqual(saved["config"]["steps"]["compare"]["skill"], "diff")
         group = {"repository_id": "app", "plan_id": "visual"}
         self.engine.select_plans("task", [group], 0)

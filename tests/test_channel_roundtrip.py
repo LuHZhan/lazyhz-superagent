@@ -24,11 +24,16 @@ from tests.test_workbench import await_task, request
 
 def live_env(root: Path, auth_mode: str) -> dict[str, str]:
     return {
-        "SA_CODEX_BIN": sys.executable, "SA_CODEX_HOME": str(root / "codex-home"),
+        "SA_CODEX_BIN": sys.executable,
+        "SA_CODEX_HOME": str(root / "codex-home"),
         "SA_CODEX_AUTH_MODE": auth_mode,
-        "DEEPSEEK_API_KEY": "test-router", "CODING_TOKEN": "test-coding",
-        "CODING_ENDPOINT": "https://example.coding.net/open-api", "CODING_PROJECT": "novel",
-        "CODING_AUTHOR_ID": "7", "CODING_ASSIGNEE_IDS": "7,8", "CODING_CLOSED_STATUS_IDS": "3",
+        "DEEPSEEK_API_KEY": "test-router",
+        "CODING_TOKEN": "test-coding",
+        "CODING_ENDPOINT": "https://example.coding.net/open-api",
+        "CODING_PROJECT": "novel",
+        "CODING_AUTHOR_ID": "7",
+        "CODING_ASSIGNEE_IDS": "7,8",
+        "CODING_CLOSED_STATUS_IDS": "3",
     }
 
 
@@ -60,7 +65,8 @@ class ChannelRoundtrip(unittest.TestCase):
                     f'clone_path = {json.dumps(str(root / name))}\nremote_url = "private-{name}"\n'
                     'base_branch = "main"\n'
                     for name in ("other", "novel")
-                ), encoding="utf-8",
+                ),
+                encoding="utf-8",
             )
             app = Application("live", root / "data", live_env(root, "cli"), project_root=root)
             try:
@@ -73,10 +79,14 @@ class ChannelRoundtrip(unittest.TestCase):
             self.assertEqual(state["localProjects"], [])
             self.assertFalse(state["canCreateLocalTask"])
             self.assertEqual(state["inboxSources"], ["coding"])
-            self.assertEqual(state["codingProject"], {
-                "id": "novel", "description": "app：阅读器",
-                "repositories": [{"id": "app", "role": "移动端", "description": "阅读器"}],
-            })
+            self.assertEqual(
+                state["codingProject"],
+                {
+                    "id": "novel",
+                    "description": "app：阅读器",
+                    "repositories": [{"id": "app", "role": "移动端", "description": "阅读器"}],
+                },
+            )
             self.assertEqual(state["tasks"], [])
 
     def test_live_local_and_coding_tasks_keep_their_router_and_project(self):
@@ -86,27 +96,37 @@ class ChannelRoundtrip(unittest.TestCase):
             env = live_env(root, "cli")
             (root / ".sa").mkdir()
             (root / ".sa" / "environments.toml").write_text(
-                '[environments.default]\nimage = "python:3.13-slim"\nnetwork = "none"\n', encoding="utf-8")
-            (root / ".sa" / "repositories.toml").write_text("".join(
-                f'[projects.{project}.repositories.{repo}]\nrole = "前端"\ndescription = "{repo}"\n'
-                f'clone_path = {json.dumps(str(root / repo))}\nremote_url = "remote-{repo}"\nbase_branch = "main"\n'
-                for project, repo in (("novel", "app"), ("admin", "web"))
-            ), encoding="utf-8")
+                '[environments.default]\nimage = "python:3.13-slim"\nnetwork = "none"\n', encoding="utf-8"
+            )
+            (root / ".sa" / "repositories.toml").write_text(
+                "".join(
+                    f'[projects.{project}.repositories.{repo}]\nrole = "前端"\ndescription = "{repo}"\n'
+                    f'clone_path = {json.dumps(str(root / repo))}\nremote_url = "remote-{repo}"\nbase_branch = "main"\n'
+                    for project, repo in (("novel", "app"), ("admin", "web"))
+                ),
+                encoding="utf-8",
+            )
             local = {"eventId": "same", "project": "admin", "title": "BUG 21", "instruction": "检查本地列表"}
             with (
                 patch("sa.sources.coding.source.CodingSource.poll"),
                 patch("sa.sources.coding.source.CodingSource._issue_details", return_value=issue(21)) as issue_details,
                 patch("sa.execution.docker.DockerExecutor"),
                 patch("sa.app.CodexWorkerRuntime", side_effect=lambda *args, **kwargs: RecordingWorker()),
-                patch("sa.app.DeepSeekRouter.route_observed", side_effect=[
-                    RoutingDecision("clarify", None, "是否新建？"), RoutingDecision("new", None, "新建"),
-                ]) as deepseek,
+                patch(
+                    "sa.app.DeepSeekRouter.route_observed",
+                    side_effect=[
+                        RoutingDecision("clarify", None, "是否新建？"),
+                        RoutingDecision("new", None, "新建"),
+                    ],
+                ) as deepseek,
             ):
                 with live_workbench(root / "data", env) as server:
                     source = server.app.source
                     server.app.inputs.observe_issue(source.config.source_instance, "21", True, False)
-                    source.inbox.sync(source.config.source_instance, [
-                        {"issue": "21", "title": "BUG 21", "description": "读档失败", "labels": []}])
+                    source.inbox.sync(
+                        source.config.source_instance,
+                        [{"issue": "21", "title": "BUG 21", "description": "读档失败", "labels": []}],
+                    )
                     state = request(server, "/api/state")[1]
                     self.assertEqual([row["issue"] for row in state["codingDefects"]], ["21"])
                     self.assertEqual(state["inboxSources"], ["coding", "local"])
@@ -118,7 +138,9 @@ class ChannelRoundtrip(unittest.TestCase):
                     code, created = request(server, "/api/tasks", local)
                     self.assertEqual(code, 200, created)
                     first = await_task(server, "waiting", created["taskId"])
-                    self.assertEqual((first["source"], first["projectId"], first["issue"]), ("local", "admin", "LOCAL-same"))
+                    self.assertEqual(
+                        (first["source"], first["projectId"], first["issue"]), ("local", "admin", "LOCAL-same")
+                    )
                     self.assertEqual([r["id"] for r in first["repositoryCatalog"]], ["web"])
                     deepseek.assert_not_called()
                     path = "/api/coding/defects/21/approve"
@@ -152,7 +174,7 @@ class ChannelRoundtrip(unittest.TestCase):
                 self.assertTrue(all(not call.args[2] for call in deepseek.call_args_list))
 
     def test_coding_to_local_answer_across_restart(self):
-        for auth_mode in ('siwc', 'cli'):
+        for auth_mode in ("siwc", "cli"):
             with self.subTest(auth_mode=auth_mode):
                 self._roundtrip(auth_mode)
 
@@ -183,8 +205,14 @@ class ChannelRoundtrip(unittest.TestCase):
                         body = {"Response": {"Data": {"PageNumber": page, "TotalPage": 2, "List": rows[page]}}}
                     elif payload["Action"] == "DescribeIssue":
                         code = payload["IssueCode"]
-                        body = {"Response": {"Issue": {**issue(code, status=detail_status[code]),
-                                                        "Assignee": {"Id": 8 if code == 22 else 7}}}}
+                        body = {
+                            "Response": {
+                                "Issue": {
+                                    **issue(code, status=detail_status[code]),
+                                    "Assignee": {"Id": 8 if code == 22 else 7},
+                                }
+                            }
+                        }
                     else:
                         self.assertEqual(payload["Action"], "DescribeIssueCommentList")
                         code = payload["IssueCode"]
@@ -207,12 +235,16 @@ class ChannelRoundtrip(unittest.TestCase):
             root = Path(temp)
             env = live_env(root, auth_mode)
             auth = Mock()
-            auth.access.return_value = AccessGrant('test-access', 'oaiapp_test', 'test-owner', 1)
-            auth.status.return_value = {'authenticated': True, 'planAuthorized': True, 'authEpoch': 1}
-            provider = 'openai_chatgpt_plan' if auth_mode == 'siwc' else 'openai'
-            with (patch("http.client.HTTPSConnection", side_effect=https_peer),
-                  patch("sa.app.siwc_auth", return_value=auth),
-                  patch.object(CodexWorkerRuntime, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok", provider]) as turns):
+            auth.access.return_value = AccessGrant("test-access", "oaiapp_test", "test-owner", 1)
+            auth.status.return_value = {"authenticated": True, "planAuthorized": True, "authEpoch": 1}
+            provider = "openai_chatgpt_plan" if auth_mode == "siwc" else "openai"
+            with (
+                patch("http.client.HTTPSConnection", side_effect=https_peer),
+                patch("sa.app.siwc_auth", return_value=auth),
+                patch.object(
+                    CodexWorkerRuntime, "_argv", return_value=[sys.executable, "-u", "-c", PEER, "ok", provider]
+                ) as turns,
+            ):
                 with live_workbench(root / "data", env) as server:
                     until = time.monotonic() + 5
                     while server.app.last_scan is None and time.monotonic() < until:
@@ -236,7 +268,10 @@ class ChannelRoundtrip(unittest.TestCase):
                     self.assertEqual(server.app.store.tasks(), [])
                     path = "/api/coding/defects/21/approve"
                     self.assertEqual(request(server, path, {"instruction": "排查读档"})[0], 400)
-                    approval = {"instruction": defects["21"]["suggestedInstruction"], "draftId": defects["21"]["draftId"]}
+                    approval = {
+                        "instruction": defects["21"]["suggestedInstruction"],
+                        "draftId": defects["21"]["draftId"],
+                    }
                     self.assertEqual(request(server, path, approval, headers={"Origin": "https://example.org"})[0], 403)
                     for options in ({"workspaceKind": "other"}, {"workspaceKind": "worktree"}, {"mergeMode": "auto"}):
                         self.assertEqual(request(server, path, {**approval, **options})[0], 400)
@@ -264,10 +299,16 @@ class ChannelRoundtrip(unittest.TestCase):
                     self.assertEqual(len(replies), 2)
                     self.assertEqual(replies[0], issue(21)["Description"])
                     # 协议替身在续办时回显输入；现在发送含标签的最新上下文快照。
-                    self.assertEqual(json.loads(replies[1]), {
-                        "issue": "21", "title": "BUG 21", "description": issue(21)["Description"],
-                        "instruction": answer["text"], "labels": [],
-                    })
+                    self.assertEqual(
+                        json.loads(replies[1]),
+                        {
+                            "issue": "21",
+                            "title": "BUG 21",
+                            "description": issue(21)["Description"],
+                            "instruction": answer["text"],
+                            "labels": [],
+                        },
+                    )
                     self.assertTrue(done["canFollowUp"])
                     follow_path = f"/api/tasks/{done['id']}/follow-up"
                     follow = {"text": "继续检查读档失败原因", "eventId": "acceptance-follow-up"}

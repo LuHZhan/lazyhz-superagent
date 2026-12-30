@@ -117,10 +117,20 @@ def runtime_settings(env: Mapping[str, str], project_root: Path) -> dict[str, st
     Returns:
         合并后的配置副本，不修改进程环境。
     """
-    names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
-             "SA_CODEX_REASONING_EFFORT",
-             "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
-             "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
+    names = (
+        "SA_CODEX_BIN",
+        "SA_CODEX_HOME",
+        "SA_CODEX_AUTH_MODE",
+        "SA_CODEX_MODEL",
+        "SA_CODEX_REASONING_EFFORT",
+        "SA_TRACE_ENABLED",
+        "SA_CODEX_ROLLOUT_TRACE",
+        "DEEPSEEK_API_KEY",
+        "SA_DEEPSEEK_MODEL",
+        "SA_WORKSPACE_EXECUTION",
+        "SA_DOCKER_BIN",
+        "SA_WORKTREE_ENABLED",
+    )
     settings = dict(env)
     settings.update({key: value for key, value in project_values(env, project_root, *names).items() if value})
     if settings.get("SA_CODEX_HOME"):
@@ -135,6 +145,7 @@ def siwc_auth() -> "SiwcAuth":
         当前系统用户的认证客户端。
     """
     from .auth import SiwcAuth
+
     return SiwcAuth(state_root() / "auth-siwc")
 
 
@@ -188,7 +199,12 @@ class WorkbenchSnapshot(WorkerTypeState):
 
 class Application:
     def __init__(
-        self, mode: str, directory: Path, env: Mapping[str, str], *, project_root: Path | None = None,
+        self,
+        mode: str,
+        directory: Path,
+        env: Mapping[str, str],
+        *,
+        project_root: Path | None = None,
     ) -> None:
         """按工作模式装配任务服务，初始化失败时关闭已创建的执行器和存储。
 
@@ -209,10 +225,15 @@ class Application:
         self._worker_types_path = project_root / ".sa" / "workers.toml"
         self._reload_lock = threading.Lock()
         self._directory = directory.resolve()
-        self._protected_homes = {self._directory / "worker", state_root() / "codex-home",
-                                 state_root() / "codex-home-siwc", state_root() / "auth-siwc"}
-        self._protected_homes.update(Path(env[key]).resolve() for key in ("SA_CODEX_HOME", "CODEX_HOME")
-                                     if env.get(key))
+        self._protected_homes = {
+            self._directory / "worker",
+            state_root() / "codex-home",
+            state_root() / "codex-home-siwc",
+            state_root() / "auth-siwc",
+        }
+        self._protected_homes.update(
+            Path(env[key]).resolve() for key in ("SA_CODEX_HOME", "CODEX_HOME") if env.get(key)
+        )
         self._trace_rollout_enabled = env.get("SA_CODEX_ROLLOUT_TRACE", "0").lower() in ("1", "true", "yes")
         self._codex_error: str | None = None
         catalog = RepositoryCatalog.load(project_root / ".sa" / "repositories.toml")
@@ -237,16 +258,19 @@ class Application:
                 self._worker_types = self._configure_worker_types(self._worker_types)
             router = self._build_router(env)
             self.workers = Workers(self._create_runtime, ensure_active=self._ensure_binding)
-            self.service = TaskService(self.store, router, self.workers, catalog, trace=self.trace,
-                                       get_worker_types=self._get_worker_types)
+            self.service = TaskService(
+                self.store, router, self.workers, catalog, trace=self.trace, get_worker_types=self._get_worker_types
+            )
             if mode == "live":
                 self.service.routers_by_source["local"] = LocalRouter()
             if execution == "docker":
                 self._configure_workspace(directory, environment_file, env)
 
             from .verification.engine import Verification
-            self.service.verification = Verification(self.service, project_root / ".sa" / "verification-skills",
-                                                     self.workspace_tools)
+
+            self.service.verification = Verification(
+                self.service, project_root / ".sa" / "verification-skills", self.workspace_tools
+            )
             self.scheduler = Scheduler(self.service)
             self.inputs = SourcePipeline(self.service)
             self._configure_sources(env, project_root, projects)
@@ -275,12 +299,16 @@ class Application:
         if self.mode == "worker":
             return LocalRouter()
         return DeepSeekRouter(
-            env["DEEPSEEK_API_KEY"], env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash",
+            env["DEEPSEEK_API_KEY"],
+            env.get("SA_DEEPSEEK_MODEL") or "deepseek-flash",
             thinking_enabled=self.store.router_thinking_enabled,
         )
 
     def _configure_sources(
-        self, env: Mapping[str, str], project_root: Path, projects: list[LocalProject],
+        self,
+        env: Mapping[str, str],
+        project_root: Path,
+        projects: list[LocalProject],
     ) -> None:
         """绑定信源、项目范围和附件读取器，保留未启用 Docker 时的 CODING 项目。
 
@@ -292,7 +320,11 @@ class Application:
         self.source = None
         if self.mode == "live":
             self.source = CodingSource.from_env(
-                env, self.store, self.inputs, project_root=project_root, inbox=DefectInbox(self.store),
+                env,
+                self.store,
+                self.inputs,
+                project_root=project_root,
+                inbox=DefectInbox(self.store),
             )
         workspaces = self.service.workspaces
         for project in self.local_projects:
@@ -333,13 +365,23 @@ class Application:
         else:
             self.auth_mode = auth_mode(env)
             self.auth = siwc_auth() if self.auth_mode == "siwc" else None
-            self._codex = WorkerType("codex", "Codex", "codex", binary, home=home,
-                                     account_ref=self.auth_mode, model=env.get("SA_CODEX_MODEL") or None,
-                                     reasoning_effort=env.get("SA_CODEX_REASONING_EFFORT", "").strip() or None)
+            self._codex = WorkerType(
+                "codex",
+                "Codex",
+                "codex",
+                binary,
+                home=home,
+                account_ref=self.auth_mode,
+                model=env.get("SA_CODEX_MODEL") or None,
+                reasoning_effort=env.get("SA_CODEX_REASONING_EFFORT", "").strip() or None,
+            )
             self._protected_homes.add(home)
 
     def _configure_workspace(
-        self, directory: Path, environment_file: Path, env: Mapping[str, str],
+        self,
+        directory: Path,
+        environment_file: Path,
+        env: Mapping[str, str],
     ) -> None:
         """装配 Docker 执行器并将按任务授权的工作区工具绑定到 Worker 注册表。
 
@@ -354,18 +396,30 @@ class Application:
 
         environments = EnvironmentCatalog.load(environment_file)
         self.workspace_executor = DockerExecutor(
-            directory / "containers", environments, docker_bin=env.get("SA_DOCKER_BIN") or "docker",
+            directory / "containers",
+            environments,
+            docker_bin=env.get("SA_DOCKER_BIN") or "docker",
         )
         self.service.workspaces.clone_root = directory / "workspaces"
         self.workspace_tools = WorkspaceTools(
-            self.service.workspaces, self.workspace_executor, trace=self.trace,
+            self.service.workspaces,
+            self.workspace_executor,
+            trace=self.trace,
             worktree_enabled=env.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes"),
         )
         self.workers.tools = self.workspace_tools
 
-    def create_local_task(self, *, event_id: str, project: str, title: str,
-                          instruction: str, description: str = "", criteria_draft: str = "",
-                          worker_type_id: str | None = None) -> str:
+    def create_local_task(
+        self,
+        *,
+        event_id: str,
+        project: str,
+        title: str,
+        instruction: str,
+        description: str = "",
+        criteria_draft: str = "",
+        worker_type_id: str | None = None,
+    ) -> str:
         """在当前工作台创建本地任务，项目由本机登记表限定。
 
         Args:
@@ -384,10 +438,19 @@ class Application:
             raise ValueError("本地新建任务需要启用 Docker 工作区")
         if project not in {item["id"] for item in self.local_projects}:
             raise ValueError("请从当前后台配置的仓库项目中选择")
-        trigger = Trigger(source="local", source_instance="local:" + project, event_id=event_id,
-                          thread_id="local:" + event_id, issue="LOCAL-" + event_id,
-                          title=title, actor_id="owner", content=instruction, description=description,
-                          criteria_draft=criteria_draft, worker_type_id=worker_type_id)
+        trigger = Trigger(
+            source="local",
+            source_instance="local:" + project,
+            event_id=event_id,
+            thread_id="local:" + event_id,
+            issue="LOCAL-" + event_id,
+            title=title,
+            actor_id="owner",
+            content=instruction,
+            description=description,
+            criteria_draft=criteria_draft,
+            worker_type_id=worker_type_id,
+        )
         task_id = self.inputs.accept(trigger)
         self.scheduler.wake()
         return task_id
@@ -456,15 +519,27 @@ class Application:
         key = hashlib.sha256(identity.worker_id.encode()).hexdigest()
         workspace = self._directory / "worker" / key
         if selected.runtime == "acp":
-            return ACPWorkerRuntime(selected, workspace, tools, journal=DeliveryJournal(self.store, identity),
-                                    ensure_active=lambda: self._ensure_binding(identity))
+            return ACPWorkerRuntime(
+                selected,
+                workspace,
+                tools,
+                journal=DeliveryJournal(self.store, identity),
+                ensure_active=lambda: self._ensure_binding(identity),
+            )
         if selected.runtime != "codex" or selected.command is None or selected.home is None:
             raise BackendError("Worker 运行时缺少有效配置")
         trace_rollout_enabled = self.trace.enabled and self._trace_rollout_enabled
-        return CodexWorkerRuntime(str(selected.command), selected.home, workspace, tools,
-                                  auth=self.auth, model=selected.model, trace=self.trace,
-                                  reasoning_effort=selected.reasoning_effort,
-                                  rollout_root=self._directory / "trace" / "codex-rollouts" / key if trace_rollout_enabled else None)
+        return CodexWorkerRuntime(
+            str(selected.command),
+            selected.home,
+            workspace,
+            tools,
+            auth=self.auth,
+            model=selected.model,
+            trace=self.trace,
+            reasoning_effort=selected.reasoning_effort,
+            rollout_root=self._directory / "trace" / "codex-rollouts" / key if trace_rollout_enabled else None,
+        )
 
     def _get_authentication(self) -> AuthenticationState:
         """读取本机授权摘要，不启动 Worker 或请求远端。"""
@@ -473,8 +548,13 @@ class Application:
             try:
                 status = self.auth.status()
                 # 后续即使认证客户端新增字段，也不能将凭据或原始响应传给浏览器。
-                authentication.update({key: status[key] for key in
-                    ("authenticated", "planAuthorized", "suspended", "reason", "email") if key in status})
+                authentication.update(
+                    {
+                        key: status[key]
+                        for key in ("authenticated", "planAuthorized", "suspended", "reason", "email")
+                        if key in status
+                    }
+                )
             except (RuntimeError, OSError, ValueError):
                 authentication.update(authenticated=False, suspended=True, reason="credential_store_error")
             authentication["restartRequired"] = self.workers.auth_restart_required
@@ -508,27 +588,36 @@ class Application:
             task.pop("workerConfigId", None)
             if not task["workerTypeName"]:
                 task["workerTypeName"] = names.get(task["workerTypeId"], task["workerTypeId"])
-        defects = (self.source.inbox.snapshot(self.source.config.source_instance)
-                   if self.source and self.source.inbox else None)
+        defects = (
+            self.source.inbox.snapshot(self.source.config.source_instance)
+            if self.source and self.source.inbox
+            else None
+        )
         inbox_sources = ["coding"] if defects is not None else []
         if self.mode == "worker" or self.local_projects:
             inbox_sources.append("local")
         elif self.mode == "demo":
             inbox_sources.append("demo")
-        return {"runtime": "python", "mode": self.mode, "codingDefects": defects,
-                "inboxSources": inbox_sources,
-                "routerThinking": self.store.router_thinking_enabled() if self.mode == "live" else None,
-                "worktreeAvailable": bool(self.workspace_tools and self.workspace_tools.worktree_enabled),
-                "source": " · ".join({"coding": "CODING", "local": "localhost", "demo": "演示"}[s]
-                                    for s in inbox_sources) or "未配置",
-                "canCreateLocalTask": bool(self.local_projects),
-                "localProjects": self.local_projects,
-                "codingProject": self.coding_project,
-                "sourceError": self.source_error, "lastScan": self.last_scan,
-                "authentication": authentication,
-                **worker_types,
-                "trace": self.trace.health(),
-                "workspaceExecution": "docker" if self.workspace_tools else "disabled", "tasks": tasks}
+        return {
+            "runtime": "python",
+            "mode": self.mode,
+            "codingDefects": defects,
+            "inboxSources": inbox_sources,
+            "routerThinking": self.store.router_thinking_enabled() if self.mode == "live" else None,
+            "worktreeAvailable": bool(self.workspace_tools and self.workspace_tools.worktree_enabled),
+            "source": " · ".join({"coding": "CODING", "local": "localhost", "demo": "演示"}[s] for s in inbox_sources)
+            or "未配置",
+            "canCreateLocalTask": bool(self.local_projects),
+            "localProjects": self.local_projects,
+            "codingProject": self.coding_project,
+            "sourceError": self.source_error,
+            "lastScan": self.last_scan,
+            "authentication": authentication,
+            **worker_types,
+            "trace": self.trace.health(),
+            "workspaceExecution": "docker" if self.workspace_tools else "disabled",
+            "tasks": tasks,
+        }
 
     def close(self) -> None:
         """停止新任务和信源轮询，再依次回收 Worker、执行环境、调度器与持久化资源。"""

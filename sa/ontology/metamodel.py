@@ -23,7 +23,11 @@ def valid_text(value: object, limit: int = 500) -> bool:
 
 
 def ground_graph(
-    proposal: dict, external: set[str], bind: Callable[[dict, str], dict], *, typed: bool,
+    proposal: dict,
+    external: set[str],
+    bind: Callable[[dict, str], dict],
+    *,
+    typed: bool,
 ) -> dict:
     """核对候选中的术语、关系、约束和来源，层间引用只允许从下层指向上层。
 
@@ -41,15 +45,21 @@ def ground_graph(
     """
     limits = TEMPLATE["limits"]
     terms = proposal.get("terms")
-    if (not isinstance(terms, dict) or not 1 <= len(terms) <= limits["terms"]
-            or not all(isinstance(k, str) and NAME.fullmatch(k) for k in terms)):
+    if (
+        not isinstance(terms, dict)
+        or not 1 <= len(terms) <= limits["terms"]
+        or not all(isinstance(k, str) and NAME.fullmatch(k) for k in terms)
+    ):
         raise ValueError("需要 1–128 个具有有效标识的术语")
     fields = {"definition", "sources", "kind"} if typed else {"definition", "sources"}
     result = {"terms": {}}
     for name, term in terms.items():
-        if (not isinstance(term, dict) or term.keys() != fields
-                or not valid_text(term["definition"], limits["text"])
-                or (typed and term["kind"] not in PROJECT_KINDS)):
+        if (
+            not isinstance(term, dict)
+            or term.keys() != fields
+            or not valid_text(term["definition"], limits["text"])
+            or (typed and term["kind"] not in PROJECT_KINDS)
+        ):
             raise ValueError(f"{name} 的术语字段、定义或种类无效")
         result["terms"][name] = bind(term, name)
     for group, keys in (("relations", {"from", "to", "type", "sources"}), ("constraints", {"term", "rule", "sources"})):
@@ -58,8 +68,11 @@ def ground_graph(
             raise ValueError(f"{group} 必须是最多 256 项的数组")
         result[group] = []
         for item in items:
-            if (not isinstance(item, dict) or item.keys() != keys
-                    or not all(valid_text(item[f], limits["text"]) for f in keys - {"sources"})):
+            if (
+                not isinstance(item, dict)
+                or item.keys() != keys
+                or not all(valid_text(item[f], limits["text"]) for f in keys - {"sources"})
+            ):
                 raise ValueError(f"{group} 字段无效")
             key = item.get("term", item.get("from"))
             if key not in terms or ("to" in item and item["to"] not in terms and item["to"] not in external):

@@ -22,8 +22,12 @@ def _protocol_error(client: MCP, method: str, **params: object) -> int:
 class MCPBridgeTest(unittest.TestCase):
     def setUp(self) -> None:
         self.task = {
-            "id": "task", "workerId": "worker", "assignmentId": "assignment",
-            "runId": "run", "workerTypeId": "test-agent", "workerConfigId": "config",
+            "id": "task",
+            "workerId": "worker",
+            "assignmentId": "assignment",
+            "runId": "run",
+            "workerTypeId": "test-agent",
+            "workerConfigId": "config",
         }
         self.host = Mock()
         self.host.definitions.return_value = [
@@ -94,10 +98,15 @@ class MCPBridgeTest(unittest.TestCase):
     def test_only_one_valid_submission_can_be_proposed(self) -> None:
         with TurnTools(self.task, self.tools, on_submit=self.submit) as bridge, connect(bridge.server) as client:
             bridge.activate("session")
-            for number, invalid in enumerate((
-                {"kind": "result", "text": " "}, {"kind": "result", "text": "完成", "repository_id": "web"},
-                {"kind": "repository_request", "text": "申请"}, {"kind": "unknown", "text": "完成"},
-            ), start=3):
+            for number, invalid in enumerate(
+                (
+                    {"kind": "result", "text": " "},
+                    {"kind": "result", "text": "完成", "repository_id": "web"},
+                    {"kind": "repository_request", "text": "申请"},
+                    {"kind": "unknown", "text": "完成"},
+                ),
+                start=3,
+            ):
                 client.call(number, "sa_submit", invalid, denied=True)
             self.submit.assert_not_called()
             args = {"kind": "repository_request", "repository_id": "web", "text": "只读排查", "access": "read"}
@@ -115,7 +124,10 @@ class MCPBridgeTest(unittest.TestCase):
             "repositories": [{"id": "web", "role": "frontend", "description": "测试"}],
             "current": [{"repository_id": "web", "read": "allow", "write": "ask"}],
         }
-        with TurnTools(self.task, self.tools, context, on_submit=self.submit) as bridge, connect(bridge.server) as client:
+        with (
+            TurnTools(self.task, self.tools, context, on_submit=self.submit) as bridge,
+            connect(bridge.server) as client,
+        ):
             self.assertEqual(list(client.tools), ["sa_submit"])
             bridge.activate("permission-session")
             self.assertEqual(_protocol_error(client, "tools/call", name="workspace_list"), -32602)
@@ -147,7 +159,10 @@ class MCPBridgeTest(unittest.TestCase):
 
     def test_verification_images_and_fatal_tools(self) -> None:
         self.host.call.return_value = {"image": b"png", "note": "截图"}
-        with TurnTools(self.task | {"verificationPrompt": "验证"}, self.tools) as bridge, connect(bridge.server) as client:
+        with (
+            TurnTools(self.task | {"verificationPrompt": "验证"}, self.tools) as bridge,
+            connect(bridge.server) as client,
+        ):
             bridge.activate("verify")
             client.call(3, "sa_submit", {"kind": "question", "text": "越权"}, denied=True)
             response = client.request(4, "tools/call", {"name": "device_screenshot", "arguments": {}})
@@ -159,8 +174,12 @@ class MCPBridgeTest(unittest.TestCase):
             self.assertIsInstance(bridge.failure, FatalToolError)
 
     def test_two_clients_cannot_duplicate_or_overwrite_a_large_response(self) -> None:
-        with (TurnTools(self.task, self.tools) as bridge, connect(bridge.server) as first,
-              connect(bridge.server) as second, ThreadPoolExecutor(max_workers=2) as executor):
+        with (
+            TurnTools(self.task, self.tools) as bridge,
+            connect(bridge.server) as first,
+            connect(bridge.server) as second,
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
             bridge.activate("session")
             calls = [executor.submit(client.call, 3, "workspace_list", {}) for client in (first, second)]
             self.assertEqual(calls[0].result(), calls[1].result())
@@ -180,8 +199,11 @@ class MCPBridgeTest(unittest.TestCase):
             raise WorkerToolDeferred(WorkerOutput("repository_request", "迟到申请", "web"))
 
         self.host.call.side_effect = delayed
-        with (TurnTools(self.task, self.tools, on_submit=self.submit) as bridge, connect(bridge.server) as client,
-              ThreadPoolExecutor(max_workers=1) as executor):
+        with (
+            TurnTools(self.task, self.tools, on_submit=self.submit) as bridge,
+            connect(bridge.server) as client,
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
             bridge.activate("session")
             pending = executor.submit(client.call, 3, "workspace_request", {}, denied=True)
             self.assertTrue(entered.wait(timeout=3))

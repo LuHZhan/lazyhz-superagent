@@ -40,7 +40,10 @@ class VersionCatalog:
         self._verified: dict[str, Definition] = {}
 
     def review(
-        self, name: str, definition: Definition, source_commit: str,
+        self,
+        name: str,
+        definition: Definition,
+        source_commit: str,
         read_digests: Callable[[list[str]], dict[str, str]],
     ) -> list[str]:
         """复核同一版本的全部来源。重新复核时立即撤销此前的可用状态。

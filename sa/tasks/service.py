@@ -31,9 +31,16 @@ from .workspaces import PREPARE, TaskWorkspaces
 
 
 class TaskService:
-    def __init__(self, store: Store, router: Router, workers: Workers,
-                 repositories: RepositoryCatalog | None = None, *, trace: TraceSink | None = None,
-                 get_worker_types: Callable[[], WorkerTypeCatalog] = WorkerTypeCatalog.codex) -> None:
+    def __init__(
+        self,
+        store: Store,
+        router: Router,
+        workers: Workers,
+        repositories: RepositoryCatalog | None = None,
+        *,
+        trace: TraceSink | None = None,
+        get_worker_types: Callable[[], WorkerTypeCatalog] = WorkerTypeCatalog.codex,
+    ) -> None:
         """装配任务受理、权限、材料和投递依赖，路由线程由调度器启动。
 
         Args:
@@ -113,8 +120,9 @@ class TaskService:
             before = WorkspaceDAO.get_request_decision(db, task_id, question)
             self.workspaces.decide(db, task_id, question, decision)
         if before != decision:
-            trace_emit_safe(self.trace, "permission.decision", task_id=task_id,
-                      data={"questionId": question, "decision": decision})
+            trace_emit_safe(
+                self.trace, "permission.decision", task_id=task_id, data={"questionId": question, "decision": decision}
+            )
             self.trace_timing.observe(self.store, self.trace, task_id, reason="repository_decision")
 
     def accept(self, trigger: Trigger, *, editing: object = None, uploads: list[LocalImage] | None = None) -> str:
@@ -131,7 +139,9 @@ class TaskService:
         Raises:
             ValueError: 事件无效或相同标识对应不同内容。
         """
-        intake = TaskIntake(self.store, self.materials, self.get_worker_types, self.route_ready, self.trace_timing, self.trace)
+        intake = TaskIntake(
+            self.store, self.materials, self.get_worker_types, self.route_ready, self.trace_timing, self.trace
+        )
         return intake.accept(trigger, editing=editing, uploads=uploads)
 
     def route_next(self) -> bool:
@@ -141,7 +151,12 @@ class TaskService:
             本轮是否处理了待分派的任务。
         """
         dispatcher = TaskDispatcher(
-            self.store, self.router, self.routers_by_source, self.get_worker_types, self.trace_timing, self.trace,
+            self.store,
+            self.router,
+            self.routers_by_source,
+            self.get_worker_types,
+            self.trace_timing,
+            self.trace,
         )
         return dispatcher.route_next()
 
@@ -234,8 +249,14 @@ class TaskService:
             TaskDAO.start_run(db, task["id"], run_id)
             EventDAO.start_run(db, event["source_instance"], event["event_id"], run_id)
             run = Run(run_id, task, Trigger(**json.loads(event["data"])), event["worker_input"])
-        self.trace_timing.claimed(self.trace, task["id"], run_id, phase="work",
-                            source_instance=event["source_instance"], event_id=event["event_id"])
+        self.trace_timing.claimed(
+            self.trace,
+            task["id"],
+            run_id,
+            phase="work",
+            source_instance=event["source_instance"],
+            event_id=event["event_id"],
+        )
         self.trace_timing.observe(self.store, self.trace, task["id"], reason="claimed")
         return run
 

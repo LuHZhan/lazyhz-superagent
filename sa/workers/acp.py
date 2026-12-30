@@ -81,6 +81,7 @@ def probe_acp(worker_type: WorkerType, workspace: Path, *, timeout: float = 15) 
     Raises:
         BackendError: 启动、握手失败或会话无法恢复。
     """
+
     async def check() -> None:
         async with connect(worker_type, workspace) as client:
             await asyncio.wait_for(client.initialize(), timeout)
@@ -96,9 +97,18 @@ def probe_acp(worker_type: WorkerType, workspace: Path, *, timeout: float = 15) 
 class ACPWorkerRuntime:
     """每回合重连原生会话，使用本轮独占的工具入口，禁止将回放当成新输出。"""
 
-    def __init__(self, worker_type: WorkerType, workspace: Path, tools: WorkerTools | None = None, *,
-                 journal: DeliveryJournal | None = None, ensure_active: Callable[[], None] | None = None,
-                 timeout: float = 300, setup_timeout: float = 30, cancel_timeout: float = 5) -> None:
+    def __init__(
+        self,
+        worker_type: WorkerType,
+        workspace: Path,
+        tools: WorkerTools | None = None,
+        *,
+        journal: DeliveryJournal | None = None,
+        ensure_active: Callable[[], None] | None = None,
+        timeout: float = 300,
+        setup_timeout: float = 30,
+        cancel_timeout: float = 5,
+    ) -> None:
         self.worker_type = worker_type
         self.workspace = workspace
         self.tools = tools
@@ -120,8 +130,9 @@ class ACPWorkerRuntime:
         if self._ensure_active is not None:
             self._ensure_active()
 
-    def run_turn(self, task: dict[str, object], text: str, session_id: str | None,
-                 save_session: SessionRecorder) -> WorkerOutput:
+    def run_turn(
+        self, task: dict[str, object], text: str, session_id: str | None, save_session: SessionRecorder
+    ) -> WorkerOutput:
         """使用原生会话执行任务，验证任务沿用独立指令和工具范围。"""
         instructions = task.get("verificationPrompt") or _WORK
         if not isinstance(instructions, str):
@@ -132,8 +143,9 @@ class ACPWorkerRuntime:
             raise DeliveryUncertain("ACP 未提交有效的工作结果")
         return result
 
-    def interpret_permissions(self, task: dict[str, object], context: dict[str, object],
-                              save_session: SessionRecorder) -> dict[str, object]:
+    def interpret_permissions(
+        self, task: dict[str, object], context: dict[str, object], save_session: SessionRecorder
+    ) -> dict[str, object]:
         """使用全新的权限会话，只提供本人消息、目录、当前权限及结果提交工具。"""
         identity = {key: task[key] for key in ("id", "workerId", "assignmentId")}
         instructions = PERMISSION_INSTRUCTIONS + "\n仅通过 sa_submit 提交上述 JSON，禁止使用其他工具。"
@@ -166,8 +178,9 @@ class ACPWorkerRuntime:
             with self._lifecycle:
                 self._opening = None
 
-    async def _prompt(self, client: ACPClient, session: str, bridge: TurnTools,
-                      blocks: list[dict[str, str]]) -> dict[str, object]:
+    async def _prompt(
+        self, client: ACPClient, session: str, bridge: TurnTools, blocks: list[dict[str, str]]
+    ) -> dict[str, object]:
         """同时等待 prompt 终态和本轮停止条件，先关闭工具再发取消通知。"""
         pending = asyncio.create_task(client.prompt(session, blocks))
         deadline = asyncio.get_running_loop().time() + self._timeout
@@ -235,8 +248,9 @@ class ACPWorkerRuntime:
                     turn.save_session(session)
                     if self._journal is not None and not turn.task.get("verificationPrompt"):
                         run_id = turn.task.get("runId")
-                        delivery = self._journal.begin(session, run_id=run_id if isinstance(run_id, str) else None,
-                                                       permission=turn.permission)
+                        delivery = self._journal.begin(
+                            session, run_id=run_id if isinstance(run_id, str) else None, permission=turn.permission
+                        )
                     bridge.activate(session)
                     sent = True
                     response = await self._prompt(client, session, bridge, blocks)

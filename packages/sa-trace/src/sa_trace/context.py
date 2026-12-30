@@ -35,8 +35,11 @@ def _tool_result(content: object) -> str:
             continue
         result = item.get("result", item)
         if isinstance(result, dict):
-            fields = {k: result[k] for k in ("path", "error", "exitCode", "changed", "truncated")
-                      if isinstance(result.get(k), (str, int, bool))}
+            fields = {
+                k: result[k]
+                for k in ("path", "error", "exitCode", "changed", "truncated")
+                if isinstance(result.get(k), (str, int, bool))
+            }
             if isinstance(item.get("status"), str):
                 fields["status"] = item["status"]
             if fields:
@@ -55,9 +58,13 @@ def _excerpt(item: dict) -> str:
     """
     kind = item.get("type")
     if kind == "additional_tools" and isinstance(item.get("tools"), list):
-        return ", ".join(tool["name"] for group in item["tools"] if isinstance(group, dict)
-                         and isinstance(group.get("tools"), list) for tool in group["tools"]
-                         if isinstance(tool, dict) and isinstance(tool.get("name"), str))
+        return ", ".join(
+            tool["name"]
+            for group in item["tools"]
+            if isinstance(group, dict) and isinstance(group.get("tools"), list)
+            for tool in group["tools"]
+            if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+        )
     if kind in ("custom_tool_call_output", "function_call_output"):
         return _tool_result(item.get("output"))
     if kind in ("custom_tool_call", "function_call"):
@@ -67,15 +74,27 @@ def _excerpt(item: dict) -> str:
     parts = item.get("content")
     if kind != "message" or not isinstance(parts, list):
         return ""
-    texts = [part["text"] for part in parts if isinstance(part, dict)
-             and part.get("type") in ("input_text", "output_text") and isinstance(part.get("text"), str)]
+    texts = [
+        part["text"]
+        for part in parts
+        if isinstance(part, dict)
+        and part.get("type") in ("input_text", "output_text")
+        and isinstance(part.get("text"), str)
+    ]
     if item.get("role") == "assistant":
         return "\n".join(texts)
     if item.get("role") == "developer":
         # 仅展示 SA 自有角色指令，其他运行时注入的上下文保留结构。
-        return "\n".join(t for t in texts if t.startswith((
-            "你是 LazyHz SuperAgent 的 Worker，", "你是当前 Task 的 Worker，正在进行独立的权限意图解析步骤。",
-        )))
+        return "\n".join(
+            t
+            for t in texts
+            if t.startswith(
+                (
+                    "你是 LazyHz SuperAgent 的 Worker，",
+                    "你是当前 Task 的 Worker，正在进行独立的权限意图解析步骤。",
+                )
+            )
+        )
     if item.get("role") == "user":
         if len(texts) == 1 and not texts[0].lstrip().startswith(("{", "[", "<", "#")):
             return texts[0]
@@ -85,11 +104,17 @@ def _excerpt(item: dict) -> str:
             except (ValueError, RecursionError):
                 continue
             if isinstance(data, dict):
-                fields = {key: data[key] for key in ("issue", "title", "instruction", "taskInstruction")
-                          if isinstance(data.get(key), (str, int))}
+                fields = {
+                    key: data[key]
+                    for key in ("issue", "title", "instruction", "taskInstruction")
+                    if isinstance(data.get(key), (str, int))
+                }
                 if isinstance(data.get("messages"), list):
-                    fields["messages"] = [m["text"] for m in data["messages"][:8]
-                                          if isinstance(m, dict) and isinstance(m.get("text"), str)]
+                    fields["messages"] = [
+                        m["text"]
+                        for m in data["messages"][:8]
+                        if isinstance(m, dict) and isinstance(m.get("text"), str)
+                    ]
                 if fields:
                     return json.dumps(fields, ensure_ascii=False, indent=2)
     return ""
@@ -116,10 +141,13 @@ def build_preview(request: dict) -> dict | None:
         body = re.sub(r'(?i)(?:data:image/\S+|https?://[^"\s]+|[a-z]:[\\/][^"\s]+)', "[已隐藏]", body)
         safe = sanitize(body, max_string=min(remaining, 1800))
         remaining -= len(safe.value)
-        rows.append({"label": sanitize(label).value, "body": safe.value,
-                     "key": hashlib.sha256(raw).hexdigest()[:32]})
-    return {"items": rows[::-1], "count": len(inputs), "continued": bool(request.get("previous_response_id")),
-            "model": sanitize(request.get("model"), max_string=100).value if isinstance(request.get("model"), str) else ""}
+        rows.append({"label": sanitize(label).value, "body": safe.value, "key": hashlib.sha256(raw).hexdigest()[:32]})
+    return {
+        "items": rows[::-1],
+        "count": len(inputs),
+        "continued": bool(request.get("previous_response_id")),
+        "model": sanitize(request.get("model"), max_string=100).value if isinstance(request.get("model"), str) else "",
+    }
 
 
 def _key(event: dict) -> str | None:
@@ -170,8 +198,11 @@ def attach_previews(directory: Path, events: list[dict]) -> None:
     path = directory / INDEX
     if not path.is_file() or path.is_symlink():
         return
-    targets = {_key(e): e for e in events if e.get("source") == "codex_rollout"
-               and e.get("kind") == "model.request" and isinstance(e.get("data"), dict)}
+    targets = {
+        _key(e): e
+        for e in events
+        if e.get("source") == "codex_rollout" and e.get("kind") == "model.request" and isinstance(e.get("data"), dict)
+    }
     targets.pop(None, None)
     if not targets:
         return

@@ -122,8 +122,10 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'",
+        )
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -202,16 +204,30 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 raise InvalidRequestBody("初始化领域需要领域名称和对应的基线版本")
             engine.initialize_domains(task_id, data["domains"], data["previous"])
         elif action == "verification/ontology":
-            if not {"repository_id", "domains", "previous"} <= data.keys() <= {
-                "repository_id", "domains", "previous", "focus",
-            }:
+            if (
+                not {"repository_id", "domains", "previous"}
+                <= data.keys()
+                <= {
+                    "repository_id",
+                    "domains",
+                    "previous",
+                    "focus",
+                }
+            ):
                 raise InvalidRequestBody("维护知识需要仓库、领域和基线版本")
-            engine.maintain_ontology(task_id, data["repository_id"], data["domains"], data["previous"],
-                                     data.get("focus", ""))
+            engine.maintain_ontology(
+                task_id, data["repository_id"], data["domains"], data["previous"], data.get("focus", "")
+            )
         elif action == "verification/start":
-            engine.start(task_id, data.get("revision"), data.get("planRevision"), data.get("commits"),
-                         clarify_run_id=data.get("clarifyRunId"), clarification=data.get("clarification", ""),
-                         knowledge_versions=data.get("knowledgeVersions"))
+            engine.start(
+                task_id,
+                data.get("revision"),
+                data.get("planRevision"),
+                data.get("commits"),
+                clarify_run_id=data.get("clarifyRunId"),
+                clarification=data.get("clarification", ""),
+                knowledge_versions=data.get("knowledgeVersions"),
+            )
         elif action == "verification/cancel":
             engine.cancel(task_id, required(data, "runId"))
         elif step := re.fullmatch(r"verification/steps/([\w.:-]+)/human-submit", action):
@@ -397,8 +413,13 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if data.get("criteria"):
             criteria["criteria_draft"] = required(data, "criteria")
         task_id = app.source.approve(
-            issue_id, draft_id, required(data, "instruction"),
-            workspace_kind=workspace, merge_mode=merge, worker_type_id=worker_type_id, **criteria,
+            issue_id,
+            draft_id,
+            required(data, "instruction"),
+            workspace_kind=workspace,
+            merge_mode=merge,
+            worker_type_id=worker_type_id,
+            **criteria,
         )
         app.scheduler.wake()
         self._json(200, {"taskId": task_id})
@@ -412,9 +433,14 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if not isinstance(description, str) or len(description) > 12_000:
             raise ValueError("任务描述最多 12000 个字符")
         task_id = app.create_local_task(
-            event_id=required(data, "eventId", 100), project=required(data, "project", 200),
-            title=required(data, "title", 200), instruction=required(data, "instruction"),
-            description=description, criteria_draft=data.get("criteria", ""), worker_type_id=worker_type_id)
+            event_id=required(data, "eventId", 100),
+            project=required(data, "project", 200),
+            title=required(data, "title", 200),
+            instruction=required(data, "instruction"),
+            description=description,
+            criteria_draft=data.get("criteria", ""),
+            worker_type_id=worker_type_id,
+        )
         self._json(200, {"taskId": task_id})
 
     def _create_demo_task(self) -> None:
@@ -427,12 +453,20 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
         if not isinstance(description, str) or len(description) > 12_000:
             raise ValueError("BUG 描述最多 12000 个字符")
         issue = required(data, "issue", 80)
-        task_id = app.inputs.accept(Trigger(
-            source="demo", source_instance="demo", event_id=required(data, "eventId", 100),
-            thread_id=f"demo:{issue}", issue=issue, title=required(data, "title", 200),
-            actor_id="owner", content=required(data, "instruction"), description=description,
-            criteria_draft=data.get("criteria", ""),
-        ))
+        task_id = app.inputs.accept(
+            Trigger(
+                source="demo",
+                source_instance="demo",
+                event_id=required(data, "eventId", 100),
+                thread_id=f"demo:{issue}",
+                issue=issue,
+                title=required(data, "title", 200),
+                actor_id="owner",
+                content=required(data, "instruction"),
+                description=description,
+                criteria_draft=data.get("criteria", ""),
+            )
+        )
         app.scheduler.wake()
         self._json(200, {"taskId": task_id})
 
@@ -463,8 +497,9 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
             self._json(200, {"taskId": task_id, "confirmed": confirmed})
             return
         if action == "repository-decision":
-            app.service.apply_repository_decision(task_id, required(data, "questionId", 128),
-                                                  required(data, "decision", 16))
+            app.service.apply_repository_decision(
+                task_id, required(data, "questionId", 128), required(data, "decision", 16)
+            )
         elif action == "retry":
             task_id = app.service.retry(task_id)
         else:
@@ -475,11 +510,22 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 content = "请查看本次上传的图片。"
             else:
                 content = required(data, "text")
-            task_id = app.inputs.accept(Trigger(
-                source="localhost", source_instance="localhost", event_id=event_id,
-                thread_id=f"localhost:{task_id}", issue="", title="", actor_id="owner",
-                content=content, task_id=task_id, reply_to=question_id,
-            ), editing=data.get("editing"), uploads=uploads)
+            task_id = app.inputs.accept(
+                Trigger(
+                    source="localhost",
+                    source_instance="localhost",
+                    event_id=event_id,
+                    thread_id=f"localhost:{task_id}",
+                    issue="",
+                    title="",
+                    actor_id="owner",
+                    content=content,
+                    task_id=task_id,
+                    reply_to=question_id,
+                ),
+                editing=data.get("editing"),
+                uploads=uploads,
+            )
         app.scheduler.wake()
         self._json(200, {"taskId": task_id})
 

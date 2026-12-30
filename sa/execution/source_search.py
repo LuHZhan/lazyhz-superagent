@@ -13,10 +13,45 @@ from pathlib import Path
 from typing import TypedDict
 
 SOURCE_SUFFIXES = {
-    ".c", ".cc", ".cpp", ".cs", ".dart", ".h", ".hpp", ".java", ".js", ".jsx",
-    ".kt", ".kts", ".m", ".mm", ".py", ".qml", ".swift", ".ts", ".tsx", ".vue",
-    ".html", ".xml", ".xaml", ".json", ".strings", ".md", ".arb", ".po", ".css",
-    ".yaml", ".yml", ".go", ".rs", ".rb", ".gradle", ".graphql", ".scss", ".toml", ".sql",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".cs",
+    ".dart",
+    ".h",
+    ".hpp",
+    ".java",
+    ".js",
+    ".jsx",
+    ".kt",
+    ".kts",
+    ".m",
+    ".mm",
+    ".py",
+    ".qml",
+    ".swift",
+    ".ts",
+    ".tsx",
+    ".vue",
+    ".html",
+    ".xml",
+    ".xaml",
+    ".json",
+    ".strings",
+    ".md",
+    ".arb",
+    ".po",
+    ".css",
+    ".yaml",
+    ".yml",
+    ".go",
+    ".rs",
+    ".rb",
+    ".gradle",
+    ".graphql",
+    ".scss",
+    ".toml",
+    ".sql",
 }
 EXCLUDED_DIRS = {"node_modules", "vendor", "dist", "build", "Pods", "Intermediate", "Binaries"}
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -45,7 +80,10 @@ def allowed_source(relative: str) -> bool:
     """限制只读检索和直接阅读使用同一组普通源码路径。"""
     path = Path(relative)
     return (
-        bool(path.parts) and not path.anchor and "\\" not in relative and ":" not in relative
+        bool(path.parts)
+        and not path.anchor
+        and "\\" not in relative
+        and ":" not in relative
         and path.suffix.lower() in SOURCE_SUFFIXES
         and all(not part.startswith(".") and part not in EXCLUDED_DIRS for part in path.parts)
         and not any(word in path.name.lower() for word in ("credentials", "secret", "service-account", "keystore"))
@@ -98,8 +136,11 @@ def snapshot_source(root: Path, attempt: str) -> Path:
         stage = Path(tmp) / "src"
         stage.mkdir()
         for folder, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in EXCLUDED_DIRS
-                       and not (Path(folder) / d).is_symlink()]
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(".") and d not in EXCLUDED_DIRS and not (Path(folder) / d).is_symlink()
+            ]
             for filename in files:
                 relative = (Path(folder) / filename).relative_to(root).as_posix()
                 content = _read_source(root, relative, walked=True)
@@ -138,18 +179,19 @@ def explore_source(root: Path, path_filter: str, offset: int, path: str) -> dict
         if content is None:
             return {"error": "文件不可读或超出源码范围"}
         lines = content.decode("utf-8", errors="replace").splitlines()
-        page = [f"{i + 1} {line[:400]}" for i, line in enumerate(lines[offset:offset + 60], offset)]
+        page = [f"{i + 1} {line[:400]}" for i, line in enumerate(lines[offset : offset + 60], offset)]
         return {"lines": page, "total": len(lines)}
     files = []
     for folder, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in EXCLUDED_DIRS
-                         and not (Path(folder) / d).is_symlink())
+        dirs[:] = sorted(
+            d for d in dirs if not d.startswith(".") and d not in EXCLUDED_DIRS and not (Path(folder) / d).is_symlink()
+        )
         for name in sorted(names):
             relative = (Path(folder) / name).relative_to(root).as_posix()
             if path_filter.lower() in relative.lower() and allowed_source(relative):
                 files.append(relative)
             if len(files) > offset + 100:
-                return {"files": files[offset:offset + 100], "truncated": True}
+                return {"files": files[offset : offset + 100], "truncated": True}
     return {"files": files[offset:], "truncated": False}
 
 
@@ -176,8 +218,9 @@ def search_source(root: Path, query: str, path_filter: str) -> SearchResult:
     validate_query(query, path_filter)
     root = root.resolve(strict=True)
     for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in EXCLUDED_DIRS
-                         and not (Path(folder) / d).is_symlink())
+        dirs[:] = sorted(
+            d for d in dirs if not d.startswith(".") and d not in EXCLUDED_DIRS and not (Path(folder) / d).is_symlink()
+        )
         for name in sorted(files):
             relative = (Path(folder) / name).relative_to(root).as_posix()
             if path_filter not in relative or len(relative) > 512:
@@ -201,10 +244,14 @@ def search_source(root: Path, query: str, path_filter: str) -> SearchResult:
                     continue
                 if len(matches) == MAX_MATCHES:
                     return {"matches": matches, "truncated": True}
-                matches.append({
-                    "path": relative, "line": number, "sha256": digest,
-                    "excerpt": line[max(0, index - 96):index + len(query) + 96],
-                })
+                matches.append(
+                    {
+                        "path": relative,
+                        "line": number,
+                        "sha256": digest,
+                        "excerpt": line[max(0, index - 96) : index + len(query) + 96],
+                    }
+                )
     return {"matches": matches, "truncated": False}
 
 
@@ -227,7 +274,7 @@ def source_context(root: Path, location: dict) -> dict:
         return {"matches": [], "truncated": False}
     start, end = max(1, number - 12), min(len(lines), number + 12)
     matches = [{**location, "line": n, "excerpt": lines[n - 1][:320]} for n in range(start, end + 1)]
-    truncated = start > 1 or end < len(lines) or any(len(line) > 320 for line in lines[start - 1:end])
+    truncated = start > 1 or end < len(lines) or any(len(line) > 320 for line in lines[start - 1 : end])
     return {"matches": matches, "truncated": truncated}
 
 

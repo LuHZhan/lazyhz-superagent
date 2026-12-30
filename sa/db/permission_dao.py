@@ -32,12 +32,12 @@ class PermissionBatch(TypedDict):
     error: str | None
 
 
-
 class PermissionDAO:
     @staticmethod
     def get_by_repository(db: sqlite3.Connection, task_id: str, repo_id: str) -> sqlite3.Row | None:
-        return db.execute("SELECT * FROM repository_permissions WHERE task_id=? AND repo_id=?",
-                          (task_id, repo_id)).fetchone()
+        return db.execute(
+            "SELECT * FROM repository_permissions WHERE task_id=? AND repo_id=?", (task_id, repo_id)
+        ).fetchone()
 
     @staticmethod
     def list_by_task(db: sqlite3.Connection, task_id: str) -> list[PermissionView]:
@@ -50,8 +50,11 @@ class PermissionDAO:
         Returns:
             按仓库编号排序的权限记录，尚未按当前配置复核。
         """
-        rows = db.execute("""SELECT repo_id AS repositoryId,read_effect AS read,write_effect AS write,revision
-                           FROM repository_permissions WHERE task_id=? ORDER BY repo_id""", (task_id,))
+        rows = db.execute(
+            """SELECT repo_id AS repositoryId,read_effect AS read,write_effect AS write,revision
+                           FROM repository_permissions WHERE task_id=? ORDER BY repo_id""",
+            (task_id,),
+        )
         return [PermissionView(**dict(row)) for row in rows]
 
     @staticmethod
@@ -70,8 +73,10 @@ class PermissionDAO:
             return False
         if batch["native_turn"]:
             return True
-        return DeliveryDAO.get_completed(db, task_id, batch["run_id"], batch["native_session"],
-                                         None, batch["id"]) is not None
+        return (
+            DeliveryDAO.get_completed(db, task_id, batch["run_id"], batch["native_session"], None, batch["id"])
+            is not None
+        )
 
     @staticmethod
     def get_applied_question(db: sqlite3.Connection, task_id: str, question_id: str | None) -> sqlite3.Row | None:
@@ -85,9 +90,11 @@ class PermissionDAO:
         Returns:
             原始运行标识与问题正文，未关联到已应用批次时为 None。
         """
-        return db.execute("""SELECT b.run_id,m.text FROM permission_batches b JOIN messages m
+        return db.execute(
+            """SELECT b.run_id,m.text FROM permission_batches b JOIN messages m
                            ON b.question_id=m.id WHERE b.task_id=? AND b.question_id=? AND b.state='applied'""",
-                          (task_id, question_id)).fetchone()
+            (task_id, question_id),
+        ).fetchone()
 
     @staticmethod
     def has_unresolved_batches(db: sqlite3.Connection, task_id: str) -> bool:
@@ -100,8 +107,11 @@ class PermissionDAO:
         Returns:
             有运行中或结果未知的批次时为 True。
         """
-        row = db.execute("""SELECT 1 FROM permission_batches WHERE task_id=?
-                          AND state IN ('running','uncertain') LIMIT 1""", (task_id,)).fetchone()
+        row = db.execute(
+            """SELECT 1 FROM permission_batches WHERE task_id=?
+                          AND state IN ('running','uncertain') LIMIT 1""",
+            (task_id,),
+        ).fetchone()
         return row is not None
 
     @staticmethod
@@ -116,18 +126,25 @@ class PermissionDAO:
             解析进度、逐仓库权限和全部解析批次，保留数据库原始字段。
         """
         return {
-            "permission_progress": [dict(row) for row in db.execute(
-                "SELECT * FROM permission_progress WHERE task_id=? ORDER BY rowid", (task_id,))],
-            "repository_permissions": [dict(row) for row in db.execute(
-                "SELECT * FROM repository_permissions WHERE task_id=? ORDER BY rowid", (task_id,))],
-            "permission_batches": [dict(row) for row in db.execute(
-                "SELECT * FROM permission_batches WHERE task_id=? ORDER BY rowid", (task_id,))],
+            "permission_progress": [
+                dict(row)
+                for row in db.execute("SELECT * FROM permission_progress WHERE task_id=? ORDER BY rowid", (task_id,))
+            ],
+            "repository_permissions": [
+                dict(row)
+                for row in db.execute("SELECT * FROM repository_permissions WHERE task_id=? ORDER BY rowid", (task_id,))
+            ],
+            "permission_batches": [
+                dict(row)
+                for row in db.execute("SELECT * FROM permission_batches WHERE task_id=? ORDER BY rowid", (task_id,))
+            ],
         }
 
     @staticmethod
     def get_uncertain_batch(db: sqlite3.Connection, task_id: str) -> sqlite3.Row | None:
-        return db.execute("SELECT * FROM permission_batches WHERE task_id=? AND state='uncertain'",
-                          (task_id,)).fetchone()
+        return db.execute(
+            "SELECT * FROM permission_batches WHERE task_id=? AND state='uncertain'", (task_id,)
+        ).fetchone()
 
     @staticmethod
     def get_batch(db: sqlite3.Connection, batch_id: str) -> sqlite3.Row | None:
@@ -135,8 +152,10 @@ class PermissionDAO:
 
     @staticmethod
     def save_batch_session(db: sqlite3.Connection, batch_id: str, session_id: str, turn_id: str | None) -> None:
-        db.execute("UPDATE permission_batches SET native_session=?,native_turn=COALESCE(?,native_turn) WHERE id=?",
-                   (session_id, turn_id, batch_id))
+        db.execute(
+            "UPDATE permission_batches SET native_session=?,native_turn=COALESCE(?,native_turn) WHERE id=?",
+            (session_id, turn_id, batch_id),
+        )
 
     @staticmethod
     def record_batch_error(db: sqlite3.Connection, batch_id: str, state: str, error: str) -> None:
@@ -168,13 +187,22 @@ class PermissionDAO:
         Returns:
             问题原文记录，没有关联消息时为 None。
         """
-        return db.execute("""SELECT m.text FROM permission_batches b JOIN messages m
+        return db.execute(
+            """SELECT m.text FROM permission_batches b JOIN messages m
                           ON b.question_id=m.id WHERE b.task_id=? AND b.question_id=?""",
-                          (task_id, question_id)).fetchone()
+            (task_id, question_id),
+        ).fetchone()
 
     @staticmethod
-    def create_batch(db: sqlite3.Connection, batch_id: str, task_id: str, run_id: str, cursor: int,
-                     context: Mapping[str, object], configs: dict[str, str]) -> PermissionBatch:
+    def create_batch(
+        db: sqlite3.Connection,
+        batch_id: str,
+        task_id: str,
+        run_id: str,
+        cursor: int,
+        context: Mapping[str, object],
+        configs: dict[str, str],
+    ) -> PermissionBatch:
         """保存待解析的指令及对应的仓库配置。
 
         Args:
@@ -189,9 +217,11 @@ class PermissionDAO:
         Returns:
             新建的权限解析批次。
         """
-        db.execute("""INSERT INTO permission_batches(id,task_id,run_id,cursor,context,configs,state)
+        db.execute(
+            """INSERT INTO permission_batches(id,task_id,run_id,cursor,context,configs,state)
                    VALUES (?,?,?,?,?,?,'running')""",
-                   (batch_id, task_id, run_id, cursor, json.dumps(context, ensure_ascii=False), json.dumps(configs)))
+            (batch_id, task_id, run_id, cursor, json.dumps(context, ensure_ascii=False), json.dumps(configs)),
+        )
         return PermissionBatch(**dict(PermissionDAO.get_batch(db, batch_id)))
 
     @staticmethod
@@ -203,10 +233,15 @@ class PermissionDAO:
             batch: 已核对任务归属的权限批次。
             result: 通过校验的解析结果。
         """
-        db.execute("""INSERT INTO permission_progress(task_id,cursor) VALUES (?,?) ON CONFLICT(task_id)
-                   DO UPDATE SET cursor=MAX(cursor,excluded.cursor)""", (batch["task_id"], batch["cursor"]))
-        db.execute("UPDATE permission_batches SET state='applied',result=?,error=NULL WHERE id=?",
-                   (json.dumps(result, ensure_ascii=False), batch["id"]))
+        db.execute(
+            """INSERT INTO permission_progress(task_id,cursor) VALUES (?,?) ON CONFLICT(task_id)
+                   DO UPDATE SET cursor=MAX(cursor,excluded.cursor)""",
+            (batch["task_id"], batch["cursor"]),
+        )
+        db.execute(
+            "UPDATE permission_batches SET state='applied',result=?,error=NULL WHERE id=?",
+            (json.dumps(result, ensure_ascii=False), batch["id"]),
+        )
 
     @staticmethod
     def link_question(db: sqlite3.Connection, batch_id: str, question_id: str) -> None:
@@ -220,8 +255,14 @@ class PermissionDAO:
         db.execute("UPDATE permission_batches SET question_id=? WHERE id=?", (question_id, batch_id))
 
     @staticmethod
-    def save_effects(db: sqlite3.Connection, task_id: str, repo_id: str, config: str,
-                     effects: Mapping[str, str], revisions: dict[str, int]) -> None:
+    def save_effects(
+        db: sqlite3.Connection,
+        task_id: str,
+        repo_id: str,
+        config: str,
+        effects: Mapping[str, str],
+        revisions: dict[str, int],
+    ) -> None:
         """保存仓库权限及读写各自的版本。
 
         Args:
@@ -232,14 +273,24 @@ class PermissionDAO:
             effects: 读写权限的生效值。
             revisions: 读写权限对应的指令游标。
         """
-        db.execute("""INSERT INTO repository_permissions
+        db.execute(
+            """INSERT INTO repository_permissions
             (task_id,repo_id,config,read_effect,write_effect,revision,read_revision,write_revision)
             VALUES (?,?,?,?,?,?,?,?)
             ON CONFLICT(task_id,repo_id) DO UPDATE SET config=excluded.config,
             read_effect=excluded.read_effect,write_effect=excluded.write_effect,revision=excluded.revision,
             read_revision=excluded.read_revision,write_revision=excluded.write_revision""",
-            (task_id, repo_id, config, effects["read"], effects["write"],
-             max(revisions.values()), revisions["read"], revisions["write"]))
+            (
+                task_id,
+                repo_id,
+                config,
+                effects["read"],
+                effects["write"],
+                max(revisions.values()),
+                revisions["read"],
+                revisions["write"],
+            ),
+        )
 
     @staticmethod
     def has_question(db: sqlite3.Connection, task_id: str, question_id: str) -> bool:
@@ -253,6 +304,7 @@ class PermissionDAO:
         Returns:
             存在关联批次时为 True。
         """
-        row = db.execute("SELECT 1 FROM permission_batches WHERE task_id=? AND question_id=?",
-                         (task_id, question_id)).fetchone()
+        row = db.execute(
+            "SELECT 1 FROM permission_batches WHERE task_id=? AND question_id=?", (task_id, question_id)
+        ).fetchone()
         return row is not None

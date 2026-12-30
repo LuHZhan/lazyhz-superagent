@@ -26,7 +26,11 @@ def image_inputs(task: WorkerInput) -> list[dict[str, str]]:
         if not isinstance(image, dict):
             raise BackendError("图片输入格式无效")
         mime, data = image.get("mimeType"), image.get("data")
-        if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp"} or not isinstance(data, bytes) or not data:
+        if (
+            mime not in {"image/png", "image/jpeg", "image/gif", "image/webp"}
+            or not isinstance(data, bytes)
+            or not data
+        ):
             raise BackendError("图片输入类型无效")
         total += len(data)
         if len(data) > 8 * 1024 * 1024 or total > 32 * 1024 * 1024:

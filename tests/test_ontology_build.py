@@ -19,14 +19,25 @@ from sa.workers.runtime import WorkerOutput
 from sa.workers.tools import BoundWorkerTools, WorkerIdentity
 
 REACT = {
-    "terms": {name: {"definition": name, "sources": [ref]} for name, ref in (
-        ("component", "props"), ("props", "props"), ("state", "state"),
-        ("callback", "events"), ("conditional_rendering", "render"),
-    )},
-    "relations": [{"from": "component", "type": relation, "to": name, "sources": [ref]}
-                  for name, relation, ref in (("props", "accepts", "props"), ("state", "owns", "state"),
-                                              ("callback", "accepts", "events"),
-                                              ("conditional_rendering", "uses", "render"))],
+    "terms": {
+        name: {"definition": name, "sources": [ref]}
+        for name, ref in (
+            ("component", "props"),
+            ("props", "props"),
+            ("state", "state"),
+            ("callback", "events"),
+            ("conditional_rendering", "render"),
+        )
+    },
+    "relations": [
+        {"from": "component", "type": relation, "to": name, "sources": [ref]}
+        for name, relation, ref in (
+            ("props", "accepts", "props"),
+            ("state", "owns", "state"),
+            ("callback", "accepts", "events"),
+            ("conditional_rendering", "uses", "render"),
+        )
+    ],
     "constraints": [{"term": "props", "rule": "子组件只读", "sources": ["props"]}],
 }
 PROJECT = {
@@ -52,7 +63,8 @@ class DomainBuildTests(unittest.TestCase):
         """创建一个未绑定验证运行的已授权仓库。"""
         harness.VerificationTests.setup_task(self)
         (self.path / "Reader.tsx").write_text(
-            "function StoryReader({ story }) {\n  return story && <Text />;\n}\n", encoding="utf8",
+            "function StoryReader({ story }) {\n  return story && <Text />;\n}\n",
+            encoding="utf8",
         )
         _git(self.path, "add", "Reader.tsx")
         _git(self.path, "commit", "-m", "阅读组件")
@@ -74,6 +86,7 @@ class DomainBuildTests(unittest.TestCase):
         Returns:
             用于构建候选的测试运行时。
         """
+
         def turn(task: dict, text: str, session: str | None, record: Callable) -> WorkerOutput:
             """检查输入和修正会话，返回当前阶段候选。"""
             ctx = json.loads(text)
@@ -196,8 +209,7 @@ class DomainBuildTests(unittest.TestCase):
     def test_project_boundary(self) -> None:
         """业务术语不能直接充当 React 组件，只枚举组件或无关业务也不能发布。"""
         index = SourceIndex()
-        index.add_hits([{"path": "Reader.tsx", "line": n, "excerpt": "story", "sha256": "a" * 64}
-                        for n in range(1, 4)])
+        index.add_hits([{"path": "Reader.tsx", "line": n, "excerpt": "story", "sha256": "a" * 64} for n in range(1, 4)])
         domains = {"react": ground_react(self.domain)}
         edge = self.project["relations"][1]
         direct = {**edge, "from": "reading"}

@@ -8,7 +8,8 @@ class VaCOracle:
 
     @staticmethod
     def compare(
-        rules: list[ExpectedAssertion], observed: Observations,
+        rules: list[ExpectedAssertion],
+        observed: Observations,
     ) -> tuple[Verdict, list[AssertionResult]]:
         """逐条比较预期和实测，明确不符优先于缺少证据。
 

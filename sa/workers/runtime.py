@@ -138,7 +138,11 @@ class WorkerRuntime(Protocol):
     """
 
     def run_turn(
-        self, task: WorkerInput, text: str, session_id: str | None, save_session: SessionRecorder,
+        self,
+        task: WorkerInput,
+        text: str,
+        session_id: str | None,
+        save_session: SessionRecorder,
     ) -> WorkerOutput:
         """运行一次输入，在发送前登记会话，后端确认后补记原生回合。
 
@@ -171,7 +175,10 @@ class WorkerRuntime(Protocol):
         ...
 
     def interpret_permissions(
-        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+        self,
+        task: WorkerBinding,
+        context: PermissionContext,
+        save_session: SessionRecorder,
     ) -> PermissionResult:
         """通过独立会话解释用户意图，不修改仓库授权。
 

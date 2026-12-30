@@ -13,7 +13,11 @@ BUILTIN_ACTIONS = sorted(READ_ACTIONS | REQUIRED_TARGET_LINKS.keys() | {"tap_ele
 
 
 def bind_targets(
-    package: str, screen: str, targets: dict[str, Target], *, actions: set[str] | None = None,
+    package: str,
+    screen: str,
+    targets: dict[str, Target],
+    *,
+    actions: set[str] | None = None,
 ) -> DeviceBindings:
     """将应用与动态控件绑定，限制可用行为和资源标识的范围。
 

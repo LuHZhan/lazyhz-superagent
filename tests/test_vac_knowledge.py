@@ -57,8 +57,12 @@ class SemanticTests(unittest.TestCase):
         self.assertNotIn("章节", skill)
         self.assertNotIn("chapter_dialog", skill)
         text = next(s for s in role_prompt("ontology_test").splitlines() if s.startswith('{"checks"'))
-        spec = {**chapter.SPEC, "target": "panel", "prepare": ["entry"],
-                "trigger": {**chapter.SPEC["trigger"], "exclude": "panel"}}
+        spec = {
+            **chapter.SPEC,
+            "target": "panel",
+            "prepare": ["entry"],
+            "trigger": {**chapter.SPEC["trigger"], "exclude": "panel"},
+        }
         ensure_acceptance(compile_program(json.loads(text)["checks"][0]["request"]), validate_spec(spec))
 
     def test_role_limit(self) -> None:
@@ -66,8 +70,11 @@ class SemanticTests(unittest.TestCase):
         android = {"role": "real_test", "id": "android"}
         self.assertNotIn("ontology", plan([harness.CODE, android], {})[-1])
         self.assertTrue(plan([harness.CODE, {**android, "ontology": True}], {})[-1]["ontology"])
-        for steps in [[{**harness.CODE, "ontology": True}], [harness.CODE, {**android, "ontology": 1}],
-                      [harness.CODE, {**harness.HUMAN, "ontology": True}]]:
+        for steps in [
+            [{**harness.CODE, "ontology": True}],
+            [harness.CODE, {**android, "ontology": 1}],
+            [harness.CODE, {**harness.HUMAN, "ontology": True}],
+        ]:
             with self.subTest(steps=steps), self.assertRaises(ValueError):
                 plan(steps, {})
 
@@ -78,9 +85,15 @@ class SemanticTests(unittest.TestCase):
 
     def test_source_binding(self) -> None:
         """编号只能来自本次检索，不能用无关行、相似常量或自行提交的路径。"""
-        for fields in [{"sources": []}, {"sources": ["S9"]}, {"sources": ["S1"]},
-                       {"sources": [{"path": "Chapters.tsx", "line": 2}]}, {"description": "入口"},
-                       {"id": chapter.PACKAGE + ":id/chapter"}, {"id": chapter.PACKAGE + ":id/"}]:
+        for fields in [
+            {"sources": []},
+            {"sources": ["S9"]},
+            {"sources": ["S1"]},
+            {"sources": [{"path": "Chapters.tsx", "line": 2}]},
+            {"description": "入口"},
+            {"id": chapter.PACKAGE + ":id/chapter"},
+            {"id": chapter.PACKAGE + ":id/"},
+        ]:
             proposal = deepcopy(chapter.PROPOSAL)
             proposal["mappings"]["chapter_entry"].update(fields)
             with self.subTest(fields=fields), self.assertRaises(ValueError):
@@ -129,7 +142,10 @@ class SemanticTests(unittest.TestCase):
             ("relations", [{"from": "chapters", "type": "contains", "to": "web:element", "sources": ["S1"]}]),
             ("constraints", [{"term": "bad", "rule": "x", "sources": ["S1"]}]),
             ("mappings", dict.fromkeys(("chapters", "chapter_entry"), chapter.PROPOSAL["mappings"]["chapters"])),
-            ("observed", True), ("actions", ["tap"]), ("dependencies", {}), ("evidence", {}),
+            ("observed", True),
+            ("actions", ["tap"]),
+            ("dependencies", {}),
+            ("evidence", {}),
         ]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 _ground({**chapter.PROPOSAL, field: value})
@@ -200,11 +216,19 @@ class ProgramTests(unittest.TestCase):
         """预设的包、页面、目标、动作和关联是权限上限。"""
         targets = self.bound.bindings_for("AC-2")["targets"]
         targets["chapter_dialog"]["outside"] = "backdrop"
-        preset = {"package": chapter.PACKAGE, "screen": "chapters", "targets": targets,
-                  "actions": ["tap_outside", "tap_element", "wait_until_visible"]}
-        for change in [{"package": "other"}, {"screen": "backdrop"}, {"targets": {}},
-                       {"actions": ["tap_element", "wait_until_visible"]},
-                       {"targets": {**targets, "chapter_dialog": {"id": "different"}}}]:
+        preset = {
+            "package": chapter.PACKAGE,
+            "screen": "chapters",
+            "targets": targets,
+            "actions": ["tap_outside", "tap_element", "wait_until_visible"],
+        }
+        for change in [
+            {"package": "other"},
+            {"screen": "backdrop"},
+            {"targets": {}},
+            {"actions": ["tap_element", "wait_until_visible"]},
+            {"targets": {**targets, "chapter_dialog": {"id": "different"}}},
+        ]:
             bound = bind_snapshot(self.snapshot, self.items, {**STEP, "vac": {**preset, **change}}, [])
             self.assertFalse(bound.bindings)
         self.bound = bind_snapshot(self.snapshot, self.items, {**STEP, "vac": preset}, [])
@@ -215,11 +239,18 @@ class ProgramTests(unittest.TestCase):
         """错误预期、缺少前提、替代触发、补救和无界程序都须在执行前拒绝。"""
         steps = self.request["steps"]
         back = {"action": "back", "target": "chapter_dialog"}
-        for actions in [steps[1:], steps[:1] + steps[2:], steps[:-1] + [back], [*steps, back],
-                        [*steps, steps[-1]], [*steps, steps[1]], steps * 12,
-                        steps[:-1] + [{"action": "tap_outside", "target": "chapter_dialog"}],
-                        steps[:-1] + [{"action": "tap", "target": "backdrop", "coordinates": [5, 5]}],
-                        steps[:-1] + [{"action": "tap", "target": "backdrop", "exclude": "chapter_dialog"}]]:
+        for actions in [
+            steps[1:],
+            steps[:1] + steps[2:],
+            steps[:-1] + [back],
+            [*steps, back],
+            [*steps, steps[-1]],
+            [*steps, steps[1]],
+            steps * 12,
+            steps[:-1] + [{"action": "tap_outside", "target": "chapter_dialog"}],
+            steps[:-1] + [{"action": "tap", "target": "backdrop", "coordinates": [5, 5]}],
+            steps[:-1] + [{"action": "tap", "target": "backdrop", "exclude": "chapter_dialog"}],
+        ]:
             with self.subTest(actions=actions), self.assertRaises(ValueError):
                 self._preflight({**self.request, "steps": actions})
         for change in [{"target": "backdrop"}, {"expected": True}, {"expected": 0}, {"property": "other"}]:
@@ -234,8 +265,14 @@ class ProgramTests(unittest.TestCase):
         self._preflight({**self.request, "steps": self.request["steps"][:1]})
         with self.assertRaises(ValueError):
             self._preflight(self.request)
-        for change in ({"expected": 0}, {"prepare": [spec["target"]]}, {"trigger": {"action": "shell"}},
-                       {"actions": []}, {"screen": "../other"}, {"property": "visible?"}):
+        for change in (
+            {"expected": 0},
+            {"prepare": [spec["target"]]},
+            {"trigger": {"action": "shell"}},
+            {"actions": []},
+            {"screen": "../other"},
+            {"property": "visible?"},
+        ):
             with self.assertRaises(ValueError):
                 validate_spec({**spec, **change})
 

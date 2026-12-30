@@ -69,10 +69,16 @@ class DefectInbox:
         """
         with self.store.transaction() as db:
             rows = CodingInboxDAO.list_visible(db, instance, issue, approval_event(""))
-            return [{**json.loads(row["data"]), "closed": bool(row["closed"]),
-                     "taskId": row["task_id"], "draftId": row["draft_id"],
-                     "suggestedInstruction": json.loads(row["draft"])["content"] if row["draft"] else ""}
-                    for row in rows]
+            return [
+                {
+                    **json.loads(row["data"]),
+                    "closed": bool(row["closed"]),
+                    "taskId": row["task_id"],
+                    "draftId": row["draft_id"],
+                    "suggestedInstruction": json.loads(row["draft"])["content"] if row["draft"] else "",
+                }
+                for row in rows
+            ]
 
     def draft(self, instance: str, issue: str, draft_id: str | None) -> Trigger | None:
         """核对工作台提交的草稿版本并还原原始事件。

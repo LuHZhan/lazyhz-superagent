@@ -34,17 +34,25 @@ class OperationView(TypedDict):
 class WorkspaceDAO:
     @staticmethod
     def list_repository_requests(db: sqlite3.Connection, task_id: str) -> list[RepositoryView]:
-        return [RepositoryView(**dict(entry)) for entry in db.execute(
-            """SELECT repo_id AS repoId, reason, status, question_id AS questionId, branch,
+        return [
+            RepositoryView(**dict(entry))
+            for entry in db.execute(
+                """SELECT repo_id AS repoId, reason, status, question_id AS questionId, branch,
                       base_sha AS baseSha, worktree_path AS worktreePath, error,
                       CASE WHEN json_valid(config) THEN json_extract(config,'$[2]') END AS baseBranch,
                       access, granted_access AS grantedAccess, workspace_kind AS workspaceKind
-               FROM repository_requests WHERE task_id=? ORDER BY rowid""", (task_id,))]
+               FROM repository_requests WHERE task_id=? ORDER BY rowid""",
+                (task_id,),
+            )
+        ]
 
     @staticmethod
     def list_recent_operations(db: sqlite3.Connection, task_id: str, limit: int) -> list[OperationView]:
-        rows = db.execute("""SELECT id,tool,state,result,started_at AS startedAt,finished_at AS finishedAt
-                           FROM workspace_operations WHERE task_id=? ORDER BY rowid DESC LIMIT ?""", (task_id, limit))
+        rows = db.execute(
+            """SELECT id,tool,state,result,started_at AS startedAt,finished_at AS finishedAt
+                           FROM workspace_operations WHERE task_id=? ORDER BY rowid DESC LIMIT ?""",
+            (task_id, limit),
+        )
         return [dict(row) | {"result": json.loads(row["result"]) if row["result"] else None} for row in rows]
 
     @staticmethod
@@ -64,25 +72,32 @@ class WorkspaceDAO:
 
     @staticmethod
     def has_pending_request(db: sqlite3.Connection, task_id: str, question_id: str) -> bool:
-        row = db.execute("SELECT 1 FROM repository_requests WHERE task_id=? AND question_id=? AND status='pending'",
-                         (task_id, question_id)).fetchone()
+        row = db.execute(
+            "SELECT 1 FROM repository_requests WHERE task_id=? AND question_id=? AND status='pending'",
+            (task_id, question_id),
+        ).fetchone()
         return row is not None
 
     @staticmethod
     def get_pending_question(db: sqlite3.Connection, task_id: str) -> sqlite3.Row | None:
-        return db.execute("SELECT question_id FROM repository_requests WHERE task_id=? AND status='pending'",
-                          (task_id,)).fetchone()
+        return db.execute(
+            "SELECT question_id FROM repository_requests WHERE task_id=? AND status='pending'", (task_id,)
+        ).fetchone()
 
     @staticmethod
     def has_run_operations(db: sqlite3.Connection, task_id: str, run_id: str) -> bool:
-        row = db.execute("SELECT 1 FROM workspace_operations WHERE task_id=? AND run_id=? LIMIT 1",
-                         (task_id, run_id)).fetchone()
+        row = db.execute(
+            "SELECT 1 FROM workspace_operations WHERE task_id=? AND run_id=? LIMIT 1", (task_id, run_id)
+        ).fetchone()
         return row is not None
 
     @staticmethod
     def has_active_requests(db: sqlite3.Connection, task_id: str) -> bool:
-        row = db.execute("""SELECT 1 FROM repository_requests WHERE task_id=?
-                          AND status IN ('pending','preparing','waiting_workspace') LIMIT 1""", (task_id,)).fetchone()
+        row = db.execute(
+            """SELECT 1 FROM repository_requests WHERE task_id=?
+                          AND status IN ('pending','preparing','waiting_workspace') LIMIT 1""",
+            (task_id,),
+        ).fetchone()
         return row is not None
 
     @staticmethod
@@ -109,13 +124,15 @@ class WorkspaceDAO:
         Returns:
             含配置和授权记录的申请列表。
         """
-        return db.execute("SELECT * FROM repository_requests WHERE task_id=? ORDER BY rowid",
-                          (task_id,)).fetchall()
+        return db.execute("SELECT * FROM repository_requests WHERE task_id=? ORDER BY rowid", (task_id,)).fetchall()
 
     @staticmethod
     def complete_request_operations(db: sqlite3.Connection, task_id: str, finished_at: str) -> None:
-        db.execute("""UPDATE workspace_operations SET state='completed',finished_at=?
-                   WHERE task_id=? AND tool='workspace_request' AND state='pending'""", (finished_at, task_id))
+        db.execute(
+            """UPDATE workspace_operations SET state='completed',finished_at=?
+                   WHERE task_id=? AND tool='workspace_request' AND state='pending'""",
+            (finished_at, task_id),
+        )
 
     @staticmethod
     def get_request(db: sqlite3.Connection, task_id: str, repo_id: str) -> sqlite3.Row | None:
@@ -129,8 +146,9 @@ class WorkspaceDAO:
         Returns:
             含已授权范围的申请记录，无申请时为 None。
         """
-        return db.execute("SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?",
-                          (task_id, repo_id)).fetchone()
+        return db.execute(
+            "SELECT * FROM repository_requests WHERE task_id=? AND repo_id=?", (task_id, repo_id)
+        ).fetchone()
 
     @staticmethod
     def get_question_request(db: sqlite3.Connection, task_id: str, question_id: str) -> sqlite3.Row | None:
@@ -144,12 +162,22 @@ class WorkspaceDAO:
         Returns:
             申请记录，问题不存在或属于其他任务时为 None。
         """
-        return db.execute("SELECT * FROM repository_requests WHERE task_id=? AND question_id=?",
-                          (task_id, question_id)).fetchone()
+        return db.execute(
+            "SELECT * FROM repository_requests WHERE task_id=? AND question_id=?", (task_id, question_id)
+        ).fetchone()
 
     @staticmethod
-    def create_request(db: sqlite3.Connection, task_id: str, repo_id: str, *, reason: str, config: str,
-                       access: str, workspace_kind: str, cursor: int) -> None:
+    def create_request(
+        db: sqlite3.Connection,
+        task_id: str,
+        repo_id: str,
+        *,
+        reason: str,
+        config: str,
+        access: str,
+        workspace_kind: str,
+        cursor: int,
+    ) -> None:
         """记录首次申请时的仓库配置和指令位置。
 
         Args:
@@ -162,14 +190,17 @@ class WorkspaceDAO:
             workspace_kind: 任务使用的工作区类型。
             cursor: 申请时的指令游标。
         """
-        db.execute("""INSERT INTO repository_requests
+        db.execute(
+            """INSERT INTO repository_requests
                    (task_id,repo_id,reason,status,config,access,workspace_kind,request_cursor)
                    VALUES (?,?,?,'preparing',?,?,?,?)""",
-                   (task_id, repo_id, reason, config, access, workspace_kind, cursor))
+            (task_id, repo_id, reason, config, access, workspace_kind, cursor),
+        )
 
     @staticmethod
-    def renew_request(db: sqlite3.Connection, task_id: str, repo_id: str, access: str, reason: str,
-                      cursor: int) -> None:
+    def renew_request(
+        db: sqlite3.Connection, task_id: str, repo_id: str, access: str, reason: str, cursor: int
+    ) -> None:
         """更新申请并清除上次答复，保留已授予的范围。
 
         Args:
@@ -180,9 +211,11 @@ class WorkspaceDAO:
             reason: 申请原因。
             cursor: 重新申请时的指令游标。
         """
-        db.execute("""UPDATE repository_requests SET access=?,reason=?,decision=NULL,decision_cursor=NULL,
+        db.execute(
+            """UPDATE repository_requests SET access=?,reason=?,decision=NULL,decision_cursor=NULL,
                    question_id=NULL,status='preparing',request_cursor=? WHERE task_id=? AND repo_id=?""",
-                   (access, reason, cursor, task_id, repo_id))
+            (access, reason, cursor, task_id, repo_id),
+        )
 
     @staticmethod
     def ask_permission(db: sqlite3.Connection, task_id: str, repo_id: str, question_id: str) -> None:
@@ -194,13 +227,16 @@ class WorkspaceDAO:
             repo_id: 仓库 ID。
             question_id: 问题消息 ID。
         """
-        db.execute("""UPDATE repository_requests SET status='pending',question_id=?,decision=NULL,
+        db.execute(
+            """UPDATE repository_requests SET status='pending',question_id=?,decision=NULL,
                    decision_cursor=NULL,error=NULL WHERE task_id=? AND repo_id=?""",
-                   (question_id, task_id, repo_id))
+            (question_id, task_id, repo_id),
+        )
 
     @staticmethod
-    def record_decision(db: sqlite3.Connection, task_id: str, repo_id: str, decision: str, cursor: int,
-                        status: str) -> None:
+    def record_decision(
+        db: sqlite3.Connection, task_id: str, repo_id: str, decision: str, cursor: int, status: str
+    ) -> None:
         """记录审批结果和答复时的事件位置。
 
         Args:
@@ -211,12 +247,16 @@ class WorkspaceDAO:
             cursor: 审批时的任务事件游标。
             status: 目标状态。
         """
-        db.execute("""UPDATE repository_requests SET decision=?,decision_cursor=?,status=?
-                   WHERE task_id=? AND repo_id=?""", (decision, cursor, status, task_id, repo_id))
+        db.execute(
+            """UPDATE repository_requests SET decision=?,decision_cursor=?,status=?
+                   WHERE task_id=? AND repo_id=?""",
+            (decision, cursor, status, task_id, repo_id),
+        )
 
     @staticmethod
-    def set_preparation_status(db: sqlite3.Connection, task_id: str, repo_id: str, status: str,
-                               error: str | None = None) -> None:
+    def set_preparation_status(
+        db: sqlite3.Connection, task_id: str, repo_id: str, status: str, error: str | None = None
+    ) -> None:
         """更新准备状态，重新准备时清除旧错误。
 
         Args:
@@ -226,12 +266,15 @@ class WorkspaceDAO:
             status: 目标状态。
             error: 失败原因。
         """
-        db.execute("UPDATE repository_requests SET status=?,error=? WHERE task_id=? AND repo_id=?",
-                   (status, error, task_id, repo_id))
+        db.execute(
+            "UPDATE repository_requests SET status=?,error=? WHERE task_id=? AND repo_id=?",
+            (status, error, task_id, repo_id),
+        )
 
     @staticmethod
-    def finish_preparation(db: sqlite3.Connection, task_id: str, repo_id: str, branch: str,
-                           base_sha: str, path: str) -> None:
+    def finish_preparation(
+        db: sqlite3.Connection, task_id: str, repo_id: str, branch: str, base_sha: str, path: str
+    ) -> None:
         """工作区准备完成后保存路径、基线和生效的授权。
 
         Args:
@@ -242,9 +285,12 @@ class WorkspaceDAO:
             base_sha: 基线提交 SHA。
             path: 工作区路径。
         """
-        db.execute("""UPDATE repository_requests SET status='ready',branch=?,base_sha=?,worktree_path=?,error=NULL,
+        db.execute(
+            """UPDATE repository_requests SET status='ready',branch=?,base_sha=?,worktree_path=?,error=NULL,
                    granted_access=access,granted_decision=decision,granted_cursor=decision_cursor
-                   WHERE task_id=? AND repo_id=?""", (branch, base_sha, path, task_id, repo_id))
+                   WHERE task_id=? AND repo_id=?""",
+            (branch, base_sha, path, task_id, repo_id),
+        )
 
     @staticmethod
     def get_task_operation(db: sqlite3.Connection, task_id: str, op_id: str) -> sqlite3.Row | None:
@@ -258,8 +304,7 @@ class WorkspaceDAO:
         Returns:
             操作记录，找不到或属于其他任务时为 None。
         """
-        return db.execute("SELECT * FROM workspace_operations WHERE task_id=? AND id=?",
-                          (task_id, op_id)).fetchone()
+        return db.execute("SELECT * FROM workspace_operations WHERE task_id=? AND id=?", (task_id, op_id)).fetchone()
 
     @staticmethod
     def get_operation(db: sqlite3.Connection, op_id: str) -> sqlite3.Row | None:
@@ -275,8 +320,16 @@ class WorkspaceDAO:
         return db.execute("SELECT * FROM workspace_operations WHERE id=?", (op_id,)).fetchone()
 
     @staticmethod
-    def defer_request(db: sqlite3.Connection, op_id: str, task_id: str, run_id: str, tool: str,
-                      arguments: str, result: dict[str, object], started_at: str) -> None:
+    def defer_request(
+        db: sqlite3.Connection,
+        op_id: str,
+        task_id: str,
+        run_id: str,
+        tool: str,
+        arguments: str,
+        result: dict[str, object],
+        started_at: str,
+    ) -> None:
         """保存等待审批的工具结果，重复调用保留原记录。
 
         Args:
@@ -289,13 +342,16 @@ class WorkspaceDAO:
             result: 工具返回结果。
             started_at: 开始时间。
         """
-        db.execute("""INSERT OR IGNORE INTO workspace_operations
+        db.execute(
+            """INSERT OR IGNORE INTO workspace_operations
                    (id,task_id,run_id,tool,arguments,state,result,started_at) VALUES (?,?,?,?,?,'pending',?,?)""",
-                   (op_id, task_id, run_id, tool, arguments, json.dumps(result, ensure_ascii=False), started_at))
+            (op_id, task_id, run_id, tool, arguments, json.dumps(result, ensure_ascii=False), started_at),
+        )
 
     @staticmethod
-    def start_operation(db: sqlite3.Connection, op_id: str, task_id: str, run_id: str, tool: str,
-                        arguments: str, started_at: str) -> None:
+    def start_operation(
+        db: sqlite3.Connection, op_id: str, task_id: str, run_id: str, tool: str, arguments: str, started_at: str
+    ) -> None:
         """执行工具前登记运行中的操作。
 
         Args:
@@ -307,8 +363,11 @@ class WorkspaceDAO:
             arguments: 序列化的工具参数。
             started_at: 开始时间。
         """
-        db.execute("""INSERT INTO workspace_operations(id,task_id,run_id,tool,arguments,state,started_at)
-                   VALUES (?,?,?,?,?,'running',?)""", (op_id, task_id, run_id, tool, arguments, started_at))
+        db.execute(
+            """INSERT INTO workspace_operations(id,task_id,run_id,tool,arguments,state,started_at)
+                   VALUES (?,?,?,?,?,'running',?)""",
+            (op_id, task_id, run_id, tool, arguments, started_at),
+        )
 
     @staticmethod
     def mark_operation_uncertain(db: sqlite3.Connection, op_id: str, finished_at: str) -> None:
@@ -322,7 +381,9 @@ class WorkspaceDAO:
         db.execute("UPDATE workspace_operations SET state='uncertain',finished_at=? WHERE id=?", (finished_at, op_id))
 
     @staticmethod
-    def finish_operation(db: sqlite3.Connection, op_id: str, state: str, result: dict[str, object], finished_at: str) -> None:
+    def finish_operation(
+        db: sqlite3.Connection, op_id: str, state: str, result: dict[str, object], finished_at: str
+    ) -> None:
         """保存工具的最终状态和结果。
 
         Args:
@@ -332,8 +393,10 @@ class WorkspaceDAO:
             result: 工具返回结果。
             finished_at: 结束时间。
         """
-        db.execute("UPDATE workspace_operations SET state=?,result=?,finished_at=? WHERE id=?",
-                   (state, json.dumps(result, ensure_ascii=False), finished_at, op_id))
+        db.execute(
+            "UPDATE workspace_operations SET state=?,result=?,finished_at=? WHERE id=?",
+            (state, json.dumps(result, ensure_ascii=False), finished_at, op_id),
+        )
 
     @staticmethod
     def list_deferred_results(db: sqlite3.Connection, task_id: str, session_id: str, turn_id: str) -> list[sqlite3.Row]:
@@ -348,7 +411,10 @@ class WorkspaceDAO:
         Returns:
             匹配回合的申请结果，供调用方核对是否唯一。
         """
-        return db.execute("""SELECT o.result FROM workspace_operations o JOIN events e
+        return db.execute(
+            """SELECT o.result FROM workspace_operations o JOIN events e
                           ON o.task_id=e.task_id AND o.run_id=e.run_id
                           WHERE o.task_id=? AND o.tool='workspace_request' AND o.state='pending'
-                          AND e.native_session=? AND e.native_turn=?""", (task_id, session_id, turn_id)).fetchall()
+                          AND e.native_session=? AND e.native_turn=?""",
+            (task_id, session_id, turn_id),
+        ).fetchall()

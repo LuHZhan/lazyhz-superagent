@@ -53,11 +53,13 @@ class _Session:
                 return _error(-32602, "缺少 MCP 协议版本")
             self._request(line)
             self._initialized = True
-            return {"result": {
-                "protocolVersion": version if version in VERSIONS else VERSIONS[0],
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "sa", "version": "1"},
-            }}
+            return {
+                "result": {
+                    "protocolVersion": version if version in VERSIONS else VERSIONS[0],
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": "sa", "version": "1"},
+                }
+            }
         if not self._ready:
             return _error(-32600, "请先完成 MCP 初始化")
         if method not in ("tools/list", "tools/call"):

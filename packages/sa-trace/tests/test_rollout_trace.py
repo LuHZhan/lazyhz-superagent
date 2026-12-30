@@ -26,8 +26,13 @@ class RolloutTraceTests(unittest.TestCase):
         self.observer = Observer()
         self.diagnostics = TraceRolloutDiagnostics(self.root / "trace", "codex.exe", self.observer)
         self.addCleanup(self.diagnostics.close)
-        self.scope = {"task_id": "task-a", "run_id": "run-a", "component": "worker",
-                      "session_id": "session-a", "turn_id": "turn-a"}
+        self.scope = {
+            "task_id": "task-a",
+            "run_id": "run-a",
+            "component": "worker",
+            "session_id": "session-a",
+            "turn_id": "turn-a",
+        }
 
     def prepare(self, version="codex-cli 0.166.0"):
         result = subprocess.CompletedProcess([], 0, stdout=version.encode())
@@ -38,26 +43,75 @@ class RolloutTraceTests(unittest.TestCase):
         bundle = capture / "session-bundle"
         payloads = bundle / "payloads"
         payloads.mkdir(parents=True)
-        (bundle / "manifest.json").write_text(json.dumps({"schema_version": schema, "trace_id": "trace-a",
-            "rollout_id": "rollout-a", "root_thread_id": session, "started_at_unix_ms": 1000,
-            "raw_event_log": "trace.jsonl", "payloads_dir": "payloads"}), encoding="utf-8")
-        request = request or {"model": "test-model", "instructions": "system instructions",
+        (bundle / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": schema,
+                    "trace_id": "trace-a",
+                    "rollout_id": "rollout-a",
+                    "root_thread_id": session,
+                    "started_at_unix_ms": 1000,
+                    "raw_event_log": "trace.jsonl",
+                    "payloads_dir": "payloads",
+                }
+            ),
+            encoding="utf-8",
+        )
+        request = request or {
+            "model": "test-model",
+            "instructions": "system instructions",
             "input": [{"role": "user", "content": [{"type": "input_text", "text": "inspect this"}]}],
             "tools": [{"type": "function", "name": "workspace_read"}],
-            "headers": {"Authorization": "not-exported"}, "unknown_internal": "not-exported"}
-        response = {"response_id": "response-a", "token_usage": {"input_tokens": 120, "output_tokens": 8},
-                    "output_items": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]}]}
+            "headers": {"Authorization": "not-exported"},
+            "unknown_internal": "not-exported",
+        }
+        response = {
+            "response_id": "response-a",
+            "token_usage": {"input_tokens": 120, "output_tokens": 8},
+            "output_items": [{"type": "message", "content": [{"type": "output_text", "text": "done"}]}],
+        }
         (payloads / "1.json").write_text(json.dumps(request), encoding="utf-8")
         (payloads / "2.json").write_text(json.dumps(response), encoding="utf-8")
-        base = {"schema_version": 2, "rollout_id": "rollout-a", "thread_id": session,
-                "codex_turn_id": "turn-a", "wall_time_unix_ms": 1000}
-        events = [base | {"seq": 1, "payload": {"type": "inference_started", "inference_call_id": "infer-a",
-            "thread_id": session, "codex_turn_id": "turn-a", "model": "test-model", "provider_name": "test",
-            "request_payload": {"raw_payload_id": "raw_payload:1", "kind": {"type": "inference_request"},
-                                "path": "payloads/1.json"}}},
-            base | {"seq": 2, "payload": {"type": "inference_completed", "inference_call_id": "infer-a",
-                "response_id": "response-a", "response_payload": {"raw_payload_id": "raw_payload:2",
-                    "kind": {"type": "inference_response"}, "path": "payloads/2.json"}}}]
+        base = {
+            "schema_version": 2,
+            "rollout_id": "rollout-a",
+            "thread_id": session,
+            "codex_turn_id": "turn-a",
+            "wall_time_unix_ms": 1000,
+        }
+        events = [
+            base
+            | {
+                "seq": 1,
+                "payload": {
+                    "type": "inference_started",
+                    "inference_call_id": "infer-a",
+                    "thread_id": session,
+                    "codex_turn_id": "turn-a",
+                    "model": "test-model",
+                    "provider_name": "test",
+                    "request_payload": {
+                        "raw_payload_id": "raw_payload:1",
+                        "kind": {"type": "inference_request"},
+                        "path": "payloads/1.json",
+                    },
+                },
+            },
+            base
+            | {
+                "seq": 2,
+                "payload": {
+                    "type": "inference_completed",
+                    "inference_call_id": "infer-a",
+                    "response_id": "response-a",
+                    "response_payload": {
+                        "raw_payload_id": "raw_payload:2",
+                        "kind": {"type": "inference_response"},
+                        "path": "payloads/2.json",
+                    },
+                },
+            },
+        ]
         self.write_events(bundle, events)
         return bundle, events
 
@@ -128,8 +182,11 @@ class RolloutTraceTests(unittest.TestCase):
     def test_truncated_log_and_upstream_error_are_safe(self):
         capture = self.prepare()
         bundle, events = self.bundle(capture)
-        events[1]["payload"] = {"type": "inference_failed", "inference_call_id": "infer-a",
-                               "error": "private upstream error access_token=SECRET"}
+        events[1]["payload"] = {
+            "type": "inference_failed",
+            "inference_call_id": "infer-a",
+            "error": "private upstream error access_token=SECRET",
+        }
         self.write_events(bundle, events)
         with (bundle / "trace.jsonl").open("ab") as stream:
             stream.write(b'{"partial":')
@@ -147,5 +204,6 @@ class RolloutTraceTests(unittest.TestCase):
     def test_diagnostics_root_must_be_outside_credentials_and_workspaces(self):
         for path in (self.root / "home" / "trace", self.root / "work", self.root):
             with self.subTest(path=path), self.assertRaises(ValueError):
-                TraceRolloutDiagnostics(path, "codex.exe", self.observer,
-                                   forbidden_roots=(self.root / "home", self.root / "work"))
+                TraceRolloutDiagnostics(
+                    path, "codex.exe", self.observer, forbidden_roots=(self.root / "home", self.root / "work")
+                )

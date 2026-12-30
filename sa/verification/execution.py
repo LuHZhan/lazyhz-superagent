@@ -70,7 +70,7 @@ class VerificationExecution:
             job: 已由调度器领取的节点。
         """
         task_id = job["task_id"]
-        steps: list[PlanStep] = json.loads(job["plan_snapshot_json"])[job["step_index"]:]
+        steps: list[PlanStep] = json.loads(job["plan_snapshot_json"])[job["step_index"] :]
         config = steps[0]
         trace_step(self.trace, task_id, job, config, "running")
 
@@ -97,8 +97,17 @@ class VerificationExecution:
                 repo_id = config["repository_id"]
                 commit = json.loads(run["repo_commits_json"])[repo_id]
                 directory = session.enter_context(TemporaryDirectory(prefix="sa-metro-"))
-                device, receipt = session.enter_context(mumu.session(
-                    self.environment.workspace.executor, config, session_id, repos[repo_id], commit, directory, check_active))
+                device, receipt = session.enter_context(
+                    mumu.session(
+                        self.environment.workspace.executor,
+                        config,
+                        session_id,
+                        repos[repo_id],
+                        commit,
+                        directory,
+                        check_active,
+                    )
+                )
                 check(receipt["commit_id"] == commit, "设备加载的版本与受测版本不一致")
 
                 for index, config in enumerate(steps):
@@ -112,7 +121,8 @@ class VerificationExecution:
 
                     output = self._execute_attempt(job, config, repos, device)
                     share = (
-                        output["result"] == "pass" and index + 1 < len(steps)
+                        output["result"] == "pass"
+                        and index + 1 < len(steps)
                         and can_share_session(config, steps[index + 1])
                     )
                     if not share:
@@ -132,7 +142,12 @@ class VerificationExecution:
                 logger.exception("验证节点发生未预期异常，任务 %s，尝试 %s", task_id, job["id"])
 
     def _commit_attempt(
-        self, job: dbs.VerificationJob, config: PlanStep, output: StepOutput, *, share_device: bool,
+        self,
+        job: dbs.VerificationJob,
+        config: PlanStep,
+        output: StepOutput,
+        *,
+        share_device: bool,
     ) -> tuple[Row, dbs.VerificationJob | None]:
         """提交结果。复用设备时必须在同一事务内领取相邻节点，避免被调度器抢先领取。
 
@@ -160,7 +175,12 @@ class VerificationExecution:
         return run, following
 
     def _record_device_session(
-        self, job: dbs.VerificationJob, receipt: mumu.DeviceReceipt, session_id: str, *, reused: bool,
+        self,
+        job: dbs.VerificationJob,
+        receipt: mumu.DeviceReceipt,
+        session_id: str,
+        *,
+        reused: bool,
     ) -> Row:
         """为每个节点保存独立的设备依据，重用时不重复计入应用重启和资源回收。
 
@@ -179,7 +199,13 @@ class VerificationExecution:
         with self.environment.store.transaction() as db:
             run, _ = get_bound_attempt(db, job["task_id"], job["id"], "running")
             dbs.save_artifact(
-                db, run, job["id"], "device_session", encode(proof), tool="device_session", mime="application/json",
+                db,
+                run,
+                job["id"],
+                "device_session",
+                encode(proof),
+                tool="device_session",
+                mime="application/json",
             )
         return run
 
@@ -200,7 +226,11 @@ class VerificationExecution:
             trace_step(self.trace, task_id, job, config, "cancelled")
 
     def _execute_attempt(
-        self, job: dbs.VerificationJob, config: PlanStep, repos: dict[str, Candidate], device: Device | None = None,
+        self,
+        job: dbs.VerificationJob,
+        config: PlanStep,
+        repos: dict[str, Candidate],
+        device: Device | None = None,
     ) -> StepOutput:
         """执行一次节点尝试。只在相邻节点间共享已核验的设备。
 
@@ -258,16 +288,24 @@ class VerificationExecution:
             run, _ = get_bound_attempt(db, tools.task_id, tools.attempt, "running")
             check(json.loads(run["repo_commits_json"])[key] == commit, "本次受测提交已变化")
             used = {name for config in result.bindings.values() for name in config["targets"]}
-            record = {**result.manifest(), "commit": commit, "changed": changed,
-                      "resolved": {name: knowledge.resolve(name) for name in sorted(used)}}
-            ref = dbs.save_artifact(db, run, tools.attempt, "ontology_snapshot", encode(record),
-                                    tool="ontology", mime="application/json")
+            record = {
+                **result.manifest(),
+                "commit": commit,
+                "changed": changed,
+                "resolved": {name: knowledge.resolve(name) for name in sorted(used)},
+            }
+            ref = dbs.save_artifact(
+                db, run, tools.attempt, "ontology_snapshot", encode(record), tool="ontology", mime="application/json"
+            )
             summary = f"项目知识 v{knowledge.version}，可核验 {len(result.bindings)} 项，未绑定 {len(result.gaps)} 项"
             dbs.save_summary(db, tools.attempt, ref, summary, None)
         return result
 
     def _run_agent(
-        self, job: dbs.VerificationJob, tools: TestTools, config: PlanStep,
+        self,
+        job: dbs.VerificationJob,
+        tools: TestTools,
+        config: PlanStep,
     ) -> dict[str, object]:
         """非 VaC 角色返回节点结论并允许一次格式自纠。
 
@@ -290,7 +328,9 @@ class VerificationExecution:
             task["attachments"], task["inputImages"] = self.materials.worker_input(task_id)
             text = job["input_json"]
             for correction in range(2):
-                response = worker.execute(task, text, lambda session, turn: self.sessions.record_turn(task, session, turn))
+                response = worker.execute(
+                    task, text, lambda session, turn: self.sessions.record_turn(task, session, turn)
+                )
                 if tools.execution_error:
                     raise ValueError(tools.execution_error)
                 with self.environment.store.transaction() as db:

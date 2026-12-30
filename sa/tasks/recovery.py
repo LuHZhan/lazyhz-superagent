@@ -80,8 +80,9 @@ class TaskRecovery:
             event = EventDAO.get_uncertain_delivery(db, task_id, task["session_id"])
             if not event:
                 return False
-            receipt = DeliveryDAO.get_completed(db, task_id, event["run_id"],
-                                                event["native_session"], event["native_turn"])
+            receipt = DeliveryDAO.get_completed(
+                db, task_id, event["run_id"], event["native_session"], event["native_turn"]
+            )
             snapshot = build_task_view(db, task)
             self.workspaces.worker_context(task, snapshot, db)
         if receipt is not None:
@@ -99,7 +100,8 @@ class TaskRecovery:
             if task["status"] != "uncertain" or task["session_id"] != event["native_session"]:
                 return False
             if receipt is not None and receipt != DeliveryDAO.get_completed(
-                    db, task_id, event["run_id"], event["native_session"], event["native_turn"]):
+                db, task_id, event["run_id"], event["native_session"], event["native_turn"]
+            ):
                 return False
             if not EventDAO.confirm_delivery(
                 db, task_id, event["run_id"], event["native_session"], event["native_turn"]
@@ -113,9 +115,15 @@ class TaskRecovery:
                 TaskDAO.end_run(db, task_id, status="queued")
             else:
                 publish_output(self.workspaces, db, task_id, output)
-        trace_emit_safe(self.trace, "worker.reconciled", task_id=task_id, run_id=event["run_id"],
-                  session_id=event["native_session"], turn_id=event["native_turn"],
-                  data={"reason": "history_verified", "originalEndAt": None})
+        trace_emit_safe(
+            self.trace,
+            "worker.reconciled",
+            task_id=task_id,
+            run_id=event["run_id"],
+            session_id=event["native_session"],
+            turn_id=event["native_turn"],
+            data={"reason": "history_verified", "originalEndAt": None},
+        )
         self.trace_timing.observe(self.store, self.trace, task_id, reason="reconciled")
         return True
 
@@ -151,22 +159,35 @@ class TaskRecovery:
                 ValueError: 任务不可继续或原回合已有操作和权限变更。
             """
             task = TaskDAO.get_by_id(db, task_id)
-            if (not task or task["status"] != "uncertain" or task["stage"] != "work"
-                    or task["run_id"] is not None or not task["worker_id"] or not task["assignment_id"]
-                    or not task["session_id"] or task["hold_reason"]
-                    or get_block_reason(db, task["source_instance"], task["issue"])):
+            if (
+                not task
+                or task["status"] != "uncertain"
+                or task["stage"] != "work"
+                or task["run_id"] is not None
+                or not task["worker_id"]
+                or not task["assignment_id"]
+                or not task["session_id"]
+                or task["hold_reason"]
+                or get_block_reason(db, task["source_instance"], task["issue"])
+            ):
                 raise ValueError("任务已改变或暂停，不能继续原中断回合")
             event_rows = EventDAO.list_by_task(db, task_id)
             pending = [row for row in event_rows if row["state"] not in ("done", "superseded")]
-            if (len(pending) != 1 or pending[0]["state"] != "uncertain" or not pending[0]["run_id"]
-                    or pending[0]["native_session"] != task["session_id"]
-                    or pending[0]["native_turn"] != expected_turn_id):
+            if (
+                len(pending) != 1
+                or pending[0]["state"] != "uncertain"
+                or not pending[0]["run_id"]
+                or pending[0]["native_session"] != task["session_id"]
+                or pending[0]["native_turn"] != expected_turn_id
+            ):
                 raise ValueError("待恢复投递不唯一、原回合不匹配或已有新输入，不能重新发送")
             event = pending[0]
-            if (WorkspaceDAO.has_run_operations(db, task_id, event["run_id"])
-                    or WorkspaceDAO.has_active_requests(db, task_id)
-                    or PermissionDAO.has_unresolved_batches(db, task_id)
-                    or self.workspaces.permissions.pending(db, task)):
+            if (
+                WorkspaceDAO.has_run_operations(db, task_id, event["run_id"])
+                or WorkspaceDAO.has_active_requests(db, task_id)
+                or PermissionDAO.has_unresolved_batches(db, task_id)
+                or self.workspaces.permissions.pending(db, task)
+            ):
                 raise ValueError("原回合含操作、待处理申请或未核对权限，不能重新发送")
             view = build_task_view(db, task)
             self.workspaces.worker_context(task, view, db)
@@ -187,7 +208,11 @@ class TaskRecovery:
                 raise ValueError("核对期间任务或权限已改变，不能重新发送")
             EventDAO.set_delivery_state(db, event["source_instance"], event["event_id"], "superseded")
             self.workspaces.enqueue(db, task, "sa:continuation", event["worker_input"])
-            self.store.add_message(db, task_id, "system",
-                "已按本人明确要求继续；原回合已确认中断且无执行内容，保留原投递记录及已核对权限。")
+            self.store.add_message(
+                db,
+                task_id,
+                "system",
+                "已按本人明确要求继续；原回合已确认中断且无执行内容，保留原投递记录及已核对权限。",
+            )
         self.trace_timing.observe(self.store, self.trace, task_id, reason="retry_interrupted")
         return task_id

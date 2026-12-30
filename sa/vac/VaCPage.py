@@ -83,7 +83,7 @@ class Page:
         start, end = xml.find("<hierarchy"), xml.rfind("</hierarchy>")
         if start < 0 or end < start:
             raise ValueError("设备界面树不完整")
-        self.xml = xml[start:end + len("</hierarchy>")]
+        self.xml = xml[start : end + len("</hierarchy>")]
         try:
             self.root = ET.fromstring(self.xml)
         except ET.ParseError as error:
@@ -96,10 +96,14 @@ class Page:
         attribute = {"id": "resource-id", "text": "text"}.get(key, "content-desc")
         identifier = spec[key]
         return [
-            node for node in self.nodes
+            node
+            for node in self.nodes
             if node.get("package") == self.config["package"]
-            and (node.get(attribute, "").startswith(identifier) if key == "description_prefix"
-                 else node.get(attribute) == identifier)
+            and (
+                node.get(attribute, "").startswith(identifier)
+                if key == "description_prefix"
+                else node.get(attribute) == identifier
+            )
         ]
 
     def describe_nodes(self, offset: int) -> NodePage:
@@ -126,8 +130,13 @@ class Page:
                 parent = parents.get(node)
                 while parent is not None and parent not in indices:
                     parent = parents.get(parent)
-                page.append({"index": index, "parent_index": indices.get(parent),
-                             **{key: node.get(key)[:200] for key in fields if node.get(key)}})
+                page.append(
+                    {
+                        "index": index,
+                        "parent_index": indices.get(parent),
+                        **{key: node.get(key)[:200] for key in fields if node.get(key)},
+                    }
+                )
         return {"total": len(indices), "nodes": page}
 
     def find(self, target: str, *, required: bool = True) -> ET.Element | None:

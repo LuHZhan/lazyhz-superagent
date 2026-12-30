@@ -52,8 +52,14 @@ class FakeOpenAI:
         self.omitted_fields = set()
 
     def identity(self, *, nonce=True):
-        claims = {"iss": ISSUER, "aud": self.client, "sub": self.subject, "email": "test@example.invalid",
-                  "iat": int(time.time()) - 1, "exp": int(time.time()) + 3600}
+        claims = {
+            "iss": ISSUER,
+            "aud": self.client,
+            "sub": self.subject,
+            "email": "test@example.invalid",
+            "iat": int(time.time()) - 1,
+            "exp": int(time.time()) + 3600,
+        }
         if nonce:
             claims["nonce"] = self.nonce
         claims.update(self.claim_override)
@@ -73,9 +79,14 @@ class FakeOpenAI:
         refreshing = fields["grant_type"] == "refresh_token"
         if refreshing:
             self.refreshes += 1
-        result = {"access_token": f"synthetic-access-{self.refreshes}",
-                  "refresh_token": f"synthetic-refresh-{self.refreshes}", "id_token": self.identity(nonce=not refreshing),
-                  "token_type": "Bearer", "scope": self.scopes, "expires_in": 3600}
+        result = {
+            "access_token": f"synthetic-access-{self.refreshes}",
+            "refresh_token": f"synthetic-refresh-{self.refreshes}",
+            "id_token": self.identity(nonce=not refreshing),
+            "token_type": "Bearer",
+            "scope": self.scopes,
+            "expires_in": 3600,
+        }
         result.update(self.response_override)
         return {key: value for key, value in result.items() if key not in self.omitted_fields}
 
@@ -101,6 +112,7 @@ class SiwcTests(unittest.TestCase):
             result = {"code": "synthetic-code", "state": parameters["state"], "client_id": self.api.client}
             result.update(callback_override or {})
             return result
+
         with patch("sa.auth.client._wait_callback", side_effect=callback):
             return (auth or self.auth).login(new_account=new_account)
 
@@ -145,8 +157,10 @@ class SiwcTests(unittest.TestCase):
                 self.assertEqual(initial["client_id"], "dynamic_agent_client")
                 with auth.store.lock():
                     state = auth.store.read()
-                self.assertEqual(state["pending_registration"],
-                                 {"client_id": self.api.client, "host_id": initial["ext_agent_host_id"]})
+                self.assertEqual(
+                    state["pending_registration"],
+                    {"client_id": self.api.client, "host_id": initial["ext_agent_host_id"]},
+                )
                 self.assertEqual(state["registrations"], {})
                 self.assertIsNone(state["active"])
                 self.assertEqual(state["auth_epoch"], 0)
@@ -221,9 +235,11 @@ class SiwcTests(unittest.TestCase):
         self.auth.status()
         with self.auth.store.lock():
             initial = self.auth.store.read()
-        for pending in ({"client_id": self.api.client, "host_id": "other-host"},
-                        {"client_id": self.api.client, "host_id": initial["host_id"], "id_token": "private"},
-                        {"client_id": "dynamic_agent_client", "host_id": initial["host_id"]}):
+        for pending in (
+            {"client_id": self.api.client, "host_id": "other-host"},
+            {"client_id": self.api.client, "host_id": initial["host_id"], "id_token": "private"},
+            {"client_id": "dynamic_agent_client", "host_id": initial["host_id"]},
+        ):
             with self.subTest(pending=pending), self.auth.store.lock():
                 self.auth.store.write({**initial, "pending_registration": pending})
                 with self.assertRaises(AuthError) as caught:
@@ -231,14 +247,18 @@ class SiwcTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "storage_error")
 
     def test_callback_failure_and_changed_epoch_do_not_save_pending_registration(self):
-        with patch("sa.auth.client._wait_callback", side_effect=AuthError("declined", code="consent_denied")), \
-                self.assertRaises(AuthError):
+        with (
+            patch("sa.auth.client._wait_callback", side_effect=AuthError("declined", code="consent_denied")),
+            self.assertRaises(AuthError),
+        ):
             self.auth.login()
         with self.auth.store.lock():
             self.assertNotIn("pending_registration", self.auth.store.read())
+
         def callback(parameters, **_kwargs):
             self.auth.suspend("auth_required")
             return {"code": "synthetic-code", "client_id": self.api.client}
+
         with patch("sa.auth.client._wait_callback", side_effect=callback), self.assertRaises(AuthError) as caught:
             self.auth.login()
         self.assertEqual(caught.exception.code, "auth_changed")
@@ -257,8 +277,13 @@ class SiwcTests(unittest.TestCase):
         self.assertEqual(self.parameters["prompt"], "consent")
 
     def test_identity_errors_do_not_activate_or_overwrite_account(self):
-        for override in ({"nonce": "wrong"}, {"aud": "other"}, {"iss": "https://attacker.invalid"},
-                         {"exp": 1}, {"sub": ""}):
+        for override in (
+            {"nonce": "wrong"},
+            {"aud": "other"},
+            {"iss": "https://attacker.invalid"},
+            {"exp": 1},
+            {"sub": ""},
+        ):
             with self.subTest(override=override):
                 self.api.claim_override = override
                 with self.assertRaises(AuthError):
@@ -303,8 +328,11 @@ class SiwcTests(unittest.TestCase):
                 self.assertFalse(self.auth.status()["authenticated"])
 
     def test_standard_audience_forms_still_bind_the_registered_client(self):
-        for audience, extra in ((self.api.client, {}), ([self.api.client], {}),
-                                 ([self.api.client, "another-resource"], {"azp": self.api.client})):
+        for audience, extra in (
+            (self.api.client, {}),
+            ([self.api.client], {}),
+            ([self.api.client, "another-resource"], {"azp": self.api.client}),
+        ):
             with self.subTest(audience=audience):
                 self.api.claim_override = {"aud": audience, **extra}
                 result = self.login()
@@ -378,11 +406,13 @@ class SiwcTests(unittest.TestCase):
 
     def test_logout_while_browser_is_open_invalidates_pending_login_before_exchange(self):
         self.login()
+
         def callback(parameters, **_kwargs):
             self.auth.logout()
             self.api.requests.clear()
             parameters["redirect_uri"] = "http://127.0.0.1:12345/auth/callback"
             return {"code": "synthetic-code", "client_id": self.api.client}
+
         with patch("sa.auth.client._wait_callback", side_effect=callback), self.assertRaises(AuthError) as caught:
             self.auth.login()
         self.assertEqual(caught.exception.code, "auth_changed")
@@ -406,10 +436,19 @@ class SiwcTests(unittest.TestCase):
             _validate_id(token, self.api.client, request=self.api)
         self.assertEqual(self.api.requests, [])
         untrusted_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        claims = {"sub": "attacker", "iss": ISSUER, "aud": self.api.client,
-                  "exp": int(time.time()) + 3600, "iat": int(time.time()) - 1}
-        token = jwt.encode(claims, untrusted_key, algorithm="RS256",
-                           headers={"kid": "test-key", "jku": "https://attacker.invalid/keys"})
+        claims = {
+            "sub": "attacker",
+            "iss": ISSUER,
+            "aud": self.api.client,
+            "exp": int(time.time()) + 3600,
+            "iat": int(time.time()) - 1,
+        }
+        token = jwt.encode(
+            claims,
+            untrusted_key,
+            algorithm="RS256",
+            headers={"kid": "test-key", "jku": "https://attacker.invalid/keys"},
+        )
         with self.assertRaises(AuthError):
             _validate_id(token, self.api.client, request=self.api)
         self.assertEqual([path for _, path, _ in self.api.requests], [JWKS])
@@ -424,8 +463,12 @@ class SiwcTests(unittest.TestCase):
         self.assertEqual({grant.access_token for grant in grants}, {"synthetic-access-1"})
         self.now += 3550
         self.auth.access()
-        refreshes = [fields for _, path, fields in self.api.requests if path == TOKEN and fields["grant_type"] == "refresh_token"]
-        self.assertEqual([fields["refresh_token"] for fields in refreshes], ["synthetic-refresh-0", "synthetic-refresh-1"])
+        refreshes = [
+            fields for _, path, fields in self.api.requests if path == TOKEN and fields["grant_type"] == "refresh_token"
+        ]
+        self.assertEqual(
+            [fields["refresh_token"] for fields in refreshes], ["synthetic-refresh-0", "synthetic-refresh-1"]
+        )
         self.assertTrue(all("scope" not in fields for fields in refreshes))
 
     def test_refresh_keeps_authorization_epoch_and_honors_earliest_refresh(self):
@@ -461,11 +504,20 @@ class SiwcTests(unittest.TestCase):
 
     def test_refresh_field_diagnostics_survive_restart_without_replaying_tokens(self):
         private = "private-response-value-do-not-log"
-        for field, value in (("access_token", None), ("refresh_token", None), ("id_token", ""),
-                             ("token_type", None), ("token_type", 123), ("token_type", private),
-                             ("expires_in", private), ("expires_in", True), ("expires_in", float("nan")),
-                             ("scope", {"private": private}), ("earliest_refresh_at", private),
-                             ("earliest_refresh_at", float("inf"))):
+        for field, value in (
+            ("access_token", None),
+            ("refresh_token", None),
+            ("id_token", ""),
+            ("token_type", None),
+            ("token_type", 123),
+            ("token_type", private),
+            ("expires_in", private),
+            ("expires_in", True),
+            ("expires_in", float("nan")),
+            ("scope", {"private": private}),
+            ("earliest_refresh_at", private),
+            ("earliest_refresh_at", float("inf")),
+        ):
             with self.subTest(field=field, value=value):
                 self.api.response_override = {}
                 self.login()
@@ -555,10 +607,13 @@ class SiwcTests(unittest.TestCase):
 
     def test_unknown_or_extended_diagnostics_do_not_escape_state_or_errors(self):
         self.login()
-        for diagnostic in (None, {"stage": "private-stage", "reason": "scope"},
-                           {"stage": "token_response", "reason": "private-response"},
-                           {"stage": "token_response", "reason": "scope", "body": "private-body"},
-                           {"stage": [], "reason": "scope"}):
+        for diagnostic in (
+            None,
+            {"stage": "private-stage", "reason": "scope"},
+            {"stage": "token_response", "reason": "private-response"},
+            {"stage": "token_response", "reason": "scope", "body": "private-body"},
+            {"stage": [], "reason": "scope"},
+        ):
             with self.subTest(diagnostic=diagnostic):
                 self.assertIsNone(AuthError("safe", diagnostic=diagnostic).diagnostic)
                 with self.auth.store.lock():
@@ -604,11 +659,13 @@ class SiwcTests(unittest.TestCase):
         self.login()
         self.now += 3550
         original_write = self.auth.store.write
+
         def fail_replacement(state):
             record = state["registrations"].get("oaiapp_test", {})
             if record.get("access_token") == "synthetic-access-1":
                 raise AuthError("synthetic write failure", code="storage_error")
             original_write(state)
+
         with patch.object(self.auth.store, "write", side_effect=fail_replacement), self.assertRaises(AuthError):
             self.auth.access()
         self.assertEqual(self.api.refreshes, 1)
@@ -662,7 +719,14 @@ class SiwcTests(unittest.TestCase):
 
     def test_rate_limit_resume_rejects_other_pause_reasons_without_mutation(self):
         self.login()
-        for reason in (None, "auth_required", "access_denied", "refresh_uncertain", "invalid_client", "invalid_response"):
+        for reason in (
+            None,
+            "auth_required",
+            "access_denied",
+            "refresh_uncertain",
+            "invalid_client",
+            "invalid_response",
+        ):
             with self.subTest(reason=reason):
                 if reason is not None:
                     self.auth.suspend(reason)
@@ -677,10 +741,12 @@ class SiwcTests(unittest.TestCase):
                 self.assertEqual(len(self.api.requests), requests)
 
     def test_rate_limit_resume_rejects_unusable_credentials_or_missing_scope(self):
-        for change, code in (({"access_token": None}, "auth_required"),
-                             ({"scopes": ["openid"]}, "plan_not_authorized"),
-                             ({"refresh_pending": True}, "refresh_uncertain"),
-                             ({"refresh_pending": "false"}, "refresh_uncertain")):
+        for change, code in (
+            ({"access_token": None}, "auth_required"),
+            ({"scopes": ["openid"]}, "plan_not_authorized"),
+            ({"refresh_pending": True}, "refresh_uncertain"),
+            ({"refresh_pending": "false"}, "refresh_uncertain"),
+        ):
             with self.subTest(change=change):
                 self.login()
                 self.auth.suspend("rate_limited")
@@ -739,10 +805,12 @@ class SiwcTests(unittest.TestCase):
     def test_logout_rejects_discovery_redirect_to_non_official_host(self):
         self.login()
         original = self.api
+
         def request(method, path, fields=None):
             if path == DISCOVERY:
                 return {"issuer": ISSUER, "revocation_endpoint": "https://attacker.invalid/revoke"}
             return original(method, path, fields)
+
         self.auth._request = request
         self.assertFalse(self.auth.logout()["remoteRevocationConfirmed"])
         self.assertFalse(any(path == REVOKE for _, path, _ in self.api.requests))
@@ -761,11 +829,21 @@ class SiwcTests(unittest.TestCase):
     def test_windows_credentials_have_protected_single_principal_acl(self):
         self.login()
         advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-        advapi.GetFileSecurityW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
-                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        advapi.GetFileSecurityW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
         advapi.GetFileSecurityW.restype = wintypes.BOOL
         advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
-            ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.c_void_p,
+        ]
         advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wintypes.BOOL
         free = ctypes.WinDLL("kernel32").LocalFree
         free.argtypes = [ctypes.c_void_p]
@@ -776,12 +854,14 @@ class SiwcTests(unittest.TestCase):
             buffer = ctypes.create_string_buffer(required.value)
             self.assertTrue(advapi.GetFileSecurityW(str(path), 5, buffer, required, ctypes.byref(required)))
             output = ctypes.c_void_p()
-            self.assertTrue(advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(buffer, 1, 5, ctypes.byref(output), None))
+            self.assertTrue(
+                advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(buffer, 1, 5, ctypes.byref(output), None)
+            )
             try:
                 sddl = ctypes.wstring_at(output)
                 self.assertTrue(sddl.startswith("O:"))
                 self.assertIn("D:P", sddl)
-                owner = sddl[2:sddl.index("D:P")]
+                owner = sddl[2 : sddl.index("D:P")]
                 self.assertTrue(sddl.endswith(f";;;{owner})"))
                 self.assertEqual(sddl.count("("), 1)
                 self.assertIn("(A;", sddl)
@@ -809,8 +889,9 @@ class SiwcTests(unittest.TestCase):
         self.auth.status()
         child = "from sa.auth.storage import CredentialStore; from pathlib import Path; import sys; from sa.auth import AuthError\ntry:\n with CredentialStore(Path(sys.argv[1])).lock(timeout=0.1): print('unexpected')\nexcept AuthError as e: print(e.code)"
         with self.auth.store.lock():
-            result = subprocess.run([sys.executable, "-c", child, str(self.root)], check=False,
-                                    capture_output=True, text=True, timeout=10)
+            result = subprocess.run(
+                [sys.executable, "-c", child, str(self.root)], check=False, capture_output=True, text=True, timeout=10
+            )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "auth_busy")
 
@@ -819,11 +900,13 @@ class CallbackTests(unittest.TestCase):
     def browser(self, mutate=None):
         self.statuses = []
         self.thread_error = None
+
         def open_browser(url):
             params = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
             callback = urlsplit(params["redirect_uri"])
             query = {"code": "synthetic-code", "state": params["state"], "client_id": "oaiapp_test"}
             variants = mutate(query) if mutate else [query]
+
             def request():
                 try:
                     for variant in variants:
@@ -838,14 +921,17 @@ class CallbackTests(unittest.TestCase):
                 # 将线程中的断言或运行错误交回主测试线程，由 assertIsNone 显式判定失败。
                 except Exception as exc:  # noqa: BLE001
                     self.thread_error = exc
+
             self.thread = threading.Thread(target=request)
             self.thread.start()
             return True
+
         return open_browser
 
     def test_invalid_state_and_duplicate_fields_cannot_consume_valid_attempt(self):
-        browser = self.browser(lambda query: [{**query, "state": "incorrect"},
-                                               {**query, "code": ["one", "two"]}, query])
+        browser = self.browser(
+            lambda query: [{**query, "state": "incorrect"}, {**query, "code": ["one", "two"]}, query]
+        )
         parameters = {"state": "test-state"}
         result = _wait_callback(parameters, open_browser=browser, timeout=3)
         self.thread.join(3)
@@ -856,8 +942,11 @@ class CallbackTests(unittest.TestCase):
 
     def test_declined_consent_is_not_exchanged(self):
         with self.assertRaises(AuthError) as caught:
-            _wait_callback({"state": "test"}, open_browser=self.browser(
-                lambda query: [{"state": query["state"], "error": "access_denied"}]), timeout=3)
+            _wait_callback(
+                {"state": "test"},
+                open_browser=self.browser(lambda query: [{"state": query["state"], "error": "access_denied"}]),
+                timeout=3,
+            )
         self.thread.join(3)
         self.assertIsNone(self.thread_error)
         self.assertEqual(caught.exception.code, "consent_denied")

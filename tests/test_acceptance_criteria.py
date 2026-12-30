@@ -29,10 +29,13 @@ class AcceptanceTests(unittest.TestCase):
         self.root = Path(directory)
         self.path = self.root / "tasks.sqlite3"
         with closing(Store(self.root)) as store, store.transaction() as db:
-            db.executemany("""
+            db.executemany(
+                """
                 INSERT INTO tasks(id,source,source_instance,issue,title,instruction,description,stage,status)
                 VALUES(?,'local','demo','1','任务','验证','','work','completed')
-            """, [("task",), ("draft",), ("empty",)])
+            """,
+                [("task",), ("draft",), ("empty",)],
+            )
 
     def _create_legacy(self, rows):
         """在临时库中重建旧版清单表和一份已有历史证据的运行。
@@ -46,15 +49,21 @@ class AcceptanceTests(unittest.TestCase):
             db.execute(OLD_TABLE)
             db.executemany("INSERT INTO task_acceptance_criteria VALUES(?,?,?,?,?,?,?)", rows)
             context = {"acceptance_criteria": [{"id": "AC-1", "description": "原文"}], "supplements": []}
-            db.execute("""
+            db.execute(
+                """
                 INSERT INTO verification_runs(id,task_id,plan_revision,criteria_revision,plan_snapshot_json,
                                               repo_commits_json,context_json,status,started_at)
                 VALUES('run','task',0,5,'[]','{}',?,'verified',?)
-            """, (json.dumps(context), FIRST))
-            db.execute("""
+            """,
+                (json.dumps(context), FIRST),
+            )
+            db.execute(
+                """
                 INSERT INTO verification_artifacts(id,task_id,run_id,commit_id,kind,mime_type,content,digest,created_at)
                 VALUES('proof','task','run','{}','report','text/plain',?,'digest',?)
-            """, (b"original", FIRST))
+            """,
+                (b"original", FIRST),
+            )
             db.execute("PRAGMA user_version=6")
 
     def test_guidance_migration(self) -> None:
@@ -84,8 +93,15 @@ class AcceptanceTests(unittest.TestCase):
             db.execute("ALTER TABLE task_acceptance_criteria DROP COLUMN vac_json")
             db.execute("DROP TABLE ontology_versions")
             db.execute("PRAGMA user_version=8")
-        spec = {"step_id": "app:android", "screen": "root", "target": "panel", "prepare": [],
-                "trigger": {"action": "back", "target": "panel"}, "property": "visible", "expected": False}
+        spec = {
+            "step_id": "app:android",
+            "screen": "root",
+            "target": "panel",
+            "prepare": [],
+            "trigger": {"action": "back", "target": "panel"},
+            "property": "visible",
+            "expected": False,
+        }
         with closing(Store(self.root)) as store, store.transaction() as db:
             items, revision, confirmed = records.get_criteria(db, "task")
             self.assertTrue(confirmed)
@@ -94,15 +110,22 @@ class AcceptanceTests(unittest.TestCase):
             items[0]["vac"] = spec
             records.confirm_criteria(db, "task", items, revision=revision)
         with closing(Store(self.root)) as store, store.transaction() as db:
-            self.assertEqual(records.get_criteria(db, "task"), (items, revision+1, True))
+            self.assertEqual(records.get_criteria(db, "task"), (items, revision + 1, True))
             with self.assertRaisesRegex(ValueError, "规格"):
                 records.confirm_criteria(db, "task", [{**items[0], "vac": {**spec, "expected": 0}}])
-            self.assertEqual(records.get_criteria(db, "task"), (items, revision+1, True))
+            self.assertEqual(records.get_criteria(db, "task"), (items, revision + 1, True))
 
     def test_worker_and_vac_upgrades(self) -> None:
         """v10 补充规格列，v9 保留已有规格，两条路径均可重复打开。"""
-        spec = {"step_id": "app:android", "screen": "root", "target": "panel", "prepare": [],
-                "trigger": {"action": "back", "target": "panel"}, "property": "visible", "expected": False}
+        spec = {
+            "step_id": "app:android",
+            "screen": "root",
+            "target": "panel",
+            "prepare": [],
+            "trigger": {"action": "back", "target": "panel"},
+            "property": "visible",
+            "expected": False,
+        }
         with closing(Store(self.root)) as store, store.transaction() as db:
             records.confirm_criteria(db, "task", [{"description": "按返回键关闭面板"}])
             db.execute("UPDATE tasks SET worker_type_id='local-agent',worker_config_id='saved' WHERE id='task'")
@@ -131,14 +154,16 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_migrate_history(self):
         """确认时间只看有效项，版本包含删除项，重启不修改历史快照。"""
-        self._create_legacy([
-            ("task", "AC-1", "原文", "confirmed", 4, FIRST, 1),
-            ("task", "AC-2", "第二项", "confirmed", 4, LAST, 0),
-            ("task", "AC-7", "旧项", "deleted", 5, "2026-02-01", 9),
-            ("draft", "AC-1", "已确认", "confirmed", 1, FIRST, 0),
-            ("draft", "AC-2", "草稿", "draft", 2, None, 1),
-            ("empty", "AC-1", "已删", "deleted", 3, FIRST, 0),
-        ])
+        self._create_legacy(
+            [
+                ("task", "AC-1", "原文", "confirmed", 4, FIRST, 1),
+                ("task", "AC-2", "第二项", "confirmed", 4, LAST, 0),
+                ("task", "AC-7", "旧项", "deleted", 5, "2026-02-01", 9),
+                ("draft", "AC-1", "已确认", "confirmed", 1, FIRST, 0),
+                ("draft", "AC-2", "草稿", "draft", 2, None, 1),
+                ("empty", "AC-1", "已删", "deleted", 3, FIRST, 0),
+            ]
+        )
         for _ in range(2):
             with closing(Store(self.root)) as store, store.transaction() as db:
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
@@ -173,8 +198,9 @@ class AcceptanceTests(unittest.TestCase):
             Store(self.root)
         with closing(sqlite3.connect(self.path)) as db, db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
-            self.assertEqual(db.execute("SELECT description, position FROM task_acceptance_criteria").fetchall(),
-                             [("原文", 0)])
+            self.assertEqual(
+                db.execute("SELECT description, position FROM task_acceptance_criteria").fetchall(), [("原文", 0)]
+            )
             self.assertFalse(db.execute("PRAGMA table_info(task_acceptance_sets)").fetchall())
             db.execute("UPDATE task_acceptance_criteria SET id='AC-1'")
         with closing(Store(self.root)) as store, store.transaction() as db:

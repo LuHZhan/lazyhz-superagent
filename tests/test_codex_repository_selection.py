@@ -11,7 +11,7 @@ from sa.tasks.workspace_tools import TOOLS
 from sa.workers.codex import CodexWorkerRuntime
 from sa.workers.runtime import WorkerOutput, WorkerToolDeferred
 
-PEER = r'''
+PEER = r"""
 import json, pathlib, sys
 stage, capture = sys.argv[1:]
 access, state = stage.split('-')
@@ -65,7 +65,7 @@ for line in sys.stdin:
             call('workspace_read' if access == 'read' else 'workspace_apply_patch', arguments)
         else: complete('completed')
     else: raise AssertionError(message)
-'''
+"""
 
 
 class SelectionTools:
@@ -80,10 +80,18 @@ class SelectionTools:
         self.calls.append((task["id"], task["runId"], name, arguments))
         if name == "workspace_request":
             if self.stage.endswith("pending"):
-                raise WorkerToolDeferred(WorkerOutput(
-                    "repository_request", arguments["reason"], arguments["repository_id"], arguments["access"]))
-            return {"status": "ready", "repositoryId": "app", "access": arguments["access"],
-                    "path": "/workspace/app", "environment": "default"}
+                raise WorkerToolDeferred(
+                    WorkerOutput(
+                        "repository_request", arguments["reason"], arguments["repository_id"], arguments["access"]
+                    )
+                )
+            return {
+                "status": "ready",
+                "repositoryId": "app",
+                "access": arguments["access"],
+                "path": "/workspace/app",
+                "environment": "default",
+            }
         return {"content": "first"} if name == "workspace_read" else {"modified": True}
 
     def finish_turn(self, task):
@@ -95,10 +103,22 @@ class CodexRepositorySelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tools = SelectionTools()
-            task = {"id": "task-a", "issue": "123", "title": "轮播只显示一张", "instruction": "修复轮播",
-                    "repositoryCatalog": [{"id": "app", "description": "移动端首页", "role": "mobile",
-                                           "clone_path": "PRIVATE_PATH", "remote_url": "PRIVATE_REMOTE"}],
-                    "labels": [{"id": "1", "name": "APP端", "color": "blue"}]}
+            task = {
+                "id": "task-a",
+                "issue": "123",
+                "title": "轮播只显示一张",
+                "instruction": "修复轮播",
+                "repositoryCatalog": [
+                    {
+                        "id": "app",
+                        "description": "移动端首页",
+                        "role": "mobile",
+                        "clone_path": "PRIVATE_PATH",
+                        "remote_url": "PRIVATE_REMOTE",
+                    }
+                ],
+                "labels": [{"id": "1", "name": "APP端", "color": "blue"}],
+            }
             worker = CodexWorkerRuntime(sys.executable, root / "home", root / "work", tools)
             self.addCleanup(worker.close)
             session = None
@@ -116,8 +136,9 @@ class CodexRepositorySelectionTests(unittest.TestCase):
                     self.assertEqual(saved, [("selection-session",), ("selection-session", stage)])
                     self.assertNotIn("PRIVATE", json.dumps(report))
                     snapshot = report["snapshot"]
-                    self.assertEqual(snapshot["repositoryCatalog"],
-                                     [{"id": "app", "description": "移动端首页", "role": "mobile"}])
+                    self.assertEqual(
+                        snapshot["repositoryCatalog"], [{"id": "app", "description": "移动端首页", "role": "mobile"}]
+                    )
                     self.assertEqual(snapshot["labels"], task["labels"])
                     access, state = stage.split("-")
                     if state == "pending":
@@ -133,12 +154,27 @@ class CodexRepositorySelectionTests(unittest.TestCase):
                     session = "selection-session"
                     # 模拟下一回合业务快照；清空标签也必须送入旧会话，不能仅依赖历史上下文。
                     task["labels"] = []
-                    task["repositoryRequests"] = [{"repositoryId": "app", "status": "ready",
-                        "access": access, "grantedAccess": access, "reason": "准备已核对",
-                        "worktreePath": "PRIVATE_PATH"}]
-            self.assertEqual([name for _, _, name, _ in tools.calls], [
-                "workspace_request", "workspace_request", "workspace_read",
-                "workspace_request", "workspace_request", "workspace_apply_patch"])
+                    task["repositoryRequests"] = [
+                        {
+                            "repositoryId": "app",
+                            "status": "ready",
+                            "access": access,
+                            "grantedAccess": access,
+                            "reason": "准备已核对",
+                            "worktreePath": "PRIVATE_PATH",
+                        }
+                    ]
+            self.assertEqual(
+                [name for _, _, name, _ in tools.calls],
+                [
+                    "workspace_request",
+                    "workspace_request",
+                    "workspace_read",
+                    "workspace_request",
+                    "workspace_request",
+                    "workspace_apply_patch",
+                ],
+            )
             self.assertTrue(all(task_id == "task-a" for task_id, _, _, _ in tools.calls))
 
 

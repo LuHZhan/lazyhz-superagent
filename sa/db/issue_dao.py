@@ -27,8 +27,9 @@ class IssueDAO:
         Returns:
             最近同步的状态，尚未同步时为 None。
         """
-        row = db.execute("SELECT in_scope,closed FROM issues WHERE source_instance=? AND issue=?",
-                         (source_instance, issue)).fetchone()
+        row = db.execute(
+            "SELECT in_scope,closed FROM issues WHERE source_instance=? AND issue=?", (source_instance, issue)
+        ).fetchone()
         if row is None:
             return None
         in_scope, closed = row
@@ -45,10 +46,12 @@ class IssueDAO:
             in_scope: 处理人是否在受理范围内。
             closed: 工单是否已关闭。
         """
-        db.execute("""INSERT INTO issues(source_instance,issue,in_scope,closed) VALUES (?,?,?,?)
+        db.execute(
+            """INSERT INTO issues(source_instance,issue,in_scope,closed) VALUES (?,?,?,?)
                    ON CONFLICT(source_instance,issue) DO UPDATE SET
                    in_scope=excluded.in_scope,closed=excluded.closed""",
-                   (source_instance, issue, in_scope, closed))
+            (source_instance, issue, in_scope, closed),
+        )
 
     @staticmethod
     def list_tracked_codes(db: sqlite3.Connection, source_instance: str) -> set[str]:
@@ -61,11 +64,14 @@ class IssueDAO:
         Returns:
             仍有关联任务未完成且未跳过的工单编号集合。
         """
-        rows = db.execute("""SELECT DISTINCT t.issue FROM tasks t
+        rows = db.execute(
+            """SELECT DISTINCT t.issue FROM tasks t
                           WHERE t.source_instance=? AND t.source='coding' AND t.stage!='skipped'
                           AND t.status!='completed' AND NOT EXISTS (
                               SELECT 1 FROM issues i WHERE i.source_instance=t.source_instance
-                              AND i.issue=t.issue AND i.in_scope=0)""", (source_instance,))
+                              AND i.issue=t.issue AND i.in_scope=0)""",
+            (source_instance,),
+        )
         return {row["issue"] for row in rows}
 
     @staticmethod
@@ -80,6 +86,7 @@ class IssueDAO:
         Returns:
             工单存在且标记为可见时为 True。
         """
-        row = db.execute("SELECT 1 FROM coding_inbox WHERE source_instance=? AND issue=? AND visible=1",
-                         (source_instance, issue)).fetchone()
+        row = db.execute(
+            "SELECT 1 FROM coding_inbox WHERE source_instance=? AND issue=? AND visible=1", (source_instance, issue)
+        ).fetchone()
         return row is not None

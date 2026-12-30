@@ -11,12 +11,15 @@ CREATE TABLE IF NOT EXISTS task_acceptance_criteria (
 );
 """
 
-SCHEMA = """
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS task_acceptance_sets (
     task_id TEXT NOT NULL PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
     revision INTEGER NOT NULL DEFAULT 0 CHECK(revision >= 0), confirmed_at TEXT
 );
-""" + CRITERIA_SCHEMA + """
+"""
+    + CRITERIA_SCHEMA
+    + """
 CREATE TABLE IF NOT EXISTS verification_plans (
     task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE, steps_json TEXT NOT NULL,
     revision INTEGER NOT NULL, updated_at TEXT NOT NULL
@@ -53,6 +56,7 @@ CREATE TABLE IF NOT EXISTS verification_ontology_versions (
     PRIMARY KEY(scope, screen, version)
 );
 """
+)
 
 
 def migrate_acceptance_sets(db: Connection) -> None:
@@ -105,14 +109,23 @@ def recover_steps(db: Connection, timestamp: str) -> None:
     """
     message = "后台在验证期间中断，请从编码测试重新验证"
     # 旧版执行异常曾锁住整轮并等待节点重试。保留当时的错误与节点证据。
-    db.execute("""UPDATE verification_runs SET status='failed',
+    db.execute(
+        """UPDATE verification_runs SET status='failed',
                   finished_at=coalesce(finished_at,(SELECT max(finished_at) FROM verification_steps
                      WHERE run_id=verification_runs.id AND status='failed_execution'),?)
-                  WHERE status='failed_execution'""", (timestamp,))
-    db.execute("""UPDATE verification_runs SET status='failed',error=?,finished_at=? WHERE status='running'
-                  AND id IN (SELECT run_id FROM verification_steps WHERE status='running')""", (message, timestamp))
-    db.execute("""UPDATE verification_steps SET status='failed_execution',error=?,finished_at=?
-                  WHERE status='running'""", (message, timestamp))
+                  WHERE status='failed_execution'""",
+        (timestamp,),
+    )
+    db.execute(
+        """UPDATE verification_runs SET status='failed',error=?,finished_at=? WHERE status='running'
+                  AND id IN (SELECT run_id FROM verification_steps WHERE status='running')""",
+        (message, timestamp),
+    )
+    db.execute(
+        """UPDATE verification_steps SET status='failed_execution',error=?,finished_at=?
+                  WHERE status='running'""",
+        (message, timestamp),
+    )
 
 
 def is_verification_locked(db: Connection, task_id: str) -> bool:
@@ -125,5 +138,11 @@ def is_verification_locked(db: Connection, task_id: str) -> bool:
     Returns:
         存在尚未结束的运行中或待定验证时为 True。
     """
-    return db.execute("""SELECT 1 FROM verification_runs WHERE task_id=?
-                         AND status IN ('running','inconclusive') AND finished_at IS NULL""", (task_id,)).fetchone() is not None
+    return (
+        db.execute(
+            """SELECT 1 FROM verification_runs WHERE task_id=?
+                         AND status IN ('running','inconclusive') AND finished_at IS NULL""",
+            (task_id,),
+        ).fetchone()
+        is not None
+    )

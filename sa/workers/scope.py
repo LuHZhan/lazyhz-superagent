@@ -5,8 +5,7 @@ import re
 # 只匹配完整的肯定指令，避免把疑问、引用或否定中的关键词当成授权。
 _REPAIR_VERB = r"(?:请(?:你)?\s*)?(?:帮我\s*)?(?:继续\s*)?(?:修复|修好|修一下|修|解决|fix)\s*"
 _REPAIR = re.compile(
-    _REPAIR_VERB +
-    r"(?:(?:这[张个条项]?|该|此|当前(?:的)?|本次)?\s*(?:bug|缺陷|问题|工单))?",
+    _REPAIR_VERB + r"(?:(?:这[张个条项]?|该|此|当前(?:的)?|本次)?\s*(?:bug|缺陷|问题|工单))?",
     re.IGNORECASE,
 )
 # Allow a single repair imperative with a concrete symptom. Inspect just its

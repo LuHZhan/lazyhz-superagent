@@ -51,10 +51,15 @@ class MetroTests(unittest.TestCase):
         inventory = self.engine.plans.inventory
         data = inventory()
         self.assertEqual(data["busyDevices"], [])
-        self.assertEqual(data["lockedResources"], {
-            "devices": {"mumu": ["task"]}, "services": {"metro": ["task"]},
-            "environments": {"default": ["task"]}, "skills": {"android-dialog": ["task"]},
-        })
+        self.assertEqual(
+            data["lockedResources"],
+            {
+                "devices": {"mumu": ["task"]},
+                "services": {"metro": ["task"]},
+                "environments": {"default": ["task"]},
+                "skills": {"android-dialog": ["task"]},
+            },
+        )
 
         @contextmanager
         def session(executor, step, attempt, repo, version, directory, check):
@@ -80,18 +85,34 @@ class MetroTests(unittest.TestCase):
     def _with_screenshot(self, *, device_first=True, binding=""):
         """把只允许截图的自定义角色接在当前仓库的设备节点之后。"""
         plans = self.engine.plans
-        plans.save_resource({"kind": "skills", "id": "compare", "create": True, "revision": "",
-                             "fields": {"roles": ["custom"], "name": "视觉比对", "body": "截取当前页面",
-                                        "enabled": True, "observations": ["device_screenshot"]}})
+        plans.save_resource(
+            {
+                "kind": "skills",
+                "id": "compare",
+                "create": True,
+                "revision": "",
+                "fields": {
+                    "roles": ["custom"],
+                    "name": "视觉比对",
+                    "body": "截取当前页面",
+                    "enabled": True,
+                    "observations": ["device_screenshot"],
+                },
+            }
+        )
         repo = plans.inventory()["repositories"][0]
         steps = '["code","android","compare"]' if device_first else '["code","compare"]'
-        content = repo["toml"].replace('["code","android"]', steps) + """
+        content = (
+            repo["toml"].replace('["code","android"]', steps)
+            + """
 [steps.compare]
 name = "视觉比对"
 role = "custom"
 skill = "compare"
 execute = false
-""" + binding
+"""
+            + binding
+        )
         plans.save("demo", "app", content, repo["revision"])
         self.engine.select_plans("task", [{"repository_id": "app", "plan_id": "basic"}], 1)
 
@@ -118,8 +139,9 @@ execute = false
             self.assertIs(tools.host.device, self.client)
             self.assertIsNone(self.engine.claim())
             self.assertEqual(self.engine.plans.inventory()["busyDevices"], ["mumu"])
-            self.assertEqual({d["name"] for d in tools.definitions(task)},
-                             {"test_read", "artifact_read", "device_screenshot"})
+            self.assertEqual(
+                {d["name"] for d in tools.definitions(task)}, {"test_read", "artifact_read", "device_screenshot"}
+            )
             with self.assertRaisesRegex(ValueError, "未授权"):
                 tools.call(task, "device_ui_tree", {}, "tree")
             self.client.call.side_effect = [png]
@@ -174,8 +196,14 @@ execute = false
 
     def test_device_boundaries(self):
         """只有相同仓库、设备、应用和服务可以共用会话。"""
-        config = {"repository_id": "app", "device": "mumu", "package": "com.example.reader",
-                  "scheme": "exp+reader", "service": "metro", "runtime": {"image_id": "current"}}
+        config = {
+            "repository_id": "app",
+            "device": "mumu",
+            "package": "com.example.reader",
+            "scheme": "exp+reader",
+            "service": "metro",
+            "runtime": {"image_id": "current"},
+        }
         for key in config:
             with self.subTest(field=key):
                 self.assertFalse(can_share_session(config, {**config, key: "other"}))
@@ -183,12 +211,15 @@ execute = false
 
     def test_custom_starts_device(self):
         """独立绑定的自定义节点可新开会话，但没有手势或 VaC 授权。"""
-        self._with_screenshot(device_first=False, binding="""
+        self._with_screenshot(
+            device_first=False,
+            binding="""
 service = "metro"
 device = "mumu"
 package = "com.example.reader"
 scheme = "exp+reader"
-""")
+""",
+        )
         self._start()
 
         def compare(task, tools):
@@ -197,6 +228,7 @@ scheme = "exp+reader"
             return harness.report(tools.call(task, "device_screenshot", {}, "capture")["id"])
 
         self.compare = compare
+
         @contextmanager
         def session(executor, step, attempt, repo, version, directory, check):
             check()
@@ -293,11 +325,18 @@ scheme = "exp+reader"
         """停用资源保留方案引用，重新启用后才可启动。运行中不能改用另一设备。"""
         plans = self.engine.plans
         data = plans.inventory()
-        for kind, key, names in (("devices", "mumu", ["installation", "vm_index", "adb_server_port"]),
-                                 ("services", "metro", ["environment", "container_port"])):
+        for kind, key, names in (
+            ("devices", "mumu", ["installation", "vm_index", "adb_server_port"]),
+            ("services", "metro", ["environment", "container_port"]),
+        ):
             item = data["resources"][kind][key]
-            request = {"kind": kind, "id": key, "create": False, "revision": data["resourceRevision"],
-                       "fields": {**{name: item[name] for name in names}, "enabled": False}}
+            request = {
+                "kind": kind,
+                "id": key,
+                "create": False,
+                "revision": data["resourceRevision"],
+                "fields": {**{name: item[name] for name in names}, "enabled": False},
+            }
             data = plans.save_resource(request)
             self.assertFalse(data["resources"][kind][key]["enabled"])
             option = self.engine.view("task")["choices"][0]["plans"][0]
@@ -317,9 +356,13 @@ scheme = "exp+reader"
     def test_development_environment_read_only(self):
         """仓库隐式引用 default，直接请求也不能修改、停用或同名创建。"""
         plans = self.engine.plans
-        request = {"kind": "environments", "id": "default", "create": False,
-                   "revision": plans.inventory()["resourceRevision"],
-                   "fields": {"image": "test/changed", "cpus": 2, "memory_mb": 512, "enabled": True}}
+        request = {
+            "kind": "environments",
+            "id": "default",
+            "create": False,
+            "revision": plans.inventory()["resourceRevision"],
+            "fields": {"image": "test/changed", "cpus": 2, "memory_mb": 512, "enabled": True},
+        }
         for extra in ({}, {"fields": {"enabled": False}}, {"create": True, "copy_from": "default"}):
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "开发环境只读"):
                 plans.save_resource(request | extra)
@@ -333,9 +376,13 @@ scheme = "exp+reader"
             当前资源修订和副本配置。
         """
         plans = self.engine.plans
-        request = {"kind": "environments", "id": "runner", "create": False,
-                   "revision": plans.inventory()["resourceRevision"],
-                   "fields": {"image": "test/runner", "cpus": 2, "memory_mb": 512, "enabled": True}}
+        request = {
+            "kind": "environments",
+            "id": "runner",
+            "create": False,
+            "revision": plans.inventory()["resourceRevision"],
+            "fields": {"image": "test/runner", "cpus": 2, "memory_mb": 512, "enabled": True},
+        }
         data = plans.save_resource(request | {"create": True, "copy_from": "default"})
         self.assertEqual(data["resources"]["services"]["metro"]["environment"], "default")
         request["revision"] = data["resourceRevision"]
@@ -345,8 +392,13 @@ scheme = "exp+reader"
         """Metro 间接引用测试环境，停用后阻止启动，重新启用后运行期间不能改。"""
         plans = self.engine.plans
         request = self._test_environment()
-        service = {"kind": "services", "id": "metro", "create": False, "revision": request["revision"],
-                   "fields": {"environment": "runner", "container_port": 8081, "enabled": True}}
+        service = {
+            "kind": "services",
+            "id": "metro",
+            "create": False,
+            "revision": request["revision"],
+            "fields": {"environment": "runner", "container_port": 8081, "enabled": True},
+        }
         data = plans.save_resource(service)
         request["revision"] = data["resourceRevision"]
         data = plans.save_resource(request | {"fields": {"enabled": False}})
@@ -455,9 +507,14 @@ scheme = "exp+reader"
                 self.fail(f"意外的设备操作 {args}")
             return ""
 
-        with (patch.object(mumu, "_verify_native"), patch.object(mumu, "_connect", return_value=self.client),
-              patch.object(mumu, "_check_client"), patch.object(metro, "serve") as serve,
-              patch.object(mumu, "_foreground", return_value="41"), patch.object(mumu, "_adb", side_effect=adb)):
+        with (
+            patch.object(mumu, "_verify_native"),
+            patch.object(mumu, "_connect", return_value=self.client),
+            patch.object(mumu, "_check_client"),
+            patch.object(metro, "serve") as serve,
+            patch.object(mumu, "_foreground", return_value="41"),
+            patch.object(mumu, "_adb", side_effect=adb),
+        ):
             serve.return_value.__enter__.return_value = ("container", 9002)
             run = self.run_step()
             self.assertEqual(run["status"], "failed", run["error"])
@@ -517,8 +574,9 @@ class BridgeTests(unittest.TestCase):
         executor._inspect.return_value = {"Image": "image"}
         executor._run.return_value.code = 0
         runtime = {"profile": asdict(env), "image_id": "image", "port": 8081}
-        with patch.object(metro, "_ready", return_value=True), metro.serve(
-            executor, "test", runtime, Path("app"), "marker", Mock()
+        with (
+            patch.object(metro, "_ready", return_value=True),
+            metro.serve(executor, "test", runtime, Path("app"), "marker", Mock()),
         ):
             command = executor._run.call_args.args[0]
             self.assertEqual(command[command.index("node") + 1], "--dns-result-order=ipv4first")
@@ -542,14 +600,17 @@ class BridgeTests(unittest.TestCase):
     def test_process_marker(self):
         """旧标记和日志片段不算回执，链接限定本机和应用。"""
         step = {"runtime": {"port": 8081}, "package": "com.example.reader", "scheme": "exp+reader"}
-        with (patch.object(mumu, "_foreground", return_value="421"),
-              patch.object(metro.time, "sleep"),
-              patch.object(mumu, "_adb", side_effect=["", "old", "other marker", "marker"]) as adb):
+        with (
+            patch.object(mumu, "_foreground", return_value="421"),
+            patch.object(metro.time, "sleep"),
+            patch.object(mumu, "_adb", side_effect=["", "old", "other marker", "marker"]) as adb,
+        ):
             pid = mumu._load(Mock(), step, "marker", Mock())
         self.assertEqual(pid, "421")
         self.assertEqual(adb.call_count, 4)
-        self.assertIn("exp+reader://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081",
-                      adb.call_args_list[0].args)
+        self.assertIn(
+            "exp+reader://expo-development-client/?url=http%3A%2F%2F127.0.0.1%3A8081", adb.call_args_list[0].args
+        )
         self.assertIn("--pid=421", adb.call_args.args)
 
     def test_drift(self):
@@ -594,11 +655,15 @@ class BridgeTests(unittest.TestCase):
 
     def test_native_changes(self):
         """涉及原生依赖时阻止沿用旧包，也拒绝错误的 APK 摘要。"""
-        with (patch.object(mumu, "_git", return_value="android/build.gradle"),
-              self.assertRaisesRegex(ValueError, "手工安装")):
+        with (
+            patch.object(mumu, "_git", return_value="android/build.gradle"),
+            self.assertRaisesRegex(ValueError, "手工安装"),
+        ):
             mumu._verify_native(Mock(), "new", {"native_commit": None})
-        with (patch.object(mumu, "_adb", side_effect=["versionName=1", "package:/app/base.apk", "old  /app/base.apk"]),
-              self.assertRaisesRegex(ValueError, "摘要不符")):
+        with (
+            patch.object(mumu, "_adb", side_effect=["versionName=1", "package:/app/base.apk", "old  /app/base.apk"]),
+            self.assertRaisesRegex(ValueError, "摘要不符"),
+        ):
             mumu._check_client(Mock(), "com.example.reader", "1", {"apk_sha256": "new"})
 
     def test_busy_port(self):
@@ -611,12 +676,18 @@ class BridgeTests(unittest.TestCase):
         repo = Mock()
         repo.head.return_value = "v2"
         step = {"package": "com.example.reader", "runtime": {"port": 8081, "adb_port": 5038}}
-        with (patch.object(mumu, "_verify_native"), patch.object(mumu, "_connect", return_value=Device("device")),
-              patch.object(mumu, "_check_client"), patch.object(metro, "serve") as serve,
-              patch.object(mumu, "_adb", return_value="UsbFfs tcp:8081 tcp:4321") as adb):
+        with (
+            patch.object(mumu, "_verify_native"),
+            patch.object(mumu, "_connect", return_value=Device("device")),
+            patch.object(mumu, "_check_client"),
+            patch.object(metro, "serve") as serve,
+            patch.object(mumu, "_adb", return_value="UsbFfs tcp:8081 tcp:4321") as adb,
+        ):
             serve.return_value.__enter__.return_value = ("container", 4321)
-            with self.assertRaisesRegex(ValueError, "已有转发"), mumu.session(
-                    executor, step, "attempt", repo, "v2", executor.state_dir, Mock()):
+            with (
+                self.assertRaisesRegex(ValueError, "已有转发"),
+                mumu.session(executor, step, "attempt", repo, "v2", executor.state_dir, Mock()),
+            ):
                 self.fail("不应在已有转发上运行")
             self.assertEqual(adb.call_count, 1)
             executor.stop_task.assert_called_once_with("metro-attempt")

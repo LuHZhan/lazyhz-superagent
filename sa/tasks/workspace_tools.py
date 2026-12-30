@@ -27,7 +27,10 @@ from .workspaces import TaskWorkspaces
 
 
 def _tool(
-    name: str, description: str, properties: dict[str, object], required: list[str],
+    name: str,
+    description: str,
+    properties: dict[str, object],
+    required: list[str],
 ) -> ToolDefinition:
     """声明工作区工具允许的字段及必填项。
 
@@ -40,9 +43,17 @@ def _tool(
     Returns:
         禁止额外参数的函数工具定义。
     """
-    return {"type": "function", "name": name, "description": description,
-            "inputSchema": {"type": "object", "properties": properties, "required": required,
-                            "additionalProperties": False}}
+    return {
+        "type": "function",
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": False,
+        },
+    }
 
 
 STRING = {"type": "string"}
@@ -53,23 +64,52 @@ EXEC_TIMEOUT_DEFAULT = 60
 EXEC_TIMEOUT_DESCRIPTION = f"单位为秒，允许 {EXEC_TIMEOUT_MIN}–{EXEC_TIMEOUT_MAX}，默认 {EXEC_TIMEOUT_DEFAULT}"
 TOOLS = [
     _tool("workspace_list", "列出本 Task 的已登记仓库及实际读取/写入权限；不接受宿主路径。", {}, []),
-    _tool("workspace_request", "申请仓库读取或修改权限；范围内自动准备，超出范围只问用户一次。",
-          REPO | {"access": {"type": "string", "enum": ["read", "write"]}, "reason": STRING},
-          ["repository_id", "access", "reason"]),
-    _tool("workspace_read", "在隔离容器中读取已授权仓库的相对文件路径。",
-          REPO | {"path": STRING, "offset": {"type": "integer"}, "limit": {"type": "integer"}},
-          ["repository_id", "path"]),
-    _tool("workspace_apply_patch", "在可写仓库中唯一匹配替换 old_text；old_text 为空仅允许新建文件。",
-          REPO | {"path": STRING, "old_text": STRING, "new_text": STRING},
-          ["repository_id", "path", "old_text", "new_text"]),
-    _tool("workspace_exec", f"在 Docker 中执行 argv 数组并返回真实退出码和有界输出。cwd 为仓库内相对目录。timeout {EXEC_TIMEOUT_DESCRIPTION}。",
-          REPO | {"argv": {"type": "array", "items": STRING}, "cwd": STRING,
-                  "timeout": {"type": "integer", "minimum": EXEC_TIMEOUT_MIN, "maximum": EXEC_TIMEOUT_MAX,
-                              "description": EXEC_TIMEOUT_DESCRIPTION}}, ["repository_id", "argv"]),
-    _tool("workspace_git", "只读查询本 Task 仓库的 Git 状态或当前改动统计，worktree 模式也支持。",
-          REPO | {"action": {"type": "string", "enum": ["status", "diff"]}}, ["repository_id", "action"]),
-    _tool("workspace_process", "查询本 Task 操作的持久化结果，或停止本 Task 的容器命令。",
-          {"action": {"type": "string", "enum": ["query", "stop"]}, "operation_id": STRING}, ["action"]),
+    _tool(
+        "workspace_request",
+        "申请仓库读取或修改权限；范围内自动准备，超出范围只问用户一次。",
+        REPO | {"access": {"type": "string", "enum": ["read", "write"]}, "reason": STRING},
+        ["repository_id", "access", "reason"],
+    ),
+    _tool(
+        "workspace_read",
+        "在隔离容器中读取已授权仓库的相对文件路径。",
+        REPO | {"path": STRING, "offset": {"type": "integer"}, "limit": {"type": "integer"}},
+        ["repository_id", "path"],
+    ),
+    _tool(
+        "workspace_apply_patch",
+        "在可写仓库中唯一匹配替换 old_text；old_text 为空仅允许新建文件。",
+        REPO | {"path": STRING, "old_text": STRING, "new_text": STRING},
+        ["repository_id", "path", "old_text", "new_text"],
+    ),
+    _tool(
+        "workspace_exec",
+        f"在 Docker 中执行 argv 数组并返回真实退出码和有界输出。cwd 为仓库内相对目录。timeout {EXEC_TIMEOUT_DESCRIPTION}。",
+        REPO
+        | {
+            "argv": {"type": "array", "items": STRING},
+            "cwd": STRING,
+            "timeout": {
+                "type": "integer",
+                "minimum": EXEC_TIMEOUT_MIN,
+                "maximum": EXEC_TIMEOUT_MAX,
+                "description": EXEC_TIMEOUT_DESCRIPTION,
+            },
+        },
+        ["repository_id", "argv"],
+    ),
+    _tool(
+        "workspace_git",
+        "只读查询本 Task 仓库的 Git 状态或当前改动统计，worktree 模式也支持。",
+        REPO | {"action": {"type": "string", "enum": ["status", "diff"]}},
+        ["repository_id", "action"],
+    ),
+    _tool(
+        "workspace_process",
+        "查询本 Task 操作的持久化结果，或停止本 Task 的容器命令。",
+        {"action": {"type": "string", "enum": ["query", "stop"]}, "operation_id": STRING},
+        ["action"],
+    ),
 ]
 
 
@@ -112,8 +152,12 @@ class _WorkspaceContext:
 
 class WorkspaceTools:
     def __init__(
-        self, workspaces: TaskWorkspaces, executor: DockerExecutor, *,
-        trace: TraceSink | None = None, worktree_enabled: bool = False,
+        self,
+        workspaces: TaskWorkspaces,
+        executor: DockerExecutor,
+        *,
+        trace: TraceSink | None = None,
+        worktree_enabled: bool = False,
     ) -> None:
         self.trace = trace
         self.workspaces, self.executor = workspaces, executor
@@ -124,7 +168,12 @@ class WorkspaceTools:
         self.workspaces.prepare_environment = self.prepare_environment
 
     def prepare_environment(
-        self, task_id: str, run_id: str, repo: Repository, workspace: Worktree, access: str,
+        self,
+        task_id: str,
+        run_id: str,
+        repo: Repository,
+        workspace: Worktree,
+        access: str,
     ) -> None:
         """在启动环境前后核对任务和仓库权限。
 
@@ -184,16 +233,23 @@ class WorkspaceTools:
             parent = repo.clone_path.resolve() / ".sa-worktrees"
             name = branch.removeprefix("sa/")
             marker = absolute / ".git"
-            if (absolute != parent / name
-                    or parent.resolve() != parent or not marker.is_file() or marker.resolve() != marker
-                    or marker.stat().st_size > 4096):
+            if (
+                absolute != parent / name
+                or parent.resolve() != parent
+                or not marker.is_file()
+                or marker.resolve() != marker
+                or marker.stat().st_size > 4096
+            ):
                 raise ValueError("worktree 的路径或 Git 管理入口与已登记任务不符")
             pointer = marker.read_text(encoding="utf-8").strip()
             admin = Path(pointer.removeprefix("gitdir: ")).resolve()
             common = repo.clone_path.resolve() / ".git"
-            if (not pointer.startswith("gitdir: ") or admin.parent != common / "worktrees"
-                    or not (admin / "commondir").is_file()
-                    or (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve() != common):
+            if (
+                not pointer.startswith("gitdir: ")
+                or admin.parent != common / "worktrees"
+                or not (admin / "commondir").is_file()
+                or (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve() != common
+            ):
                 raise ValueError("worktree 的 Git 管理目录与基础仓库不符")
             return WorkspaceMount(repo.id, absolute, access, hide_git=True)
         root = self.workspaces.clone_root
@@ -218,15 +274,25 @@ class WorkspaceTools:
             if (task["id"], task.get("runId")) in self._finished_runs:
                 raise ValueError("此 Worker Turn 已结束，工具调用被拒绝")
         row = TaskDAO.get_by_id(db, task["id"])
-        if (row is None or row["run_id"] != task.get("runId") or not row["run_id"]
-                or row["status"] != "running" or row["hold_reason"]):
+        if (
+            row is None
+            or row["run_id"] != task.get("runId")
+            or not row["run_id"]
+            or row["status"] != "running"
+            or row["hold_reason"]
+        ):
             raise ValueError("此 Worker Turn 已结束或任务已暂停，工具调用被拒绝")
         if self.workspaces.permissions.pending(db, row):
             raise ValueError("新指令的权限意图尚未核对，工作区工具已暂停")
         return row
 
     def _mounts(
-        self, db: Connection, row: Row, environment: str, *, repository_ids: Collection[str] | None = None,
+        self,
+        db: Connection,
+        row: Row,
+        environment: str,
+        *,
+        repository_ids: Collection[str] | None = None,
     ) -> list[WorkspaceMount]:
         """按当前有效权限组装挂载，写入受限时独立核对读取权限。
 
@@ -255,17 +321,22 @@ class WorkspaceTools:
             if request["workspace_kind"] == "worktree" and row["workspace_kind"] != "worktree":
                 # Legacy worktrees did not opt in to Docker's protected mount.
                 continue
-            grant = dict(request) | {"access": request["granted_access"],
-                                     "decision": request["granted_decision"],
-                                     "decision_cursor": request["granted_cursor"]}
+            grant = dict(request) | {
+                "access": request["granted_access"],
+                "decision": request["granted_decision"],
+                "decision_cursor": request["granted_cursor"],
+            }
             if not self.workspaces._permitted(db, row, repo, grant):
                 # A write restriction is not a read revocation. Rebuild the
                 # effective mounts as ro when the independent read grant survives.
                 grant["access"] = "read"
                 if not self.workspaces._permitted(db, row, repo, grant):
                     continue
-            mounts.append(self._mount(repo, Path(request["worktree_path"]), grant["access"],
-                                      request["workspace_kind"], request["branch"]))
+            mounts.append(
+                self._mount(
+                    repo, Path(request["worktree_path"]), grant["access"], request["workspace_kind"], request["branch"]
+                )
+            )
         return mounts
 
     def _context(self, task: _ToolTask, repository_id: str) -> _WorkspaceContext:
@@ -295,7 +366,11 @@ class WorkspaceTools:
             return _WorkspaceContext(repo, mount, mounts, request, has_new_instruction)
 
     def call(
-        self, task: _ToolTask, name: str, arguments: _ToolArguments, call_id: str,
+        self,
+        task: _ToolTask,
+        name: str,
+        arguments: _ToolArguments,
+        call_id: str,
     ) -> dict[str, object]:
         """记录工具调用结果，等待审批或发生异常时由上层决定如何结束回合。
 
@@ -313,29 +388,57 @@ class WorkspaceTools:
             ValueError: 参数或实时授权无效。
         """
         started = monotonic()
-        scope = {"component": "workspace", "task_id": task.get("id"), "run_id": task.get("runId"),
-                 "session_id": task.get("threadId"), "item_id": call_id}
+        scope = {
+            "component": "workspace",
+            "task_id": task.get("id"),
+            "run_id": task.get("runId"),
+            "session_id": task.get("threadId"),
+            "item_id": call_id,
+        }
         request = {"name": name, "arguments": arguments, "callId": call_id}
         trace_emit_safe(self.trace, "workspace.tool.started", **scope, data=request)
         try:
             result = self._call(task, name, arguments, call_id)
         except WorkerToolDeferred as error:
-            trace_emit_safe(self.trace, "workspace.tool.completed", **scope,
-                      data={**request, "status": "waiting", "output": error.output.__dict__,
-                            "durationMs": round((monotonic() - started) * 1000)})
+            trace_emit_safe(
+                self.trace,
+                "workspace.tool.completed",
+                **scope,
+                data={
+                    **request,
+                    "status": "waiting",
+                    "output": error.output.__dict__,
+                    "durationMs": round((monotonic() - started) * 1000),
+                },
+            )
             raise
         except Exception as error:
-            trace_emit_safe(self.trace, "workspace.tool.failed", **scope,
-                      data={**request, "errorType": type(error).__name__,
-                            "error": str(error) if isinstance(error, ValueError) else "工作区操作失败",
-                            "durationMs": round((monotonic() - started) * 1000)})
+            trace_emit_safe(
+                self.trace,
+                "workspace.tool.failed",
+                **scope,
+                data={
+                    **request,
+                    "errorType": type(error).__name__,
+                    "error": str(error) if isinstance(error, ValueError) else "工作区操作失败",
+                    "durationMs": round((monotonic() - started) * 1000),
+                },
+            )
             raise
-        trace_emit_safe(self.trace, "workspace.tool.completed", **scope,
-                  data={**request, "result": result, "durationMs": round((monotonic() - started) * 1000)})
+        trace_emit_safe(
+            self.trace,
+            "workspace.tool.completed",
+            **scope,
+            data={**request, "result": result, "durationMs": round((monotonic() - started) * 1000)},
+        )
         return result
 
     def _call(
-        self, task: _ToolTask, name: str, arguments: _ToolArguments, call_id: str,
+        self,
+        task: _ToolTask,
+        name: str,
+        arguments: _ToolArguments,
+        call_id: str,
     ) -> dict[str, object]:
         """校验并执行工具，按调用 ID 复用结果并记录中断状态。
 
@@ -364,8 +467,11 @@ class WorkspaceTools:
                 operation = WorkspaceDAO.get_task_operation(db, task["id"], arguments.get("operation_id", ""))
                 if not operation:
                     raise ValueError("找不到本 Task 的操作记录")
-                return {"operationId": operation["id"], "status": operation["state"],
-                        "result": json.loads(operation["result"]) if operation["result"] else None}
+                return {
+                    "operationId": operation["id"],
+                    "status": operation["state"],
+                    "result": json.loads(operation["result"]) if operation["result"] else None,
+                }
         repo_id = arguments["repository_id"]
         context = self._context(task, repo_id)
         if name == "workspace_request":
@@ -384,8 +490,11 @@ class WorkspaceTools:
             if previous:
                 if previous["tool"] != name or previous["arguments"] != raw:
                     raise ValueError("同一工具调用 ID 对应了不同操作，拒绝重复执行")
-                return {"operationId": op_id, "status": previous["state"],
-                        "result": json.loads(previous["result"]) if previous["result"] else None}
+                return {
+                    "operationId": op_id,
+                    "status": previous["state"],
+                    "result": json.loads(previous["result"]) if previous["result"] else None,
+                }
             WorkspaceDAO.start_operation(db, op_id, task["id"], task["runId"], name, raw, now())
         return self._execute_operation(task, name, arguments, op_id, context)
 
@@ -416,15 +525,19 @@ class WorkspaceTools:
             raise ValueError("工作区工具参数缺失或含额外字段")
         for key, value in arguments.items():
             spec = schema["properties"][key]
-            valid = ((spec["type"] == "string" and isinstance(value, str))
-                     or (spec["type"] == "integer" and type(value) is int)
-                     or (spec["type"] == "array" and isinstance(value, list) and all(isinstance(v, str) for v in value)))
+            valid = (
+                (spec["type"] == "string" and isinstance(value, str))
+                or (spec["type"] == "integer" and type(value) is int)
+                or (spec["type"] == "array" and isinstance(value, list) and all(isinstance(v, str) for v in value))
+            )
             if not valid or ("enum" in spec and value not in spec["enum"]):
                 raise ValueError(f"工具参数 {key} 的类型或取值无效")
             minimum, maximum = spec.get("minimum", value), spec.get("maximum", value)
             if spec["type"] == "integer" and not minimum <= value <= maximum:
                 unit = " 秒" if name == "workspace_exec" and key == "timeout" else ""
-                raise ValueError(f"工具参数 {key} 超出允许范围：实际值 {value}{unit}，允许范围 {minimum}–{maximum}{unit}")
+                raise ValueError(
+                    f"工具参数 {key} 超出允许范围：实际值 {value}{unit}，允许范围 {minimum}–{maximum}{unit}"
+                )
         return op_id
 
     def _list_repositories(self, db: Connection, row: Row) -> dict[str, object]:
@@ -445,20 +558,28 @@ class WorkspaceTools:
 
         fields = ("repoId", "status", "reason", "access", "grantedAccess")
         requests = [
-            {key: request[key] for key in fields}
-            for request in WorkspaceDAO.list_repository_requests(db, row["id"])
+            {key: request[key] for key in fields} for request in WorkspaceDAO.list_repository_requests(db, row["id"])
         ]
         repositories = []
         for repo in repos.values():
-            repositories.append({
-                "id": repo.id, "description": repo.description, "role": repo.role,
-                "environment": repo.environment, "effectiveAccess": access.get(repo.id, "none"),
-                "permissionIntent": self.workspaces.permissions.effects(db, row, repo),
-            })
+            repositories.append(
+                {
+                    "id": repo.id,
+                    "description": repo.description,
+                    "role": repo.role,
+                    "environment": repo.environment,
+                    "effectiveAccess": access.get(repo.id, "none"),
+                    "permissionIntent": self.workspaces.permissions.effects(db, row, repo),
+                }
+            )
         return {"repositories": repositories, "requests": requests}
 
     def _request_access(
-        self, task: _ToolTask, arguments: _ToolArguments, op_id: str, context: _WorkspaceContext,
+        self,
+        task: _ToolTask,
+        arguments: _ToolArguments,
+        op_id: str,
+        context: _WorkspaceContext,
     ) -> dict[str, object]:
         """核对既有授权，只有需要新决定时才保存申请并中断当前回合。
 
@@ -483,10 +604,19 @@ class WorkspaceTools:
         if not reason or len(reason) > 4000:
             raise ValueError("仓库请求需要 1–4000 字的原因")
         if mount and (mount.access == "write" or access == "read"):
-            return {"status": "ready", "repositoryId": repo_id, "access": mount.access,
-                    "path": f"/workspace/{repo_id}", "environment": repo.environment}
-        if (request and request["workspace_kind"] == "worktree" and request["worktree_path"]
-                and task.get("workspaceKind") != "worktree"):
+            return {
+                "status": "ready",
+                "repositoryId": repo_id,
+                "access": mount.access,
+                "path": f"/workspace/{repo_id}",
+                "environment": repo.environment,
+            }
+        if (
+            request
+            and request["workspace_kind"] == "worktree"
+            and request["worktree_path"]
+            and task.get("workspaceKind") != "worktree"
+        ):
             return {"status": "blocked", "reason": "原任务保留旧 worktree，不自动移动数据；请建立新任务使用独立 clone"}
         if request and request["access"] == access and not context.has_new_instruction:
             if request["status"] == "denied":
@@ -505,7 +635,12 @@ class WorkspaceTools:
         raise WorkerToolDeferred(output)
 
     def _execute_operation(
-        self, task: _ToolTask, name: str, arguments: _ToolArguments, op_id: str, context: _WorkspaceContext,
+        self,
+        task: _ToolTask,
+        name: str,
+        arguments: _ToolArguments,
+        op_id: str,
+        context: _WorkspaceContext,
     ) -> dict[str, object]:
         """执行已登记的操作，期间持续复核挂载，结束后记录结果。
 
@@ -539,11 +674,13 @@ class WorkspaceTools:
         try:
             params = (task["id"], context.repository.environment, context.mounts)
             if name == "workspace_read":
-                result = self.executor.read_file(*params, repo_id, arguments["path"],
-                                                arguments.get("offset", 0), arguments.get("limit", 12000))
+                result = self.executor.read_file(
+                    *params, repo_id, arguments["path"], arguments.get("offset", 0), arguments.get("limit", 12000)
+                )
             elif name == "workspace_apply_patch":
-                result = self.executor.apply_patch(*params, repo_id, arguments["path"],
-                                                  arguments["old_text"], arguments["new_text"])
+                result = self.executor.apply_patch(
+                    *params, repo_id, arguments["path"], arguments["old_text"], arguments["new_text"]
+                )
             elif name == "workspace_git":
                 result = inspect_changes(context.mount.path, context.request["branch"], arguments["action"])
                 # 宿主查询无法靠停止容器撤销，返回前再次核对权限。
@@ -553,8 +690,12 @@ class WorkspaceTools:
                 cwd = arguments.get("cwd", ".")
                 if cwd.startswith(("/", "\\")) or ".." in cwd.replace("\\", "/").split("/") or ":" in cwd:
                     raise ValueError("cwd 必须是仓库内相对目录")
-                result = self.executor.execute(*params, arguments["argv"],
-                    cwd=f"/workspace/{repo_id}/" + cwd, timeout=arguments.get("timeout", EXEC_TIMEOUT_DEFAULT))
+                result = self.executor.execute(
+                    *params,
+                    arguments["argv"],
+                    cwd=f"/workspace/{repo_id}/" + cwd,
+                    timeout=arguments.get("timeout", EXEC_TIMEOUT_DEFAULT),
+                )
             state = result.get("status", "completed")
             if state not in ("completed", "failed", "cancelled", "timed_out"):
                 state = "completed"

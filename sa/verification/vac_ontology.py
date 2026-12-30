@@ -11,8 +11,12 @@ from .protocol import Criterion, PlanStep, check
 from .vac_targets import bind_targets
 
 READ_PERMISSIONS = {
-    "find": "find_element", "bounds": "find_element", "require": "find_element",
-    "visible": "read_visibility", "wait_until": "wait_until_visible", "read_position": "read_position",
+    "find": "find_element",
+    "bounds": "find_element",
+    "require": "find_element",
+    "visible": "read_visibility",
+    "wait_until": "wait_until_visible",
+    "read_position": "read_position",
 }
 CAPABILITIES = {
     "find": "确认唯一控件，记录边界。缺失或不唯一时待定。",
@@ -32,8 +36,7 @@ def _preset_actions(spec: AcceptanceSpec, targets: dict[str, Target], preset: De
     configured = preset["targets"]
     check(preset["screen"] == spec["screen"], "项目 Skill 限定了其他页面")
     for name, selector in targets.items():
-        check(name in configured and selector.items() <= configured[name].items(),
-              f"{name} 与项目 Skill 的定位不符")
+        check(name in configured and selector.items() <= configured[name].items(), f"{name} 与项目 Skill 的定位不符")
     actions = set(preset["actions"])
     allowed = {key for key, permission in READ_PERMISSIONS.items() if permission in actions}
     if spec["prepare"]:
@@ -45,8 +48,10 @@ def _preset_actions(spec: AcceptanceSpec, targets: dict[str, Target], preset: De
         if action == "tap" and "exclude" in trigger:
             check("tap_outside" in actions and subject.get("outside") == target, "项目 Skill 未授权此区域点击")
         elif action == "swipe":
-            check("swipe_down" in actions and trigger["direction"] == "down" and subject.get("handle") == target,
-                  "项目 Skill 未授权此方向或手柄")
+            check(
+                "swipe_down" in actions and trigger["direction"] == "down" and subject.get("handle") == target,
+                "项目 Skill 未授权此方向或手柄",
+            )
         elif action == "back":
             check("press_back" in actions, "项目 Skill 未授权返回键")
         else:
@@ -100,8 +105,7 @@ class VaCOntologySnapshot:
     def manifest(self) -> dict[str, object]:
         """按验收项列出允许引用的名称和操作，不注入整份本体。"""
         coverage = {
-            key: {"actions": conf["actions"], "targets": sorted(conf["targets"])}
-            for key, conf in self.bindings.items()
+            key: {"actions": conf["actions"], "targets": sorted(conf["targets"])} for key, conf in self.bindings.items()
         }
         return {**self.knowledge.manifest(), "coverage": coverage, "gaps": self.gaps}
 
@@ -126,7 +130,10 @@ class VaCOntologySnapshot:
 
 
 def bind_snapshot(
-    knowledge: SemanticSnapshot, criteria: list[Criterion], step: PlanStep, changed: list[str],
+    knowledge: SemanticSnapshot,
+    criteria: list[Criterion],
+    step: PlanStep,
+    changed: list[str],
 ) -> VaCOntologySnapshot:
     """按节点隔离验收项，过期来源只报告缺口，不将过期内容交给模型。"""
     bindings, gaps = {}, {}

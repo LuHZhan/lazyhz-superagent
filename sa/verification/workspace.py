@@ -42,9 +42,19 @@ def allowed_path(path: str, patterns: Collection[str]) -> None:
     """
     check(isinstance(path, str) and path and not any(c in path for c in "\\:\0*?[]\n\r"), "测试路径无效")
     parts = path.split("/")
-    check(len(parts) <= 64 and all(p and p == p.strip() and not p.endswith(".") and p.lower() != ".git"
-          and "~" not in p and not re.match(r"(?i)^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)", p)
-          for p in parts), "测试路径无效")
+    check(
+        len(parts) <= 64
+        and all(
+            p
+            and p == p.strip()
+            and not p.endswith(".")
+            and p.lower() != ".git"
+            and "~" not in p
+            and not re.match(r"(?i)^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)", p)
+            for p in parts
+        ),
+        "测试路径无效",
+    )
 
     @cache
     def matches(i: int, rest: tuple[str, ...]) -> bool:
@@ -106,8 +116,14 @@ class Candidate:
             destination: 当前验证尝试使用的导出目录。
         """
         destination.mkdir(parents=True, exist_ok=True)
-        _git(self.path, *_checkout_options(self.path), "checkout-index", "--all", "--force",
-             "--prefix=" + destination.as_posix() + "/")
+        _git(
+            self.path,
+            *_checkout_options(self.path),
+            "checkout-index",
+            "--all",
+            "--force",
+            "--prefix=" + destination.as_posix() + "/",
+        )
 
     def write_test(self, path: str, text: str, expected: str) -> str:
         """核对版本后仅替换并提交一个获准的测试文件，不向远端推送。
@@ -131,8 +147,12 @@ class Candidate:
         self_path = self.path
         for part in path.split("/"):
             child = self_path / part
-            check(not child.is_symlink() and child.resolve() == child
-                  and (not child.exists() or part in os.listdir(self_path)), "拒绝链接或路径别名")
+            check(
+                not child.is_symlink()
+                and child.resolve() == child
+                and (not child.exists() or part in os.listdir(self_path)),
+                "拒绝链接或路径别名",
+            )
             self_path = child
         check(not target.exists() or target.is_file() and target.stat().st_nlink == 1, "不支持此文件类型")
         args = [*_checkout_options(self.path), "--literal-pathspecs"]
@@ -145,8 +165,18 @@ class Candidate:
         try:
             _git(self.path, *args, "add", "--", path)
             if _git(self.path, *args, "diff", "--cached", "--name-only", "--", path):
-                _git(self.path, *args, "-c", "commit.gpgSign=false", "commit", "--only", "-m",
-                     "test: 补充任务验收回归", "--", path)
+                _git(
+                    self.path,
+                    *args,
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "--only",
+                    "-m",
+                    "test: 补充任务验收回归",
+                    "--",
+                    path,
+                )
         except (ValueError, OSError) as error:
             if _git(self.path, "rev-parse", "HEAD") == expected:
                 _git(self.path, *args, "restore", "--staged", "--", path)
@@ -172,13 +202,23 @@ def describe_paths(repos: dict[str, Candidate], write: bool) -> list[TestPaths]:
     for key, repo in repos.items():
         folders = (repo.path / name for name in ("__tests__", "tests", "test"))
         directories = [p.name + "/" for p in folders if p.is_dir() and p.resolve() == p]
-        result.append({"id": key, "patterns": list(repo.test_paths), "directories": directories,
-                       "writeDenied": repo.write_denied, "writable": write and bool(repo.patterns)})
+        result.append(
+            {
+                "id": key,
+                "patterns": list(repo.test_paths),
+                "directories": directories,
+                "writeDenied": repo.write_denied,
+                "writable": write and bool(repo.patterns),
+            }
+        )
     return result
 
 
 def candidates(
-    workspace: "WorkspaceTools | None", db: Connection, task: Row, selected: Collection[str] | None = None,
+    workspace: "WorkspaceTools | None",
+    db: Connection,
+    task: Row,
+    selected: Collection[str] | None = None,
 ) -> dict[str, Candidate]:
     """复用有效读取授权，独立核对测试写入范围。
 
@@ -195,7 +235,9 @@ def candidates(
         ValueError: 开发未交接或所选仓库授权已变化。
     """
     check(workspace is not None, "请先启用 Docker 工作区")
-    check(task["status"] == "completed" and not task["hold_reason"] and not task["run_id"], "请先结束编码并完成开发交接")
+    check(
+        task["status"] == "completed" and not task["hold_reason"] and not task["run_id"], "请先结束编码并完成开发交接"
+    )
     catalog = workspace.workspaces._repositories(task)
     requests = ready_repositories(db, task)
     if selected is not None:
@@ -212,7 +254,13 @@ def candidates(
             check(request["branch"] != repo.base_branch, "禁止在基线分支测试写入")
             # 开发 Worker 只申请读取不代表用户禁止写入。测试另由节点开关和 test_paths 授权。
             effects = workspace.workspaces.permissions.effects(db, task, repo)
-            result[key] = Candidate(mount.path, request["branch"], request["base_sha"], env,
-                                    repo.test_paths, write_denied=effects["write"] == "deny")
+            result[key] = Candidate(
+                mount.path,
+                request["branch"],
+                request["base_sha"],
+                env,
+                repo.test_paths,
+                write_denied=effects["write"] == "deny",
+            )
     check(requests.keys() == result.keys(), "请先核对所有仓库的读取权限")
     return result

@@ -35,7 +35,11 @@ class PermissionResolution:
     trace: TraceSink | None
 
     def _save_permission_session(
-        self, run: Run, batch_id: str, session_id: str, turn_id: str | None = None,
+        self,
+        run: Run,
+        batch_id: str,
+        session_id: str,
+        turn_id: str | None = None,
     ) -> None:
         """先绑定权限会话，再记录投递回执，避免暂停后误发或重发。
 
@@ -61,8 +65,16 @@ class PermissionResolution:
             if task["run_id"] != run.id or (turn_id is None and task["status"] != "running"):
                 raise BackendError("任务已暂停，停止权限解析投递")
             PermissionDAO.save_batch_session(db, batch_id, session_id, turn_id)
-        trace_emit_safe(self.trace, "permission.session", component="permission_interpreter", task_id=run.task["id"],
-                  run_id=run.id, session_id=session_id, turn_id=turn_id, data={"batchId": batch_id})
+        trace_emit_safe(
+            self.trace,
+            "permission.session",
+            component="permission_interpreter",
+            task_id=run.task["id"],
+            run_id=run.id,
+            session_id=session_id,
+            turn_id=turn_id,
+            data={"batchId": batch_id},
+        )
 
     def resolve(self, run: Run) -> bool:
         """在工作区操作前单独解析用户指令，并处理未确认的投递。
@@ -94,8 +106,14 @@ class PermissionResolution:
         if batch is None:
             return True
         completed = False
-        trace_emit_safe(self.trace, "permission.started", component="permission_interpreter", task_id=run.task["id"],
-                  run_id=run.id, data={"batchId": batch["id"], "context": json.loads(batch["context"])})
+        trace_emit_safe(
+            self.trace,
+            "permission.started",
+            component="permission_interpreter",
+            task_id=run.task["id"],
+            run_id=run.id,
+            data={"batchId": batch["id"], "context": json.loads(batch["context"])},
+        )
 
         save_permission = partial(self._save_permission_session, run, batch["id"])
         try:
@@ -106,9 +124,14 @@ class PermissionResolution:
             completed = True
             proceed, question = self._apply_permissions(run, batch, value)
             # 业务事务提交后才报告权限应用结果。
-            trace_emit_safe(self.trace, "permission.completed", component="permission_interpreter",
-                      task_id=run.task["id"], run_id=run.id,
-                      data={"batchId": batch["id"], "result": value, "questionId": question})
+            trace_emit_safe(
+                self.trace,
+                "permission.completed",
+                component="permission_interpreter",
+                task_id=run.task["id"],
+                run_id=run.id,
+                data={"batchId": batch["id"], "result": value, "questionId": question},
+            )
             return proceed
         except Exception as error:
             with self.store.transaction() as db:
@@ -117,23 +140,43 @@ class PermissionResolution:
                 if current["state"] == "applied":
                     raise
                 # ACP 已封存的终态可用于核对。业务事务回滚后不能重新投递同一权限批次。
-                confirmed = completed and current["native_session"] is not None and DeliveryDAO.get_completed(
-                    db, run.task["id"], run.id, current["native_session"], current["native_turn"], batch["id"]
-                ) is not None
-                uncertain = confirmed or (not completed and (
-                    current["native_session"] is not None or isinstance(error, DeliveryUncertain)))
-                detail = str(error) if isinstance(error, BackendError) else f"权限意图结果无法通过校验（{type(error).__name__}）"
+                confirmed = (
+                    completed
+                    and current["native_session"] is not None
+                    and DeliveryDAO.get_completed(
+                        db, run.task["id"], run.id, current["native_session"], current["native_turn"], batch["id"]
+                    )
+                    is not None
+                )
+                uncertain = confirmed or (
+                    not completed and (current["native_session"] is not None or isinstance(error, DeliveryUncertain))
+                )
+                detail = (
+                    str(error)
+                    if isinstance(error, BackendError)
+                    else f"权限意图结果无法通过校验（{type(error).__name__}）"
+                )
                 PermissionDAO.record_batch_error(db, batch["id"], "uncertain" if uncertain else "failed", detail)
                 EventDAO.set_run_state(db, run.task["id"], run.id, "uncertain" if uncertain else "ready")
                 status = "uncertain" if uncertain else ("paused" if task["hold_reason"] else "failed")
-                TaskDAO.end_run_if_current(db, run.task["id"], run.id, status=status,
-                                           error=task["hold_reason"] or detail)
-            trace_emit_safe(self.trace, "permission.failed", component="permission_interpreter", task_id=run.task["id"],
-                      run_id=run.id, data={"batchId": batch["id"], "error": detail, "uncertain": uncertain})
+                TaskDAO.end_run_if_current(
+                    db, run.task["id"], run.id, status=status, error=task["hold_reason"] or detail
+                )
+            trace_emit_safe(
+                self.trace,
+                "permission.failed",
+                component="permission_interpreter",
+                task_id=run.task["id"],
+                run_id=run.id,
+                data={"batchId": batch["id"], "error": detail, "uncertain": uncertain},
+            )
             return False
 
     def _apply_permissions(
-        self, run: Run, batch: PermissionBatch, value: PermissionResult,
+        self,
+        run: Run,
+        batch: PermissionBatch,
+        value: PermissionResult,
     ) -> tuple[bool, str | None]:
         """在同一事务应用授权并判断本次执行能否继续。
 
@@ -185,8 +228,9 @@ class PermissionResolution:
             if not batch["native_session"]:
                 return False
             batch = dict(batch)
-            receipt = DeliveryDAO.get_completed(db, task_id, batch["run_id"], batch["native_session"],
-                                                batch["native_turn"], batch["id"])
+            receipt = DeliveryDAO.get_completed(
+                db, task_id, batch["run_id"], batch["native_session"], batch["native_turn"], batch["id"]
+            )
             snapshot = build_task_view(db, task)
         if receipt is not None:
             value = json.loads(receipt)
@@ -204,11 +248,11 @@ class PermissionResolution:
             if task["status"] != "uncertain" or latest is None or dict(latest) != batch:
                 return False
             if receipt is not None and receipt != DeliveryDAO.get_completed(
-                    db, task_id, batch["run_id"], batch["native_session"], batch["native_turn"], batch["id"]):
+                db, task_id, batch["run_id"], batch["native_session"], batch["native_turn"], batch["id"]
+            ):
                 return False
             question = self.workspaces.permissions.apply(db, task, batch, value)
-            EventDAO.set_run_state(db, task_id, batch["run_id"], "done" if question else "ready",
-                                   expected="uncertain")
+            EventDAO.set_run_state(db, task_id, batch["run_id"], "done" if question else "ready", expected="uncertain")
             reason = task["hold_reason"] or get_block_reason(db, task["source_instance"], task["issue"])
             if reason:
                 status = "paused"

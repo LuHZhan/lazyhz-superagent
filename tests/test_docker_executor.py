@@ -36,6 +36,7 @@ class FakeDocker:
             info = next((v for v in self.containers.values() if args[-1] in (v["Id"], v["Name"])), None)
             return CommandResult(0, json.dumps([info]), "") if info else CommandResult(1, "", "No such container")
         if args[:2] == ["container", "create"]:
+
             def option(name):
                 return args[args.index(name) + 1]
 
@@ -45,18 +46,39 @@ class FakeDocker:
                 if value != "--mount":
                     continue
                 parts = dict((part.split("=", 1) if "=" in part else (part, True)) for part in args[n + 1].split(","))
-                mounts.append({"Type": "bind", "Source": parts["source"], "Destination": parts["target"], "RW": "readonly" not in parts})
+                mounts.append(
+                    {
+                        "Type": "bind",
+                        "Source": parts["source"],
+                        "Destination": parts["target"],
+                        "RW": "readonly" not in parts,
+                    }
+                )
             self.counter += 1
             identifier = f"container{self.counter}"
-            info = {"Id": identifier, "Name": option("--name"), "Image": self.image,
-                    "Config": {"User": option("--user"), "WorkingDir": option("--workdir"), "Labels": labels},
-                    "HostConfig": {"ReadonlyRootfs": "--read-only" in args, "Privileged": False,
-                        "NetworkMode": option("--network"), "IpcMode": option("--ipc"), "PidMode": "",
-                        "NanoCpus": int(float(option("--cpus")) * 1_000_000_000), "Memory": int(option("--memory")),
-                        "MemorySwap": int(option("--memory-swap")), "PidsLimit": int(option("--pids-limit")),
-                        "Init": "--init" in args, "CapDrop": [option("--cap-drop")],
-                        "SecurityOpt": [option("--security-opt")], "Tmpfs": {"/tmp": option("--tmpfs")[5:]}},
-                    "Mounts": mounts, "State": {"Running": False}}
+            info = {
+                "Id": identifier,
+                "Name": option("--name"),
+                "Image": self.image,
+                "Config": {"User": option("--user"), "WorkingDir": option("--workdir"), "Labels": labels},
+                "HostConfig": {
+                    "ReadonlyRootfs": "--read-only" in args,
+                    "Privileged": False,
+                    "NetworkMode": option("--network"),
+                    "IpcMode": option("--ipc"),
+                    "PidMode": "",
+                    "NanoCpus": int(float(option("--cpus")) * 1_000_000_000),
+                    "Memory": int(option("--memory")),
+                    "MemorySwap": int(option("--memory-swap")),
+                    "PidsLimit": int(option("--pids-limit")),
+                    "Init": "--init" in args,
+                    "CapDrop": [option("--cap-drop")],
+                    "SecurityOpt": [option("--security-opt")],
+                    "Tmpfs": {"/tmp": option("--tmpfs")[5:]},
+                },
+                "Mounts": mounts,
+                "State": {"Running": False},
+            }
             self.containers[identifier] = info
             return CommandResult(0, identifier, "")
         if args[:2] == ["container", "start"]:
@@ -89,8 +111,9 @@ class DockerExecutorTests(unittest.TestCase):
         return executor
 
     def execute(self, task="task-a", **kwargs):
-        return self.executor.execute(task, "default", self.mounts, ["python3", "-c", "print('hello')"],
-                                     cwd="/workspace/frontend", **kwargs)
+        return self.executor.execute(
+            task, "default", self.mounts, ["python3", "-c", "print('hello')"], cwd="/workspace/frontend", **kwargs
+        )
 
     def test_reuse_is_task_scoped_and_image_pinned(self):
         first = self.execute()
@@ -119,9 +142,14 @@ class DockerExecutorTests(unittest.TestCase):
         self.assertTrue(self.repo.exists())
 
     def test_security_mutations_never_reuse_a_container(self):
-        for key, value in (("Privileged", True), ("NetworkMode", "host"), ("PidsLimit", 0),
-                           ("CapAdd", ["SYS_ADMIN"]), ("SecurityOpt", ["seccomp=unconfined"]),
-                           ("Devices", [{"PathOnHost": "/dev/random"}])):
+        for key, value in (
+            ("Privileged", True),
+            ("NetworkMode", "host"),
+            ("PidsLimit", 0),
+            ("CapAdd", ["SYS_ADMIN"]),
+            ("SecurityOpt", ["seccomp=unconfined"]),
+            ("Devices", [{"PathOnHost": "/dev/random"}]),
+        ):
             before = self.execute()["containerId"]
             self.fake.containers[before]["HostConfig"][key] = value
             self.assertNotEqual(before, self.execute()["containerId"], key)
@@ -208,8 +236,11 @@ class DockerExecutorTests(unittest.TestCase):
 
     def test_subprocess_output_is_bounded_and_still_drained(self):
         executor = DockerExecutor(self.root / "runner-state", self.catalog, docker_bin=sys.executable)
-        result = executor._run(["-c", "import sys;sys.stdout.write('x'*2000000);sys.stderr.write('y'*2000000)"],
-                               output_limit=1024, timeout=10)
+        result = executor._run(
+            ["-c", "import sys;sys.stdout.write('x'*2000000);sys.stderr.write('y'*2000000)"],
+            output_limit=1024,
+            timeout=10,
+        )
         self.assertEqual(result.code, 0)
         self.assertEqual(len(result.stdout), 1024)
         self.assertEqual(len(result.stderr), 1024)
@@ -241,9 +272,15 @@ class DockerExecutorTests(unittest.TestCase):
 
     def test_file_program_rejects_traversal_before_opening_any_path(self):
         for path in ("../secret", "/etc/passwd", ".git/config", "nested/.git/index", "x\\y", "."):
-            result = subprocess.run([sys.executable, "-c", FILE_PROGRAM],
+            result = subprocess.run(
+                [sys.executable, "-c", FILE_PROGRAM],
                 input=json.dumps({"op": "read", "root": "/does-not-exist", "path": path}),
-                capture_output=True, text=True, encoding="utf-8", timeout=10, check=False)
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=10,
+                check=False,
+            )
             self.assertEqual(result.returncode, 2)
             self.assertFalse(json.loads(result.stdout)["ok"])
             self.assertNotIn("O_DIRECTORY", result.stdout)
@@ -259,14 +296,27 @@ class FileRequestTests(unittest.TestCase):
             patch.object(container_program, "_read_text", return_value=("a汉字z", 0o644)),
             patch.object(container_program.os, "close") as close,
         ):
-            result = container_program.run({
-                "op": "read", "root": "/workspace/repo", "path": "note.txt", "offset": 1, "limit": 2,
-            })
+            result = container_program.run(
+                {
+                    "op": "read",
+                    "root": "/workspace/repo",
+                    "path": "note.txt",
+                    "offset": 1,
+                    "limit": 2,
+                }
+            )
         close.assert_called_once_with(12)
-        self.assertEqual(result, {
-            "path": "note.txt", "text": "汉字", "offset": 1, "nextOffset": 3,
-            "totalCharacters": 4, "truncated": True,
-        })
+        self.assertEqual(
+            result,
+            {
+                "path": "note.txt",
+                "text": "汉字",
+                "offset": 1,
+                "nextOffset": 3,
+                "totalCharacters": 4,
+                "truncated": True,
+            },
+        )
 
     def test_patch_requires_unique_match_before_publication(self) -> None:
         """替换前检查匹配次数，提交时带上原文和原权限位。"""
@@ -277,7 +327,11 @@ class FileRequestTests(unittest.TestCase):
             patch.object(container_program.os, "close") as close,
         ):
             request: container_program.PatchRequest = {
-                "op": "patch", "root": "/workspace/repo", "path": "note.txt", "old": "word", "new": "done",
+                "op": "patch",
+                "root": "/workspace/repo",
+                "path": "note.txt",
+                "old": "word",
+                "new": "done",
             }
             with self.assertRaisesRegex(ValueError, "唯一匹配"):
                 container_program.run(request)
@@ -299,7 +353,7 @@ class EnvironmentCatalogTests(unittest.TestCase):
     def test_unsafe_and_unknown_config_values_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "environments.toml"
-            for field in ('network="host"', 'user="0:0"', 'privileged=true', 'cpus=nan', 'memory_mb=1'):
+            for field in ('network="host"', 'user="0:0"', "privileged=true", "cpus=nan", "memory_mb=1"):
                 path.write_text('[environments.default]\nimage="python:3.13-slim"\n' + field, encoding="utf-8")
                 with self.assertRaises(ValueError, msg=field):
                     EnvironmentCatalog.load(path)
@@ -312,8 +366,14 @@ class ContainerFileProgramTests(unittest.TestCase):
             root = Path(temporary)
 
             def invoke(**values):
-                process = subprocess.run([sys.executable, "-c", FILE_PROGRAM],
-                    input=json.dumps(dict(root=temporary, **values)), capture_output=True, text=True, timeout=10, check=False)
+                process = subprocess.run(
+                    [sys.executable, "-c", FILE_PROGRAM],
+                    input=json.dumps(dict(root=temporary, **values)),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
                 return json.loads(process.stdout)
 
             self.assertTrue(invoke(op="patch", path="src/test.txt", old="", new="hello")["ok"])

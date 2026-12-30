@@ -82,7 +82,10 @@ def trace_editing_intervals(value: object, question_at: str, received_at: str) -
 
 
 def _question_kind(
-    db: sqlite3.Connection, task_id: str, question_id: str, stage: str,
+    db: sqlite3.Connection,
+    task_id: str,
+    question_id: str,
+    stage: str,
 ) -> Literal["router", "repository", "permission", "worker"]:
     """按业务阶段和关联记录区分计时事件中的等待原因。
 
@@ -132,7 +135,10 @@ class TraceTaskTiming:
                     return
                 state = _TaskState(row["status"], row["stage"], row["question_id"], row["run_id"])
                 data: dict[str, object] = {
-                    "status": state.status, "stage": state.stage, "questionId": state.question_id, "reason": reason,
+                    "status": state.status,
+                    "stage": state.stage,
+                    "questionId": state.question_id,
+                    "reason": reason,
                 }
                 session_id = row["session_id"]
                 question_id = state.question_id
@@ -144,8 +150,9 @@ class TraceTaskTiming:
             # 全部业务读取结束后才调用观察者，记录失败不能回滚业务事务。
             with self._guard:
                 if self._states.get(task_id) != state:
-                    trace_emit_safe(trace, "task.state", task_id=task_id, run_id=state.run_id,
-                              session_id=session_id, data=data)
+                    trace_emit_safe(
+                        trace, "task.state", task_id=task_id, run_id=state.run_id, session_id=session_id, data=data
+                    )
                     self._states[task_id] = state
                 if question_id is not None and question_at is not None and self._questions.get(task_id) != question_id:
                     trace_emit_safe(trace, "task.waiting", task_id=task_id, session_id=session_id, data=data)
@@ -158,18 +165,26 @@ class TraceTaskTiming:
                 current = self._queues.get(task_id)
                 source, event = pending["source_instance"], pending["event_id"]
                 same_queue = (
-                    current is not None and current.stage == state.stage
-                    and current.source_instance == source and current.event_id == event
+                    current is not None
+                    and current.stage == state.stage
+                    and current.source_instance == source
+                    and current.event_id == event
                 )
                 if same_queue:
                     return
                 queue = _QueueEntry(state.stage, source, event, uuid.uuid4().hex)
                 self._queues[task_id] = queue
-                trace_emit_safe(trace, "task.queued", task_id=task_id, session_id=session_id,
-                          data={**data, "queueId": queue.queue_id, "sourceInstance": source, "eventId": event})
+                trace_emit_safe(
+                    trace,
+                    "task.queued",
+                    task_id=task_id,
+                    session_id=session_id,
+                    data={**data, "queueId": queue.queue_id, "sourceInstance": source, "eventId": event},
+                )
 
-    def claimed(self, trace: TraceSink | None, task_id: str, run_id: str, *, phase: str,
-                source_instance: str, event_id: str) -> None:
+    def claimed(
+        self, trace: TraceSink | None, task_id: str, run_id: str, *, phase: str, source_instance: str, event_id: str
+    ) -> None:
         """移除本次排队记录并将排队编号关联到实际运行。
 
         Args:
@@ -185,9 +200,18 @@ class TraceTaskTiming:
                 return
             with self._guard:
                 queue = self._queues.pop(task_id, None)
-                trace_emit_safe(trace, "task.claimed", task_id=task_id, run_id=run_id,
-                          data={"queueId": queue.queue_id if queue else None, "stage": phase,
-                                "sourceInstance": source_instance, "eventId": event_id})
+                trace_emit_safe(
+                    trace,
+                    "task.claimed",
+                    task_id=task_id,
+                    run_id=run_id,
+                    data={
+                        "queueId": queue.queue_id if queue else None,
+                        "stage": phase,
+                        "sourceInstance": source_instance,
+                        "eventId": event_id,
+                    },
+                )
 
     def observe_issue(self, store: Store, trace: TraceSink | None, source_instance: str, issue: str) -> None:
         """逐个观察指定工单关联的任务。
@@ -206,7 +230,9 @@ class TraceTaskTiming:
             for task_id in ids:
                 self.observe(store, trace, task_id, reason="issue_changed")
 
-    def reply(self, store: Store, trace: TraceSink | None, task_id: str, question_id: str, value: object, received_at: str) -> None:
+    def reply(
+        self, store: Store, trace: TraceSink | None, task_id: str, question_id: str, value: object, received_at: str
+    ) -> None:
         """以已提交的助手问题为起点记录用户答复和编辑区间。
 
         Args:
@@ -227,14 +253,31 @@ class TraceTaskTiming:
             with self._guard:
                 if self._questions.get(task_id) != question_id:
                     # 快速回复或跨进程恢复时，起点仍来自已提交的问题记录。
-                    trace_emit_safe(trace, "task.waiting", task_id=task_id,
-                              data={"questionId": question_id, "questionAt": question_at,
-                                    "reason": "reply_observed", "status": "answered"})
+                    trace_emit_safe(
+                        trace,
+                        "task.waiting",
+                        task_id=task_id,
+                        data={
+                            "questionId": question_id,
+                            "questionAt": question_at,
+                            "reason": "reply_observed",
+                            "status": "answered",
+                        },
+                    )
                     self._questions[task_id] = question_id
             intervals = trace_editing_intervals(value, question_at, received_at)
             if intervals is not None:
-                trace_emit_safe(trace, "task.editing", task_id=task_id,
-                          data={"questionId": question_id, "questionAt": question_at,
-                                "receivedAt": received_at, "intervals": intervals,
-                                "durationMs": round(sum(i["endAt"] - i["startAt"] for i in intervals)),
-                                "measurement": "browser_reported", "estimated": True})
+                trace_emit_safe(
+                    trace,
+                    "task.editing",
+                    task_id=task_id,
+                    data={
+                        "questionId": question_id,
+                        "questionAt": question_at,
+                        "receivedAt": received_at,
+                        "intervals": intervals,
+                        "durationMs": round(sum(i["endAt"] - i["startAt"] for i in intervals)),
+                        "measurement": "browser_reported",
+                        "estimated": True,
+                    },
+                )

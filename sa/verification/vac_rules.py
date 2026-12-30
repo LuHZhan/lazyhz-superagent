@@ -29,8 +29,11 @@ def read_capability(key: str, preset: DeviceBindings | None = None) -> str:
     actions = set(BUILTIN_ACTIONS)
     if preset:
         actions.intersection_update(preset["actions"])
-        actions = {name for name in actions if name not in LINKS or
-                   any(LINKS[name] in target for target in preset["targets"].values())}
+        actions = {
+            name
+            for name in actions
+            if name not in LINKS or any(LINKS[name] in target for target in preset["targets"].values())
+        }
     assertions = {"visible"}
     if not preset:
         assertions.update({"selected", "lower_half", "same_label", "appeared"})
@@ -46,7 +49,10 @@ def read_capability(key: str, preset: DeviceBindings | None = None) -> str:
 
 
 def bind_rules(
-    payload: dict[str, object], step: PlanStep, criteria: list[str], ontology: VaCOntologySnapshot | None = None,
+    payload: dict[str, object],
+    step: PlanStep,
+    criteria: list[str],
+    ontology: VaCOntologySnapshot | None = None,
 ) -> list[tuple[str, DeviceBindings, dict[str, object]]]:
     """按当前节点的定位方式选定控件，留给驱动预检后再执行。
 
@@ -105,14 +111,30 @@ def build_result(reports: list[ReportSummary], criteria: dict[str, str]) -> Step
         key = report["criterion_id"]
         tested.add(key)
         refs.append(report["report_id"])
-        evidence.append({"criterion_id": key, "expected": criteria[key], "observed": report["summary"],
-                         "references": [report["report_id"]]})
+        evidence.append(
+            {
+                "criterion_id": key,
+                "expected": criteria[key],
+                "observed": report["summary"],
+                "references": [report["report_id"]],
+            }
+        )
     outcomes = {r["result"] for r in reports}
     verdict: Verdict = "fail" if "fail" in outcomes else "inconclusive" if "inconclusive" in outcomes else "pass"
     summary = "\n".join(f"{r['criterion_id']} {r['summary']}" for r in reports)
     uncertainty: Uncertainty | None = None
     if verdict == "inconclusive":
-        uncertainty = {"reason": summary, "references": refs, "resume_condition": "核对页面标记、控件和场景前提后重新验证"}
-    return {"result": verdict, "description": f"VaC 核验了 {len(tested)} 个验收项", "summary": summary,
-            "evidence": evidence, "artifacts": refs, "uncovered": [k for k in criteria if k not in tested],
-            "uncertainty": uncertainty}
+        uncertainty = {
+            "reason": summary,
+            "references": refs,
+            "resume_condition": "核对页面标记、控件和场景前提后重新验证",
+        }
+    return {
+        "result": verdict,
+        "description": f"VaC 核验了 {len(tested)} 个验收项",
+        "summary": summary,
+        "evidence": evidence,
+        "artifacts": refs,
+        "uncovered": [k for k in criteria if k not in tested],
+        "uncertainty": uncertainty,
+    }

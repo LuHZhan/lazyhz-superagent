@@ -38,9 +38,23 @@ def cli_account(action: str, settings: Mapping[str, str]) -> int:
     """
     binary, home = codex_settings(settings)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    env = {key: os.environ[key] for key in
-           ("PATH", "SystemRoot", "WINDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-            "TMP", "TEMP", "TMPDIR", "LANG") if key in os.environ}
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+            "LANG",
+        )
+        if key in os.environ
+    }
     env.update(CODEX_HOME=str(home), CODEX_SQLITE_HOME=str(home))
     arguments = ["login", "status"] if action == "status" else [action]
     return subprocess.run([str(binary), *arguments], cwd=home, env=env, check=False).returncode
@@ -77,8 +91,15 @@ def account_action(action: str, settings: Mapping[str, str], *, expected_epoch: 
     else:
         result = auth.status()
     # 只输出已确认可公开的字段，认证客户端新增字段时不自动透传。
-    allowed = ("authenticated", "planAuthorized", "suspended", "reason", "email", "authEpoch",
-               "remoteRevocationConfirmed")
+    allowed = (
+        "authenticated",
+        "planAuthorized",
+        "suspended",
+        "reason",
+        "email",
+        "authEpoch",
+        "remoteRevocationConfirmed",
+    )
     summary = {key: result[key] for key in allowed if key in result}
     # 诊断只输出固定阶段与原因码，拒绝原始响应或未知嵌套字段。
     diagnostic = safe_diagnostic(result.get("diagnostic"))
@@ -133,14 +154,22 @@ def main() -> int:
     parser.add_argument("--mode", choices=("demo", "worker", "live"))
     parser.add_argument("--port", type=int)
     parser.add_argument("--data-dir", type=Path)
-    parser.add_argument("--project-dir", type=Path, default=Path.cwd(),
-                        help="读取该目录的 .sa 仓库/环境配置和 .env.local；不改变任务工作目录")
+    parser.add_argument(
+        "--project-dir",
+        type=Path,
+        default=Path.cwd(),
+        help="读取该目录的 .sa 仓库/环境配置和 .env.local；不改变任务工作目录",
+    )
     parser.add_argument("--open", action="store_true", help="在浏览器中打开本地工作台")
     setup = parser.add_mutually_exclusive_group()
     setup.add_argument("--login", action="store_true", help="通过 OpenAI 官方 SIWC 登录并授权订阅额度")
     setup.add_argument("--auth-status", action="store_true", help="查看本地授权状态，不发起模型请求")
-    setup.add_argument("--resume-auth-epoch", type=int, metavar="EPOCH",
-                       help="本人确认额度可用后，解除指定 authEpoch 的 SIWC 限额暂停；不重发任务")
+    setup.add_argument(
+        "--resume-auth-epoch",
+        type=int,
+        metavar="EPOCH",
+        help="本人确认额度可用后，解除指定 authEpoch 的 SIWC 限额暂停；不重发任务",
+    )
     setup.add_argument("--logout", action="store_true", help="撤销 SA 授权会话并停止本地使用凭据")
     setup.add_argument("--save-coding-token", action="store_true", help="在当前项目加密保存 CODING 个人访问令牌")
     args = parser.parse_args()
@@ -151,7 +180,15 @@ def main() -> int:
             return 0
         settings = runtime_settings(os.environ, args.project_dir)
         if args.login or args.auth_status or args.logout or args.resume_auth_epoch is not None:
-            action = "resume" if args.resume_auth_epoch is not None else "login" if args.login else "logout" if args.logout else "status"
+            action = (
+                "resume"
+                if args.resume_auth_epoch is not None
+                else "login"
+                if args.login
+                else "logout"
+                if args.logout
+                else "status"
+            )
             return account_action(action, settings, expected_epoch=args.resume_auth_epoch)
         mode, port, directory = launch_settings(args, os.environ)
         app = Application(mode, directory, settings, project_root=args.project_dir)

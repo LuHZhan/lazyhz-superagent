@@ -98,18 +98,28 @@ class Device:
         if name == "device_action":
             action, points = args["action"], args["coordinates"]
             lengths = {"tap": 2, "swipe": 4, "back": 0}
-            check(isinstance(action, str) and action in lengths and isinstance(points, list)
-                  and len(points) == lengths[action] and all(type(p) is int and 0 <= p <= 16384 for p in points),
-                  "仅支持点击、滑动和返回")
-            commands[name] = ["shell", "input", *(["keyevent", "4"] if action == "back" else [action, *map(str, points)])]
+            check(
+                isinstance(action, str)
+                and action in lengths
+                and isinstance(points, list)
+                and len(points) == lengths[action]
+                and all(type(p) is int and 0 <= p <= 16384 for p in points),
+                "仅支持点击、滑动和返回",
+            )
+            commands[name] = [
+                "shell",
+                "input",
+                *(["keyevent", "4"] if action == "back" else [action, *map(str, points)]),
+            ]
         deadline = time.monotonic() + timeout
         adb = [*self.adb, "-s", self.serial]
         try:
             if name == "device_ui_tree" and self.dynamic_window and self.verify:
                 output = capture_hierarchy(adb, deadline)
             else:
-                output = subprocess.run([*adb, *commands[name]], timeout=min(timeout, 20),
-                                        capture_output=True, check=True).stdout
+                output = subprocess.run(
+                    [*adb, *commands[name]], timeout=min(timeout, 20), capture_output=True, check=True
+                ).stdout
                 if name == "device_ui_tree" and self.verify and b"could not get idle state" in output:
                     self.verify()
                     output = capture_hierarchy(adb, deadline)
@@ -159,8 +169,17 @@ def definition(name: str, description: str, **fields: dict[str, object]) -> Tool
     Returns:
         不允许传入额外字段的函数工具定义。
     """
-    return {"type": "function", "name": name, "description": description, "inputSchema": {
-        "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}
+    return {
+        "type": "function",
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": fields,
+            "required": list(fields),
+            "additionalProperties": False,
+        },
+    }
 
 
 @dataclass(frozen=True)
@@ -183,7 +202,10 @@ class CheckContext:
 
 
 def prepare_check(
-    criterion_id: str, config: DeviceBindings, request: dict[str, object], context: CheckContext,
+    criterion_id: str,
+    config: DeviceBindings,
+    request: dict[str, object],
+    context: CheckContext,
 ) -> Callable[[], ReportSummary]:
     """统一预检和执行，普通测试与独立复跑使用同一驱动、时限和 Oracle。
 
@@ -241,8 +263,14 @@ def prepare_check(
 
 class TestTools:
     def __init__(
-        self, engine: "Verification", job: dbs.VerificationJob, repos: dict[str, "Candidate"],
-        config: PlanStep, directory: str, lock: threading.Lock, device: Device | None = None,
+        self,
+        engine: "Verification",
+        job: dbs.VerificationJob,
+        repos: dict[str, "Candidate"],
+        config: PlanStep,
+        directory: str,
+        lock: threading.Lock,
+        device: Device | None = None,
     ) -> None:
         """为单次节点尝试绑定工具权限。
 
@@ -289,33 +317,68 @@ class TestTools:
         if self.config["role"] == "real_test":
             result.append(definition("vac_capability_read", "传 index 查 VaC 索引，传能力 ID 查单项说明", id=STRING))
             if not self.ontology:
-                result.extend([
-                    definition("source_search", "搜索受测源码字面量，path_filter 为空串时不限路径",
-                               **REPO, query=STRING, path_filter=STRING),
-                    definition("source_files", "按路径子串列出受测文件，每页 100 项，offset 从 0 开始",
-                               **REPO, path_filter=STRING, offset=offset),
-                    definition("source_lines", "读取带行号的源码，offset 为跳过的行数，每页 60 行",
-                               **REPO, path=STRING, offset=offset),
-                ])
+                result.extend(
+                    [
+                        definition(
+                            "source_search",
+                            "搜索受测源码字面量，path_filter 为空串时不限路径",
+                            **REPO,
+                            query=STRING,
+                            path_filter=STRING,
+                        ),
+                        definition(
+                            "source_files",
+                            "按路径子串列出受测文件，每页 100 项，offset 从 0 开始",
+                            **REPO,
+                            path_filter=STRING,
+                            offset=offset,
+                        ),
+                        definition(
+                            "source_lines",
+                            "读取带行号的源码，offset 为跳过的行数，每页 60 行",
+                            **REPO,
+                            path=STRING,
+                            offset=offset,
+                        ),
+                    ]
+                )
                 authorized = self.config["tools"] if self.config.get("skill") else OBSERVATION_TOOLS
                 for name in OBSERVATION_TOOLS:
                     if name in authorized:
                         fields = {"offset": offset} if name == "device_ui_tree" else {}
-                        description = ("offset=0 读取新快照，随后按同一快照翻页，每页 80 个节点"
-                                       if fields else "只读观察当前应用截图")
+                        description = (
+                            "offset=0 读取新快照，随后按同一快照翻页，每页 80 个节点"
+                            if fields
+                            else "只读观察当前应用截图"
+                        )
                         result.append(definition(name, description, **fields))
             if self.ontology:
-                result.extend([
-                    definition("browse_semantics", "按名称、定义或映射检索术语，空串列出标识", query=STRING),
-                    definition("resolve_semantics", "读取术语、项目映射、关系、约束与来源", id=STRING),
-                ])
+                result.extend(
+                    [
+                        definition("browse_semantics", "按名称、定义或映射检索术语，空串列出标识", query=STRING),
+                        definition("resolve_semantics", "读取术语、项目映射、关系、约束与来源", id=STRING),
+                    ]
+                )
             return result
         if self.config["execute"]:
-            result.append(definition("test_exec", "只读仓库内执行测试。临时文件放 /tmp。用返回的 id 举证。",
-                                     **REPO, argv={"type": "array", "items": STRING}))
+            result.append(
+                definition(
+                    "test_exec",
+                    "只读仓库内执行测试。临时文件放 /tmp。用返回的 id 举证。",
+                    **REPO,
+                    argv={"type": "array", "items": STRING},
+                )
+            )
         if any(p["write_paths"] for p in self.permissions.values()):
-            result.append(definition("test_write_tool", "提交单个白名单内的测试文件全文。提交后须重新执行测试。",
-                                     **REPO, path=STRING, content=STRING))
+            result.append(
+                definition(
+                    "test_write_tool",
+                    "提交单个白名单内的测试文件全文。提交后须重新执行测试。",
+                    **REPO,
+                    path=STRING,
+                    content=STRING,
+                )
+            )
         for name in self.config.get("tools", []):
             # Skill 保留底层手势授权。call() 也按此清单拒绝直接提交的手势。
             if name == "device_action":
@@ -350,8 +413,13 @@ class TestTools:
             if row["mime_type"] == "image/png":
                 return {"id": key, "image": row["content"]}
             text = row["content"].decode()
-            return {"id": key, "text": text[offset:offset+12000], "length": len(text), "summary": row["summary"],
-                    "summary_error": row["summary_error"]}
+            return {
+                "id": key,
+                "text": text[offset : offset + 12000],
+                "length": len(text),
+                "summary": row["summary"],
+                "summary_error": row["summary_error"],
+            }
 
     def _mounts(self, environment: str) -> list[WorkspaceMount]:
         """只导出当前环境获准使用的仓库，同一版本重复使用已导出的目录。
@@ -393,8 +461,10 @@ class TestTools:
                 self.get_active_attempt(db)
             commits = json.loads(run["repo_commits_json"])
             repo = self.repos[key]
-            check(self.permissions[key]["write_paths"] and list(repo.patterns) == self.permissions[key]["write_paths"],
-                  "本仓库没有测试文件写入权限")
+            check(
+                self.permissions[key]["write_paths"] and list(repo.patterns) == self.permissions[key]["write_paths"],
+                "本仓库没有测试文件写入权限",
+            )
             self.executor.stop_task(self.attempt)
             commits[key] = repo.write_test(args["path"], args["content"], commits[key])
             self.exported.discard(key)
@@ -415,18 +485,27 @@ class TestTools:
         check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
         if self.config.get("skill"):
             live = skills(self.engine.root).get(self.config["skill"])
-            check(live and live["enabled"] and self.config["role"] in live["roles"]
-                  and live["tools"] == self.config["tools"]
-                  and (self.config["role"] != "real_test" or live.get("vac") == self.config["vac"]),
-                  "测试节点的设备授权已变化")
+            check(
+                live
+                and live["enabled"]
+                and self.config["role"] in live["roles"]
+                and live["tools"] == self.config["tools"]
+                and (self.config["role"] != "real_test" or live.get("vac") == self.config["vac"]),
+                "测试节点的设备授权已变化",
+            )
         # Git 和 Skill 读取可能耗时，实际发令前再核对取消状态。
         with self.engine.store.transaction() as db:
             active, _ = self.get_active_attempt(db)
             if self.config.get("ontology"):
                 self.engine.ensure_ontology_scope(db, self.task_id, self.config)
             check(active["repo_commits_json"] == run["repo_commits_json"], "受测版本已改变")
-        check(not self.engine.closed and not self.finished and not self.execution_error
-              and self.serial == self.device.serial, "设备核验已停止或设备已变更")
+        check(
+            not self.engine.closed
+            and not self.finished
+            and not self.execution_error
+            and self.serial == self.device.serial,
+            "设备核验已停止或设备已变更",
+        )
 
     def check_ontology_access(self) -> None:
         """在查询知识前后确认授权、版本和设备仍与当前尝试一致。
@@ -459,7 +538,10 @@ class TestTools:
             raise FatalToolError(self.execution_error) from error
 
     def prepare_rules(
-        self, payload: dict[str, object], *, digest: str | None = None,
+        self,
+        payload: dict[str, object],
+        *,
+        digest: str | None = None,
     ) -> list[Callable[[], ReportSummary]]:
         """整批预检，通过后返回只供宿主调用的执行函数，不触发设备操作。"""
         check(self.config["role"] == "real_test" and not self.finished, "当前节点不能执行 VaC")
@@ -487,15 +569,30 @@ class TestTools:
             if not checks:
                 reason = payload["reason"]
                 ref = dbs.save_artifact(db, run, self.attempt, "rule_gap", reason, tool="rule_generation")
-                return {"result": "inconclusive", "description": "未生成可执行的 VaC 规则", "summary": reason,
-                        "evidence": [], "artifacts": [ref], "uncovered": list(self.criteria),
-                        "uncertainty": {"reason": reason, "references": [ref],
-                                        "resume_condition": "补充控件标识或必要的测试前提后重新验证"}}
+                return {
+                    "result": "inconclusive",
+                    "description": "未生成可执行的 VaC 规则",
+                    "summary": reason,
+                    "evidence": [],
+                    "artifacts": [ref],
+                    "uncovered": list(self.criteria),
+                    "uncertainty": {
+                        "reason": reason,
+                        "references": [ref],
+                        "resume_condition": "补充控件标识或必要的测试前提后重新验证",
+                    },
+                }
         with self.device_lock:
             return build_result([execute() for execute in checks], self.criteria)
 
     def _prepare_vac(
-        self, run: Row, criterion_id: str, config: DeviceBindings, request: dict[str, object], *, digest: str | None,
+        self,
+        run: Row,
+        criterion_id: str,
+        config: DeviceBindings,
+        request: dict[str, object],
+        *,
+        digest: str | None,
     ) -> Callable[[], ReportSummary]:
         """为一项检查创建独立驱动，先校验，调用返回的函数时才访问设备。
 
@@ -513,6 +610,7 @@ class TestTools:
             ValueError: 请求未通过参数校验。
             FatalToolError: 设备执行中断，已开始的设备调用不得重放。
         """
+
         def write(kind: str, data: EvidenceRecord | CheckReport, key: str | None) -> str:
             """逐条保存依据，取消后仍保留已发出操作的原始回执。
 
@@ -527,9 +625,16 @@ class TestTools:
             with self.engine.store.transaction() as db:
                 if kind in ("vac_request", "vac_report"):
                     self.get_active_attempt(db)
-                return dbs.save_artifact(db, run, self.attempt, kind, encode(data), key=key,
-                                         tool="vac_device" if kind == "vac_report" else "vac_evidence",
-                                         mime="application/json")
+                return dbs.save_artifact(
+                    db,
+                    run,
+                    self.attempt,
+                    kind,
+                    encode(data),
+                    key=key,
+                    tool="vac_device" if kind == "vac_report" else "vac_evidence",
+                    mime="application/json",
+                )
 
         context = CheckContext(self.device, lambda: self._check_device(run), write, self.ontology, digest)
         run_prepared = prepare_check(criterion_id, config, request, context)
@@ -538,15 +643,29 @@ class TestTools:
             """执行前清空观察快照，不允许跨设备操作复用分页。"""
             self.tree_snapshot = None
             report = run_prepared()
-            trace_emit_safe(self.engine.service.trace, "verification.vac.report", task_id=self.task_id, run_id=run["id"],
-                      data={"attemptId": self.attempt, "repositoryId": self.config.get("repository_id"),
-                            "criterionId": criterion_id, "reportId": report["report_id"], "status": report["result"]})
+            trace_emit_safe(
+                self.engine.service.trace,
+                "verification.vac.report",
+                task_id=self.task_id,
+                run_id=run["id"],
+                data={
+                    "attemptId": self.attempt,
+                    "repositoryId": self.config.get("repository_id"),
+                    "criterionId": criterion_id,
+                    "reportId": report["report_id"],
+                    "status": report["result"],
+                },
+            )
             return report
 
         return execute
 
     def call(
-        self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str,
+        self,
+        task: WorkerInput,
+        name: str,
+        arguments: dict[str, object],
+        call_id: str,
     ) -> dict[str, object]:
         """在绑定身份下分派工具，整份 VaC 请求与普通设备操作互斥。
 
@@ -574,7 +693,11 @@ class TestTools:
             raise FatalToolError(self.execution_error) from error
 
     def _dispatch(
-        self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str,
+        self,
+        task: WorkerInput,
+        name: str,
+        arguments: dict[str, object],
+        call_id: str,
     ) -> dict[str, object]:
         """验证工具名和调用身份，按角色允许的能力分派请求。
 
@@ -591,10 +714,17 @@ class TestTools:
         check(task.get("vacPhase") != "criteria", "独立检查点阶段只能阅读原始验收要求")
         # 续接同一 Codex 会话时注册表必须固定，按当前阶段在实际分发处收窄访问。
         if task.get("vacPhase") == "diagnosis":
-            check(task.get("vacRole") == "reviewer" and name == "artifact_read" and isinstance(arguments, dict)
-                  and arguments.get("id") in task.get("diagnosisRefs", ()), "诊断只能读取本次未通过检查的原始证据")
+            check(
+                task.get("vacRole") == "reviewer"
+                and name == "artifact_read"
+                and isinstance(arguments, dict)
+                and arguments.get("id") in task.get("diagnosisRefs", ()),
+                "诊断只能读取本次未通过检查的原始证据",
+            )
         schema = next((d["inputSchema"] for d in self.definitions(task) if d["name"] == name), None)
-        check(schema and isinstance(arguments, dict) and set(arguments) == set(schema["required"]), "未授权工具或参数无效")
+        check(
+            schema and isinstance(arguments, dict) and set(arguments) == set(schema["required"]), "未授权工具或参数无效"
+        )
         args = cast(_TestArguments, arguments)
         with self.engine.store.transaction() as db:
             run, _ = self.get_active_attempt(db)
@@ -615,7 +745,11 @@ class TestTools:
         return self._use_workspace(run, name, args, call_id)
 
     def _observe_device(
-        self, task: WorkerInput, name: str, args: _TestArguments, run: Row,
+        self,
+        task: WorkerInput,
+        name: str,
+        args: _TestArguments,
+        run: Row,
     ) -> dict[str, object]:
         """在锁内核对设备，分页只能复用同一角色和同一阶段的界面树。
 
@@ -664,7 +798,11 @@ class TestTools:
         return self._save_receipt(run, name, kind, content, True, mime)
 
     def _use_workspace(
-        self, run: Row, name: str, args: _TestArguments, call_id: str,
+        self,
+        run: Row,
+        name: str,
+        args: _TestArguments,
+        call_id: str,
     ) -> dict[str, object]:
         """按当前授权访问源码或运行测试命令，执行后保存命令回执。
 
@@ -693,16 +831,18 @@ class TestTools:
             if name == "source_search":
                 result = self.executor.search_source(*source, args["query"], args["path_filter"], frozen=True)
             else:
-                result = self.executor.explore_source(*source, args.get("path_filter", ""),
-                                                      args["offset"], args.get("path", ""))
+                result = self.executor.explore_source(
+                    *source, args.get("path_filter", ""), args["offset"], args.get("path", "")
+                )
             result.pop("containerId", None)
             with _execution():
                 self._check_device(run)
             return result
         if name == "test_read":
             return self._read_test_file(args, env, mounts, run)
-        result = self.executor.execute(self.attempt, env, mounts, args["argv"], cwd=f"/workspace/{key}",
-                                       timeout=300, report=True)
+        result = self.executor.execute(
+            self.attempt, env, mounts, args["argv"], cwd=f"/workspace/{key}", timeout=300, report=True
+        )
         if result["status"] == "timed_out":
             raise FatalToolError("测试命令超时")
         if result["status"] not in ("completed", "failed") or result["truncated"]:
@@ -712,7 +852,11 @@ class TestTools:
         return self._save_receipt(run, name, kind, content, success, "text/plain; charset=utf-8")
 
     def _read_test_file(
-        self, args: _TestArguments, environment: str, mounts: list[WorkspaceMount], run: Row,
+        self,
+        args: _TestArguments,
+        environment: str,
+        mounts: list[WorkspaceMount],
+        run: Row,
     ) -> dict[str, object]:
         """读取受测文件。自定义节点可将读取结果作为证据，需单独存档。
 
@@ -725,7 +869,9 @@ class TestTools:
         Returns:
             文件内容及自定义节点可引用的记录 ID。
         """
-        result = self.executor.read_file(self.attempt, environment, mounts, args["repository_id"], args["path"], args["offset"])
+        result = self.executor.read_file(
+            self.attempt, environment, mounts, args["repository_id"], args["path"], args["offset"]
+        )
         if self.config["role"] == "real_test":
             with _execution():
                 self._check_device(run)
@@ -734,12 +880,19 @@ class TestTools:
             return result
         with self.engine.store.transaction() as db:
             active, _ = self.get_active_attempt(db)
-            ref = dbs.save_artifact(db, active, self.attempt, "tool_call",
-                                    encode({"arguments": args, "result": result}), tool="test_read")
+            ref = dbs.save_artifact(
+                db, active, self.attempt, "tool_call", encode({"arguments": args, "result": result}), tool="test_read"
+            )
         return result | {"id": ref}
 
     def _save_receipt(
-        self, run: Row, name: str, kind: str, content: str | bytes, success: bool, mime: str,
+        self,
+        run: Row,
+        name: str,
+        kind: str,
+        content: str | bytes,
+        success: bool,
+        mime: str,
     ) -> dict[str, object]:
         """确认受测提交未变化后保存原始回执，长文本在事务提交后生成摘要。
 

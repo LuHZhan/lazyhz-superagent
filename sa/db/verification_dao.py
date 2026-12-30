@@ -120,9 +120,7 @@ def list_running_plans(db: Connection) -> list[Row]:
     Returns:
         每轮验证的任务 ID 和启动时保存的方案 JSON。
     """
-    return db.execute(
-        "SELECT task_id, plan_snapshot_json FROM verification_runs WHERE status='running'"
-    ).fetchall()
+    return db.execute("SELECT task_id, plan_snapshot_json FROM verification_runs WHERE status='running'").fetchall()
 
 
 def get_plan(db: Connection, task_id: str) -> tuple[list[PlanStep], int]:
@@ -135,9 +133,7 @@ def get_plan(db: Connection, task_id: str) -> tuple[list[PlanStep], int]:
     Returns:
         节点列表和版本号。版本 0 表示未保存，已保存的空列表表示本次不测试。
     """
-    row = db.execute(
-        "SELECT * FROM verification_plans WHERE task_id=?", (task_id,)
-    ).fetchone()
+    row = db.execute("SELECT * FROM verification_plans WHERE task_id=?", (task_id,)).fetchone()
     if row is None:
         return [], 0
 
@@ -288,7 +284,10 @@ def _save_criteria(
 
 
 def _prepare_criteria(
-    db: Connection, task_id: str, items: list[CriterionDraft], existing_items: list[Criterion],
+    db: Connection,
+    task_id: str,
+    items: list[CriterionDraft],
+    existing_items: list[Criterion],
 ) -> tuple[list[tuple[str, str, str, int, str | None, str | None]], list[str]]:
     """分配不重复的验收项编号，原文修改后丢弃不再适用的标注。
 
@@ -314,9 +313,7 @@ def _prepare_criteria(
     criteria_rows = []
     for index, item in enumerate(items):
         check(
-            isinstance(item, dict)
-            and nonempty(item.get("description"))
-            and len(item["description"]) <= 2000,
+            isinstance(item, dict) and nonempty(item.get("description")) and len(item["description"]) <= 2000,
             "验收条件需要 1–2000 字符的描述",
         )
         criterion_id = item.get("id")
@@ -366,12 +363,8 @@ def build_requirement(db: Connection, task: Row) -> Requirement:
         由标题、描述和指令组成的需求正文，以及用户的补充消息。
     """
     return {
-        "requirement": "\n".join(
-            filter(None, (task["title"], task["description"], task["instruction"]))
-        ),
-        "supplements": ConversationDAO.list_supplements(
-            db, task["id"], task["instruction"]
-        ),
+        "requirement": "\n".join(filter(None, (task["title"], task["description"], task["instruction"]))),
+        "supplements": ConversationDAO.list_supplements(db, task["id"], task["instruction"]),
     }
 
 
@@ -513,7 +506,10 @@ class _PriorStep(TypedDict):
 
 
 def _collect_progress(
-    db: Connection, run_id: str, steps: list[PlanStep], repository_id: str | None,
+    db: Connection,
+    run_id: str,
+    steps: list[PlanStep],
+    repository_id: str | None,
 ) -> tuple[list[_PriorStep], set[str]]:
     """整轮汇总验收覆盖情况，只交接相同仓库的已通过节点。
 
@@ -596,9 +592,7 @@ def _build_step_input(run: Row, step: PlanStep, prior_steps: list[_PriorStep]) -
     if repository_id:
         context["repository_id"] = repository_id
         context["plan_id"] = step["plan_id"]
-        context["coding_handoff"]["artifacts"] = (
-            [patches[repository_id]] if repository_id in patches else []
-        )
+        context["coding_handoff"]["artifacts"] = [patches[repository_id]] if repository_id in patches else []
     for key, paths in context.pop("paths").items():
         if repository_id and key != repository_id:
             continue
@@ -639,9 +633,7 @@ def advance_run(db: Connection, run: Row, index: int) -> tuple[str, PlanStep] | 
     prior_steps, covered_ids = _collect_progress(db, run["id"], steps, repository_id)
     if index == len(steps):
         context = json.loads(run["context_json"])
-        missing_ids = [
-            item["id"] for item in context["acceptance_criteria"] if item["id"] not in covered_ids
-        ]
+        missing_ids = [item["id"] for item in context["acceptance_criteria"] if item["id"] not in covered_ids]
         _finish_coverage(db, run["id"], missing_ids)
         return None
 
@@ -725,16 +717,26 @@ def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict[str, obj
         if kind == "review_decision":
             check("review_draft" in events and kind not in events, "VaC 审批顺序无效")
         events[kind] = item
-    check(events.keys() >= {"review_criteria", "review_draft", "review_decision"},
-          "VaC 执行需要独立检查点、编写和审查记录")
+    check(
+        events.keys() >= {"review_criteria", "review_draft", "review_decision"},
+        "VaC 执行需要独立检查点、编写和审查记录",
+    )
     draft, initial = events["review_draft"], events["review_criteria"]
     decision = events["review_decision"]
     digest = program_digest(draft["program"])
-    check(all(nonempty(draft.get(k)) and nonempty(initial.get(k))
-              and draft[k] != initial[k] == decision.get(k) for k in ("session", "worker")),
-          "VaC 审查身份与编写者未隔离")
-    check(decision.get("decision") == "execute" and draft.get("digest") == digest == decision.get("digest")
-          and draft["program"].get("checks"), "VaC 程序版本或审查意见不一致")
+    check(
+        all(
+            nonempty(draft.get(k)) and nonempty(initial.get(k)) and draft[k] != initial[k] == decision.get(k)
+            for k in ("session", "worker")
+        ),
+        "VaC 审查身份与编写者未隔离",
+    )
+    check(
+        decision.get("decision") == "execute"
+        and draft.get("digest") == digest == decision.get("digest")
+        and draft["program"].get("checks"),
+        "VaC 程序版本或审查意见不一致",
+    )
     return draft["program"], digest
 
 
@@ -753,20 +755,29 @@ def _check_review(db: Connection, run: Row, step: Row, version: str, output: Ste
             requests.append(json.loads(row["content"]))
         else:
             reports.append(row["id"])
-    check(len(requests) == len(checks) == len(reports) > 0
-          and reports == output["artifacts"], "VaC 程序版本、审查意见或报告不一致")
+    check(
+        len(requests) == len(checks) == len(reports) > 0 and reports == output["artifacts"],
+        "VaC 程序版本、审查意见或报告不一致",
+    )
     config = json.loads(run["plan_snapshot_json"])[step["step_index"]]
     for item, request, report in zip(checks, requests, reports, strict=True):
         actual = request["data"]
         expected = compile_program(item["request"]) if config.get("ontology") else item["request"]
-        check(request["report_id"] == report and request["criterion_id"] == item["criterion_id"]
-              and actual.get("review_digest") == digest
-              and encode({k: actual.get(k) for k in ("steps", "expect")}) == encode(expected),
-              "VaC 执行步骤、断言或验收项与已审程序不一致")
+        check(
+            request["report_id"] == report
+            and request["criterion_id"] == item["criterion_id"]
+            and actual.get("review_digest") == digest
+            and encode({k: actual.get(k) for k in ("steps", "expect")}) == encode(expected),
+            "VaC 执行步骤、断言或验收项与已审程序不一致",
+        )
         if "targets" in item:
             bound = actual["bindings"]
-            check(bound["package"] == config["package"] and bound["screen"] == item["screen"]
-                  and bound["targets"] == item["targets"], "VaC 执行目标与已审程序不一致")
+            check(
+                bound["package"] == config["package"]
+                and bound["screen"] == item["screen"]
+                and bound["targets"] == item["targets"],
+                "VaC 执行目标与已审程序不一致",
+            )
 
 
 def check_output(db: Connection, run: Row, step: Row, output: StepOutput) -> list[str]:
@@ -794,9 +805,7 @@ def check_output(db: Connection, run: Row, step: Row, output: StepOutput) -> lis
             (run["task_id"], run["id"], step["id"], version),
         )
     }
-    criteria_ids = {
-        c["id"] for c in json.loads(step["input_json"])["acceptance_criteria"]
-    }
+    criteria_ids = {c["id"] for c in json.loads(step["input_json"])["acceptance_criteria"]}
     covered = validate(output, criteria_ids, records, step["role"])
     # 普通节点可以提交辅助证据，但不能代替指定的设备检查。
     required = {c["id"]: c["vac"] for c in json.loads(run["context_json"])["acceptance_criteria"] if "vac" in c}
@@ -818,17 +827,16 @@ def check_output(db: Connection, run: Row, step: Row, output: StepOutput) -> lis
             _check_review(db, run, step, version, output)
         if output["result"] == "fail":
             reports = (json.loads(r["report"]) for r in records.values() if r["report"])
-            failures = {
-                r["report_id"]: r["criterion_id"]
-                for r in reports
-                if r["result"] == "fail"
-            }
+            failures = {r["report_id"]: r["criterion_id"] for r in reports if r["result"] == "fail"}
             check_failure(output, records, failures)
     return covered
 
 
 def accept_step_result(
-    db: Connection, run: Row, step: Row, output: StepOutput,
+    db: Connection,
+    run: Row,
+    step: Row,
+    output: StepOutput,
 ) -> tuple[str, tuple[str, PlanStep] | None]:
     """复核输出和证据，完成本次尝试并推进节点或更新整轮状态。
 
@@ -869,9 +877,7 @@ def accept_step_result(
                 run["id"],
             ),
         )
-    return db.execute(
-        "SELECT status FROM verification_runs WHERE id=?", (run["id"],)
-    ).fetchone()[0], waiting
+    return db.execute("SELECT status FROM verification_runs WHERE id=?", (run["id"],)).fetchone()[0], waiting
 
 
 def _list_attempts(db: Connection, run_id: str) -> list[dict[str, object]]:
@@ -927,7 +933,9 @@ def _list_artifacts(db: Connection, run_id: str) -> list[dict[str, object]]:
 
 
 def build_verification_snapshot(
-    db: Connection, task_id: str, run_id: str | None = None,
+    db: Connection,
+    task_id: str,
+    run_id: str | None = None,
 ) -> VerificationSnapshot:
     """返回工作台视图，不下发冻结的内部设备配置。
 
@@ -968,7 +976,11 @@ def build_verification_snapshot(
 
 
 def _build_run_view(
-    db: Connection, task: Row, run_id: str, criteria_revision: int, plan_revision: int,
+    db: Connection,
+    task: Row,
+    run_id: str,
+    criteria_revision: int,
+    plan_revision: int,
 ) -> RunView:
     """组装选中运行的历史快照，标记过期状态并去掉内部设备和授权配置。
 
@@ -1015,8 +1027,16 @@ def _build_run_view(
             {
                 k: v
                 for k, v in s.items()
-                if k not in ("instructions", "tools", "vac", "runtime", "builder_instructions", "ontology_scope",
-                             "review_instructions")
+                if k
+                not in (
+                    "instructions",
+                    "tools",
+                    "vac",
+                    "runtime",
+                    "builder_instructions",
+                    "ontology_scope",
+                    "review_instructions",
+                )
             }
             for s in plan_snapshot
         ],
@@ -1046,7 +1066,11 @@ def save_plan(db: Connection, task_id: str, clean: list[PlanStep], revision: int
 
 
 def save_summary(
-    db: Connection, attempt: str, ref: str, summary: str | None, error: str | None,
+    db: Connection,
+    attempt: str,
+    ref: str,
+    summary: str | None,
+    error: str | None,
 ) -> None:
     """更新指定尝试的材料摘要。
 
@@ -1211,9 +1235,7 @@ def cancel_run(db: Connection, run_id: str) -> None:
     )
 
 
-def is_human_step_submitted(
-    db: Connection, task_id: str, attempt_id: str, step_id: str
-) -> bool:
+def is_human_step_submitted(db: Connection, task_id: str, attempt_id: str, step_id: str) -> bool:
     """检查指定的人工验收尝试是否已提交，供调用方忽略重复提交。
 
     Args:
@@ -1225,12 +1247,15 @@ def is_human_step_submitted(
     Returns:
         该任务下的指定人工节点尝试已完成时返回 True。
     """
-    return db.execute(
-        """SELECT 1 FROM verification_steps s
+    return (
+        db.execute(
+            """SELECT 1 FROM verification_steps s
         JOIN verification_runs v ON s.run_id=v.id WHERE v.task_id=? AND s.id=? AND s.step_id=?
         AND s.role='human' AND s.status='completed'""",
-        (task_id, attempt_id, step_id),
-    ).fetchone() is not None
+            (task_id, attempt_id, step_id),
+        ).fetchone()
+        is not None
+    )
 
 
 def finish_inconclusive(db: Connection, run_id: str) -> None:
@@ -1254,7 +1279,13 @@ def finish_inconclusive(db: Connection, run_id: str) -> None:
 
 
 def read_handoff(
-    db: Connection, task_id: str, run: Row, key: str, attempt: str, *, own_evidence_only: bool = False,
+    db: Connection,
+    task_id: str,
+    run: Row,
+    key: str,
+    attempt: str,
+    *,
+    own_evidence_only: bool = False,
 ) -> Row | None:
     """仅向当前节点提供自身记录和本仓库已交接的材料。
 

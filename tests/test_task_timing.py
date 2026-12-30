@@ -41,8 +41,9 @@ class TaskTimingTests(unittest.TestCase):
             self.events.append({"kind": kind, **fields})
 
         self.trace.emit.side_effect = observe
-        self.service = TaskService(self.store, self.router,
-                                   Workers(lambda identity, tools: Mock(wraps=self.runtime)), trace=self.trace)
+        self.service = TaskService(
+            self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.runtime)), trace=self.trace
+        )
 
     def tearDown(self):
         self.assertFalse(any(self.transaction_observations), "观察回调不能发生在业务事务中")
@@ -64,8 +65,18 @@ class TaskTimingTests(unittest.TestCase):
 
     @staticmethod
     def reply(task):
-        return Trigger("localhost", "localhost", task["questionId"], "local:" + task["id"],
-                       "", "", "owner", "版本 1.2", task["id"], task["questionId"])
+        return Trigger(
+            "localhost",
+            "localhost",
+            task["questionId"],
+            "local:" + task["id"],
+            "",
+            "",
+            "owner",
+            "版本 1.2",
+            task["id"],
+            task["questionId"],
+        )
 
     def test_question_reply_editing_and_duplicate_have_stable_identity(self):
         task_id, task = self.question()
@@ -84,8 +95,7 @@ class TaskTimingTests(unittest.TestCase):
         queues = self.rows("task.queued")
         claims = self.rows("task.claimed")
         self.assertEqual([row["data"]["stage"] for row in queues], ["route", "work", "work"])
-        self.assertEqual([row["data"]["queueId"] for row in claims],
-                         [row["data"]["queueId"] for row in queues[:2]])
+        self.assertEqual([row["data"]["queueId"] for row in claims], [row["data"]["queueId"] for row in queues[:2]])
         self.assertEqual(len({row["data"]["queueId"] for row in queues}), 3)
         self.assertEqual(self.store.tasks()[0]["id"], task_id)
 
@@ -162,7 +172,9 @@ class TaskTimingTests(unittest.TestCase):
         self.store = Store(self.directory)
         self.addCleanup(self.store.close)
         self.events.clear()
-        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: self.runtime), trace=self.trace)
+        self.service = TaskService(
+            self.store, self.router, Workers(lambda identity, tools: self.runtime), trace=self.trace
+        )
         self.service.accept(self.reply(task))
         self.assertEqual(self.rows("task.waiting")[0]["data"]["questionAt"], question_at)
         self.assertEqual(self.rows("task.waiting")[0]["data"]["status"], "answered")
@@ -199,20 +211,29 @@ class EditingIntervalTests(unittest.TestCase):
 
     def test_intervals_are_bounded_ordered_and_do_not_include_inactive_gaps(self):
         start = datetime.fromisoformat(self.QUESTION).timestamp() * 1000
-        value = {"intervals": [{"startAt": start + 1000, "endAt": start + 3000},
-                               {"startAt": start + 50_000, "endAt": start + 60_100}]}
+        value = {
+            "intervals": [
+                {"startAt": start + 1000, "endAt": start + 3000},
+                {"startAt": start + 50_000, "endAt": start + 60_100},
+            ]
+        }
         intervals = trace_editing_intervals(value, self.QUESTION, self.RECEIVED)
         self.assertEqual(sum(i["endAt"] - i["startAt"] for i in intervals), 12_000)
 
     def test_invalid_interval_shapes_and_numbers_are_ignored(self):
         start = datetime.fromisoformat(self.QUESTION).timestamp() * 1000
-        bad = [None, {}, {"intervals": []}, {"intervals": [{"startAt": start, "endAt": start}] * 129},
-               {"intervals": [{"startAt": True, "endAt": start}]},
-               {"intervals": [{"startAt": float("inf"), "endAt": start}]},
-               {"intervals": [{"startAt": start - 1, "endAt": start}]},
-               {"intervals": [{"startAt": start, "endAt": start + 70_000}]},
-               {"intervals": [{"startAt": start, "endAt": start + 100}, {"startAt": start + 50, "endAt": start + 200}]},
-               {"intervals": [{"startAt": start, "endAt": start - 1}]}]
+        bad = [
+            None,
+            {},
+            {"intervals": []},
+            {"intervals": [{"startAt": start, "endAt": start}] * 129},
+            {"intervals": [{"startAt": True, "endAt": start}]},
+            {"intervals": [{"startAt": float("inf"), "endAt": start}]},
+            {"intervals": [{"startAt": start - 1, "endAt": start}]},
+            {"intervals": [{"startAt": start, "endAt": start + 70_000}]},
+            {"intervals": [{"startAt": start, "endAt": start + 100}, {"startAt": start + 50, "endAt": start + 200}]},
+            {"intervals": [{"startAt": start, "endAt": start - 1}]},
+        ]
         for value in bad:
             with self.subTest(value=value):
                 self.assertIsNone(trace_editing_intervals(value, self.QUESTION, self.RECEIVED))

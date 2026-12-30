@@ -59,8 +59,9 @@ def check_device_plan(steps: list[PlanStep]) -> None:
     """
     for step in steps:
         if step.get("ontology"):
-            check(step.get("ontology_version") and step.get("ontology_scope"),
-                  "旧版建模计划需要重新确认已发布的项目版本")
+            check(
+                step.get("ontology_version") and step.get("ontology_scope"), "旧版建模计划需要重新确认已发布的项目版本"
+            )
         if step["role"] == "real_test" or step.get("tools"):
             check(step.get("repository_id") and step.get("runtime"), DEVICE_PLAN_REQUIRED)
 
@@ -92,8 +93,12 @@ class VerificationEnvironment:
         for key, row in dbs.ready_repositories(db, task).items():
             repo = catalog.get(key)
             grant = {"access": "read", "decision": row["granted_decision"]}
-            if (repo and row["granted_access"] and row["config"] == config_identity(repo)
-                    and workspaces._permitted(db, task, repo, grant)):
+            if (
+                repo
+                and row["granted_access"]
+                and row["config"] == config_identity(repo)
+                and workspaces._permitted(db, task, repo, grant)
+            ):
                 repos[key] = repo
         return project, repos
 
@@ -114,8 +119,7 @@ class VerificationEnvironment:
         grouped = json.loads(run["plan_snapshot_json"])[0].get("repository_id")
         with self.store.transaction() as db:
             repos = candidates(self.workspace, db, dbs.get_task_row(db, task_id), expected if grouped else None)
-        check({k: repo.head() for k, repo in repos.items()} == expected,
-              "受测 commit 已改变，请中止并重新验证")
+        check({k: repo.head() for k, repo in repos.items()} == expected, "受测 commit 已改变，请中止并重新验证")
         return repos
 
     def check_resources(self, steps: list[PlanStep]) -> None:
@@ -132,11 +136,15 @@ class VerificationEnvironment:
         for step in steps:
             if step.get("skill"):
                 method = methods.get(step["skill"])
-                check(method and method["enabled"] and step["role"] in method["roles"]
-                      and method["tools"] == step["tools"]
-                      and (step["role"] != "real_test" or method.get("vac") == step.get("vac"))
-                      and build_prompt(step, methods) == step["instructions"],
-                      f"Skill「{step['skill']}」已变化或停用，请重新确认测试方案")
+                check(
+                    method
+                    and method["enabled"]
+                    and step["role"] in method["roles"]
+                    and method["tools"] == step["tools"]
+                    and (step["role"] != "real_test" or method.get("vac") == step.get("vac"))
+                    and build_prompt(step, methods) == step["instructions"],
+                    f"Skill「{step['skill']}」已变化或停用，请重新确认测试方案",
+                )
             if "environment" in step:
                 self.workspace.executor.catalog.get(step["environment"])
             if "runtime" in step:

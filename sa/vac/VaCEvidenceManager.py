@@ -31,7 +31,9 @@ class StoredEvidence(NamedTuple):
 class VaCEvidenceManager:
     """每次核验持有一个报告编号，原始依据随执行持久化。"""
 
-    def __init__(self, criterion_id: str, write: Callable[[str, EvidenceRecord | CheckReport, str | None], str]) -> None:
+    def __init__(
+        self, criterion_id: str, write: Callable[[str, EvidenceRecord | CheckReport, str | None], str]
+    ) -> None:
         """绑定验收项和当前尝试的写入函数。
 
         Args:
@@ -119,11 +121,7 @@ def _verify_report_evidence(report: CheckReport, originals: dict[str, StoredEvid
         ValueError: 引用缺失、错配或判定与固定请求不符。
     """
     evidence_ids = report["references"]
-    if (
-        not evidence_ids
-        or evidence_ids != list(originals)
-        or originals[evidence_ids[0]].kind != "vac_request"
-    ):
+    if not evidence_ids or evidence_ids != list(originals) or originals[evidence_ids[0]].kind != "vac_request":
         raise ValueError("VaC 原始依据缺失或归属不符")
 
     # 首条记录必须是预检后的请求。存储内容可能损坏，先核对后续遍历依赖的结构。
@@ -157,9 +155,7 @@ def _verify_report_evidence(report: CheckReport, originals: dict[str, StoredEvid
     ):
         raise ValueError("VaC 缺少步骤或最终依据")
 
-    observations = {
-        (item["target"], item["property"]): item["observed"] for item in report["assertions"]
-    }
+    observations = {(item["target"], item["property"]): item["observed"] for item in report["assertions"]}
     if VaCOracle.compare(plan["expect"], observations) != (report["result"], report["assertions"]):
         raise ValueError("VaC 断言和判定不一致")
 
@@ -181,7 +177,10 @@ class ReportReview(TypedDict):
 
 
 def _check_spec_evidence(
-    report: CheckReport, originals: dict[str, StoredEvidence], spec: AcceptanceSpec | None, version: int | None,
+    report: CheckReport,
+    originals: dict[str, StoredEvidence],
+    spec: AcceptanceSpec | None,
+    version: int | None,
 ) -> None:
     """核对已确认规格、项目版本和按顺序保存的实际手势。
 
@@ -215,7 +214,10 @@ def _check_spec_evidence(
 
 
 def _verified_reports(
-    rows: Iterable[Row], criteria: set[str], specs: dict[str, AcceptanceSpec] | None, knowledge_version: int | None,
+    rows: Iterable[Row],
+    criteria: set[str],
+    specs: dict[str, AcceptanceSpec] | None,
+    knowledge_version: int | None,
 ) -> dict[str, CheckReport]:
     """先核对摘要、验收项和原始记录，再将完整报告交给结论校验。
 
@@ -265,7 +267,11 @@ def _verified_reports(
 
 
 def review_reports(
-    rows: Iterable[Row], output: ReportReview, criteria: set[str], *, specs: dict[str, AcceptanceSpec] | None = None,
+    rows: Iterable[Row],
+    output: ReportReview,
+    criteria: set[str],
+    *,
+    specs: dict[str, AcceptanceSpec] | None = None,
     knowledge_version: int | None = None,
 ) -> None:
     """从存储核对整个尝试，防止只引用通过的记录。

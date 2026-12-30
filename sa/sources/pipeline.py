@@ -27,8 +27,16 @@ class SourcePipeline:
         Raises:
             ValueError: 来源或正文不完整，或本地回复没有关联任务。
         """
-        if not all((trigger.source, trigger.source_instance, trigger.thread_id,
-                    trigger.event_id, trigger.actor_id, trigger.content.strip())):
+        if not all(
+            (
+                trigger.source,
+                trigger.source_instance,
+                trigger.thread_id,
+                trigger.event_id,
+                trigger.actor_id,
+                trigger.content.strip(),
+            )
+        ):
             raise ValueError("输入缺少来源、事件身份或正文")
         if trigger.source == "localhost" and not trigger.task_id:
             raise ValueError("本地输入必须关联原任务")

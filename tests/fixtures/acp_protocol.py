@@ -30,7 +30,9 @@ def serve(root: Path, scenario: str) -> None:
     if scenario in ("ignore-eof", "orphan"):
         helper = subprocess.Popen(
             [sys.executable, "-B", __file__, str(root), "helper"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
         (root / "port").write_bytes(helper.stdout.readline())
         helper.stdout.close()
@@ -48,14 +50,18 @@ def serve(root: Path, scenario: str) -> None:
         assert Path(os.environ["HOME"]) == root / "agent-home"
         assert Path(os.environ["USERPROFILE"]) == root / "agent-home"
         assert Path.cwd() == root / "work"
-    send(target, id=initialize["id"], result={
-        "protocolVersion": 2 if scenario == "version" else 1,
-        "agentCapabilities": {
-            "loadSession": scenario == "replay",
-            "sessionCapabilities": {"resume": None if scenario in ("no-restore", "replay") else {}},
-            "promptCapabilities": {"image": scenario == "image"},
+    send(
+        target,
+        id=initialize["id"],
+        result={
+            "protocolVersion": 2 if scenario == "version" else 1,
+            "agentCapabilities": {
+                "loadSession": scenario == "replay",
+                "sessionCapabilities": {"resume": None if scenario in ("no-restore", "replay") else {}},
+                "promptCapabilities": {"image": scenario == "image"},
+            },
         },
-    })
+    )
     line = source.readline()
     if not line:
         if scenario == "ignore-eof":
@@ -75,11 +81,21 @@ def serve(root: Path, scenario: str) -> None:
             assert session["params"]["sessionId"] == "prior"
             mcp.call(9, "sa_submit", {"kind": "result", "text": "旧结果"}, denied=True)
             if scenario == "replay":
-                send(target, method="session/update", params={
-                    "sessionId": "prior", "update": {"sessionUpdate": "user_message_chunk", "content": {
-                        "type": "image", "mimeType": "image/png", "data": "YWJj" * 550_000,
-                    }},
-                })
+                send(
+                    target,
+                    method="session/update",
+                    params={
+                        "sessionId": "prior",
+                        "update": {
+                            "sessionUpdate": "user_message_chunk",
+                            "content": {
+                                "type": "image",
+                                "mimeType": "image/png",
+                                "data": "YWJj" * 550_000,
+                            },
+                        },
+                    },
+                )
             send(target, id=session["id"], result={})
         else:
             send(target, id=session["id"], result={"sessionId": "new"})
@@ -108,11 +124,20 @@ def serve(root: Path, scenario: str) -> None:
         if scenario != "text-only":
             mcp.call(3, "sa_submit", {"kind": "result", "text": "已核对"})
         else:
-            send(target, method="session/update", params={
-                "sessionId": session_id, "update": {"sessionUpdate": "agent_message_chunk", "content": {
-                    "type": "text", "text": '{"kind":"result","text":"无效输出"}',
-                }},
-            })
+            send(
+                target,
+                method="session/update",
+                params={
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {
+                            "type": "text",
+                            "text": '{"kind":"result","text":"无效输出"}',
+                        },
+                    },
+                },
+            )
         result = {"stopReason": "max_tokens" if scenario == "limit" else "end_turn"}
         if scenario == "turn":
             result["turnId"] = "native"

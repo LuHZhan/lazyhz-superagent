@@ -27,9 +27,14 @@ class DockerAcceptance(unittest.TestCase):
         fixture = fixtures.WorkspaceToolsTest()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        executor = DockerExecutor(fixture.root / "containers", EnvironmentCatalog({
-            "default": Environment("default", "python:3.13-slim"),
-        }))
+        executor = DockerExecutor(
+            fixture.root / "containers",
+            EnvironmentCatalog(
+                {
+                    "default": Environment("default", "python:3.13-slim"),
+                }
+            ),
+        )
         self.addCleanup(executor.close)
         fixture.tools.executor = executor
         fixture.tools.worktree_enabled = True
@@ -41,8 +46,8 @@ class DockerAcceptance(unittest.TestCase):
         fixture.service.route_next()
         fixture.request("web", "read")
         fixture.prepare()
-        task, = fixture.store.tasks()
-        workspace, = task["repositories"]
+        (task,) = fixture.store.tasks()
+        (workspace,) = task["repositories"]
         self.assertEqual((workspace["workspaceKind"], workspace["baseSha"]), ("worktree", baseline))
         path = Path(workspace["worktreePath"])
         marker = (path / ".git").read_bytes()
@@ -51,9 +56,17 @@ class DockerAcceptance(unittest.TestCase):
             repo = fixture.service.workspaces._repositories(row)["web"]
             mounts = fixture.tools._mounts(db, row, "default")
         cwd = "/workspace/web"
-        readonly = executor.execute(task_id, "default", mounts, [
-            "python3", "-c", "from pathlib import Path; Path('app.txt').write_text('bad')",
-        ], cwd=cwd)
+        readonly = executor.execute(
+            task_id,
+            "default",
+            mounts,
+            [
+                "python3",
+                "-c",
+                "from pathlib import Path; Path('app.txt').write_text('bad')",
+            ],
+            cwd=cwd,
+        )
         self.assertNotEqual(readonly["exitCode"], 0)
         fixture.request("web", "write")
         fixture.prepare()
@@ -80,11 +93,17 @@ for action in (lambda: dotgit.write_text('bad'), dotgit.unlink, lambda: dotgit.r
 Path('app.txt').write_text('task A')
 """
         with ThreadPoolExecutor(max_workers=2) as pool:
-            a = pool.submit(executor.execute, task_id, "default", mounts,
-                            ["python3", "-c", verify_a], cwd=cwd)
-            b = pool.submit(executor.execute, "test-worktree-b", "default", [
-                fixture.tools._mount(repo, second.path, "write", "worktree", second.branch),
-            ], ["python3", "-c", "from pathlib import Path; assert Path('app.txt').read_text() == 'before'"], cwd=cwd)
+            a = pool.submit(executor.execute, task_id, "default", mounts, ["python3", "-c", verify_a], cwd=cwd)
+            b = pool.submit(
+                executor.execute,
+                "test-worktree-b",
+                "default",
+                [
+                    fixture.tools._mount(repo, second.path, "write", "worktree", second.branch),
+                ],
+                ["python3", "-c", "from pathlib import Path; assert Path('app.txt').read_text() == 'before'"],
+                cwd=cwd,
+            )
             for result in (a.result(), b.result()):
                 self.assertEqual(result["exitCode"], 0, result)
         self.assertEqual((path / ".git").read_bytes(), marker)
@@ -93,7 +112,9 @@ Path('app.txt').write_text('task A')
         self.assertEqual((seed / "app.txt").read_text(), "before")
         self.assertEqual(git(seed, "rev-parse", "HEAD"), original)
         self.assertEqual(git(seed, "branch", "--show-current"), "dev")
-        status = fixture.tools.call(run.task, "workspace_git", {"repository_id": "web", "action": "status"}, "git-status")
+        status = fixture.tools.call(
+            run.task, "workspace_git", {"repository_id": "web", "action": "status"}, "git-status"
+        )
         self.assertEqual(status["status"], "completed", status)
         self.assertIn(" M app.txt", status["result"]["stdout"])
         restored = prepare_worktree(repo, task_id, str(task["issue"]))
@@ -105,8 +126,9 @@ Path('app.txt').write_text('task A')
         fixture = permission_fixtures.PermissionWorkflow()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
-        executor = DockerExecutor(fixture.root / "containers", EnvironmentCatalog({
-            "default": Environment("default", "python:3.13-slim")}))
+        executor = DockerExecutor(
+            fixture.root / "containers", EnvironmentCatalog({"default": Environment("default", "python:3.13-slim")})
+        )
         self.addCleanup(executor.close)
         fixture.executor = executor
         fixture.tools.executor = executor
@@ -117,10 +139,16 @@ Path('app.txt').write_text('task A')
         read = fixture.tools.call(run.task, "workspace_read", {"repository_id": "web", "path": "app.txt"}, "read")
         self.assertEqual(read["result"]["text"], "before")
         with self.assertRaisesRegex(ValueError, "读取权限"):
-            fixture.tools.call(run.task, "workspace_apply_patch", {
-                "repository_id": "web", "path": "app.txt", "old_text": "before", "new_text": "bad"}, "patch")
+            fixture.tools.call(
+                run.task,
+                "workspace_apply_patch",
+                {"repository_id": "web", "path": "app.txt", "old_text": "before", "new_text": "bad"},
+                "patch",
+            )
         probe = "from pathlib import Path\nassert Path('app.txt').read_text()=='before'\ntry:\n Path('bad').write_text('x')\nexcept OSError:\n print('READ_OK_WRITE_DENIED')\nelse:\n raise AssertionError('write allowed')"
-        result = fixture.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-c", probe]}, "ro")
+        result = fixture.tools.call(
+            run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-c", probe]}, "ro"
+        )
         self.assertEqual(result["result"]["exitCode"], 0, result)
         self.assertIn("READ_OK_WRITE_DENIED", result["result"]["stdout"])
         fixture.service.execute(run)
@@ -128,8 +156,19 @@ Path('app.txt').write_text('task A')
         run = fixture.claim_tools()
         with self.assertRaisesRegex(ValueError, "有效权限"):
             fixture.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "denied")
-        result = fixture.tools.call(run.task, "workspace_exec", {
-            "repository_id": "web", "argv": ["python3", "-c", "from pathlib import Path; assert not Path('/workspace/api').exists(); print('API_NOT_MOUNTED')"]}, "none")
+        result = fixture.tools.call(
+            run.task,
+            "workspace_exec",
+            {
+                "repository_id": "web",
+                "argv": [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert not Path('/workspace/api').exists(); print('API_NOT_MOUNTED')",
+                ],
+            },
+            "none",
+        )
         self.assertEqual(result["result"]["exitCode"], 0, result)
         fixture.service.execute(run)
         fixture.later("申请修改后端，等待我批准")
@@ -141,11 +180,26 @@ Path('app.txt').write_text('task A')
         fixture.service.apply_repository_decision(waiting["id"], question, "approve")
         fixture.prepare()
         run = fixture.claim_tools()
-        result = fixture.tools.call(run.task, "workspace_apply_patch", {
-            "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after"}, "approved")
+        result = fixture.tools.call(
+            run.task,
+            "workspace_apply_patch",
+            {"repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after"},
+            "approved",
+        )
         self.assertTrue(result["result"]["changed"])
-        result = fixture.tools.call(run.task, "workspace_exec", {
-            "repository_id": "api", "argv": ["python3", "-c", "from pathlib import Path; assert Path('app.txt').read_text()=='after'; assert Path('/workspace/web/app.txt').read_text()=='before'; print('RESUMED')"]}, "verify")
+        result = fixture.tools.call(
+            run.task,
+            "workspace_exec",
+            {
+                "repository_id": "api",
+                "argv": [
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; assert Path('app.txt').read_text()=='after'; assert Path('/workspace/web/app.txt').read_text()=='before'; print('RESUMED')",
+                ],
+            },
+            "verify",
+        )
         self.assertEqual(result["result"]["exitCode"], 0, result)
         fixture.worker.run_turn.side_effect = fixture.finish_worker
         fixture.service.execute(run)
@@ -174,13 +228,19 @@ Path('app.txt').write_text('task A')
         fixture.prepare()
         run = fixture.service.claim(True)
         tools = fixture.tools
+
         def call(name, args, call_id):
             result = tools.call(run.task, name, args, call_id)
             self.assertEqual(result["status"], "completed", result)
             return result["result"]
+
         self.assertEqual(call("workspace_read", {"repository_id": "web", "path": "app.txt"}, "read")["text"], "before")
-        call("workspace_apply_patch", {"repository_id": "web", "path": "app.txt", "old_text": "before", "new_text": "after"}, "patch")
-        check = '''import os, pathlib, socket, subprocess
+        call(
+            "workspace_apply_patch",
+            {"repository_id": "web", "path": "app.txt", "old_text": "before", "new_text": "after"},
+            "patch",
+        )
+        check = """import os, pathlib, socket, subprocess
 assert os.getuid() != 0
 assert pathlib.Path('/workspace/web/app.txt').read_text() == 'after'
 assert pathlib.Path('/workspace/api/app.txt').read_text() == 'before'
@@ -196,7 +256,7 @@ try: s.connect(('1.1.1.1', 443))
 except OSError: pass
 else: raise AssertionError('network escaped')
 print('verified: source change, readonly dependency, nonroot, readonly rootfs, no external network, no socket or other task')
-'''
+"""
         result = call("workspace_exec", {"repository_id": "web", "argv": ["python3", "-c", check]}, "check")
         self.assertEqual(result["exitCode"], 0, result)
         self.assertIn("verified:", result["stdout"])
@@ -206,7 +266,17 @@ print('verified: source change, readonly dependency, nonroot, readonly rootfs, n
         separate.mkdir()
         (separate / "secret").write_text("private-task-b")
         bmounts = [WorkspaceMount("web", separate, "write")]
-        b = executor.execute("task-b", "default", bmounts, ["python3", "-c", "from pathlib import Path; assert not Path('/workspace/web/app.txt').exists(); print(Path('secret').read_text())"], cwd="/workspace/web")
+        b = executor.execute(
+            "task-b",
+            "default",
+            bmounts,
+            [
+                "python3",
+                "-c",
+                "from pathlib import Path; assert not Path('/workspace/web/app.txt').exists(); print(Path('secret').read_text())",
+            ],
+            cwd="/workspace/web",
+        )
         self.assertEqual(b["exitCode"], 0, b)
         self.assertNotEqual(container_a, b["containerId"])
         # Path traversal, symlink escape, and readonly patch all fail in actual helper/container execution.
@@ -215,14 +285,25 @@ print('verified: source change, readonly dependency, nonroot, readonly rootfs, n
             mounts = tools._mounts(db, row, "default")
         with self.assertRaises(ValueError):
             executor.read_file(run.task["id"], "default", mounts, "web", "../api/app.txt")
-        executor.execute(run.task["id"], "default", mounts, ["python3", "-c", "import os; os.symlink('/etc/passwd', 'outside')"], cwd="/workspace/web")
+        executor.execute(
+            run.task["id"],
+            "default",
+            mounts,
+            ["python3", "-c", "import os; os.symlink('/etc/passwd', 'outside')"],
+            cwd="/workspace/web",
+        )
         with self.assertRaises(ValueError):
             executor.read_file(run.task["id"], "default", mounts, "web", "outside")
         with self.assertRaises(ValueError):
             executor.apply_patch(run.task["id"], "default", mounts, "api", "app.txt", "before", "evil")
         # Kill the actual container, including a child process that would otherwise write later.
         sleepy = "import subprocess,time; subprocess.Popen(['python3','-c',\"import time,pathlib; time.sleep(3); pathlib.Path('late').write_text('escaped')\"]); time.sleep(10)"
-        timed = tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-c", sleepy], "timeout": 1}, "timeout")
+        timed = tools.call(
+            run.task,
+            "workspace_exec",
+            {"repository_id": "web", "argv": ["python3", "-c", sleepy], "timeout": 1},
+            "timeout",
+        )
         self.assertEqual(timed["status"], "timed_out", timed)
         web = next(r for r in fixture.store.tasks()[0]["repositories"] if r["repoId"] == "web")
         time.sleep(3.2)
@@ -231,16 +312,25 @@ print('verified: source change, readonly dependency, nonroot, readonly rootfs, n
         # Executor restart rechecks a retained instance and source changes survive container replacement.
         restarted = DockerExecutor(fixture.root / "containers", catalog)
         self.addCleanup(restarted.close)
-        reused = restarted.execute("task-b", "default", bmounts, ["python3", "-c", "print('restored')"], cwd="/workspace/web")
+        reused = restarted.execute(
+            "task-b", "default", bmounts, ["python3", "-c", "print('restored')"], cwd="/workspace/web"
+        )
         self.assertEqual(reused["containerId"], b["containerId"])
-        downgraded = restarted.execute("task-b", "default", [WorkspaceMount("web", separate, "read")], ["python3", "-c", "from pathlib import Path; Path('no').write_text('x')"], cwd="/workspace/web")
+        downgraded = restarted.execute(
+            "task-b",
+            "default",
+            [WorkspaceMount("web", separate, "read")],
+            ["python3", "-c", "from pathlib import Path; Path('no').write_text('x')"],
+            cwd="/workspace/web",
+        )
         self.assertNotEqual(downgraded["containerId"], b["containerId"])
         self.assertNotEqual(downgraded["exitCode"], 0)
         operations = fixture.store.tasks()[0]["workspaceOperations"]
         self.assertTrue(any(o["state"] == "timed_out" for o in operations))
         self.assertTrue(any(o["result"] and o["result"].get("exitCode") == 0 for o in operations))
         fixture.worker.run_turn.side_effect = lambda *args: WorkerOutput(
-            "result", "前端文件已修改；容器验证退出码为 0。超时测试已终止子进程，改动保留；未推送或创建 MR。")
+            "result", "前端文件已修改；容器验证退出码为 0。超时测试已终止子进程，改动保留；未推送或创建 MR。"
+        )
         fixture.service.execute(run)
         tools.finish_turn(run.task)
         app = SimpleNamespace(snapshot=lambda: {"tasks": fixture.store.tasks()}, mode="demo")

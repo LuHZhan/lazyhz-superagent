@@ -48,8 +48,7 @@ def _table(value: object, location: str) -> dict[str, object]:
 
 def _string(record: dict[str, object], key: str, location: str) -> str:
     value = record.get(key)
-    if (not isinstance(value, str) or not value.strip()
-            or any(ord(char) < 32 for char in value)):
+    if not isinstance(value, str) or not value.strip() or any(ord(char) < 32 for char in value):
         raise ValueError(f"仓库配置 {location}.{key} 需要单行非空字符串")
     return value.strip()
 
@@ -68,9 +67,7 @@ def _repository_ids(value: object, repositories: dict[str, object], field: str) 
     Raises:
         ValueError: 配置不是列表或引用了未登记的仓库。
     """
-    if not isinstance(value, list) or any(
-        not isinstance(key, str) or key not in repositories for key in value
-    ):
+    if not isinstance(value, list) or any(not isinstance(key, str) or key not in repositories for key in value):
         raise ValueError(f"{field} 只能包含本项目已登记的仓库 ID")
     return value
 
@@ -89,9 +86,12 @@ def _test_paths(value: object, entry: str) -> tuple[str, ...]:
         ValueError: 含非法路径、Git 元数据路径或覆盖全仓库的通配符。
     """
     if not isinstance(value, list) or any(
-        not isinstance(p, str) or not p.strip() or any(c in p for c in "\\:\x00")
+        not isinstance(p, str)
+        or not p.strip()
+        or any(c in p for c in "\\:\x00")
         or any(part.lower() in ("", ".", "..", ".git") for part in p.split("/"))
-        or p in ("*", "**", "**/*") for p in value
+        or p in ("*", "**", "**/*")
+        for p in value
     ):
         raise ValueError(f"{entry}.test_paths 需要限定测试文件的相对路径 glob 数组")
     return tuple(value)
@@ -124,8 +124,7 @@ def _project_repositories(project: str, raw: object) -> dict[str, Repository]:
             raise ValueError(f"{entry} 的仓库 ID 需要 1–64 位英文字母、数字、下划线、点或连字符，首位为字母或数字")
         values = _table(data, entry)
         environment = values.get("environment", "default")
-        if (not isinstance(environment, str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", environment)):
+        if not isinstance(environment, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", environment):
             raise ValueError(f"{entry}.environment 需要有效的环境 ID")
         directory = Path(_string(values, "clone_path", entry))
         if not directory.is_absolute():
@@ -195,5 +194,6 @@ class RepositoryCatalog:
                     for repo in repositories.values()
                 ],
             }
-            for project, repositories in sorted(self._projects.items()) if repositories
+            for project, repositories in sorted(self._projects.items())
+            if repositories
         ]

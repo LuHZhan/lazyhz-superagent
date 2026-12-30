@@ -33,8 +33,10 @@ def trace_emit_safe(observer, kind: str, **fields) -> None:
 def _ordinary(path: Path) -> bool:
     """Never follow symlinks or Windows junctions when importing payloads."""
     info = path.lstat()
-    return not (stat.S_ISLNK(info.st_mode) or
-                getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    return not (
+        stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
 
 
 def _read_json(path: Path, limit: int) -> dict:
@@ -76,8 +78,13 @@ class TraceRolloutDiagnostics:
         self._thread: threading.Thread | None = None
 
     def _notice(self, reason: str, scope: dict | None = None, **extra) -> None:
-        trace_emit_safe(self.trace, "diagnostic.status", **(scope or {}), source="codex_rollout",
-                  data={"reason": reason, "cliVersion": self._version, **extra})
+        trace_emit_safe(
+            self.trace,
+            "diagnostic.status",
+            **(scope or {}),
+            source="codex_rollout",
+            data={"reason": reason, "cliVersion": self._version, **extra},
+        )
 
     def prepare(self, environment: dict[str, str]) -> Path | None:
         """Return a fresh child-process root only for the reviewed CLI version."""
@@ -87,14 +94,37 @@ class TraceRolloutDiagnostics:
             with self._lock:
                 if not self._checked:
                     # This command performs no login or inference. Do not inherit credentials.
-                    env = {key: value for key, value in environment.items() if key in
-                           ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME",
-                            "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL",
-                            "CODEX_HOME", "CODEX_SQLITE_HOME")}
+                    env = {
+                        key: value
+                        for key, value in environment.items()
+                        if key
+                        in (
+                            "PATH",
+                            "SystemRoot",
+                            "WINDIR",
+                            "TEMP",
+                            "TMP",
+                            "TMPDIR",
+                            "HOME",
+                            "USERPROFILE",
+                            "APPDATA",
+                            "LOCALAPPDATA",
+                            "LANG",
+                            "LC_ALL",
+                            "CODEX_HOME",
+                            "CODEX_SQLITE_HOME",
+                        )
+                    }
                     self._checked = True
-                    result = subprocess.run([self.binary, "--version"], env=env, stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL, timeout=2, check=False,
-                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                    result = subprocess.run(
+                        [self.binary, "--version"],
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        timeout=2,
+                        check=False,
+                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    )
                     value = result.stdout[:256].decode("utf-8", errors="replace").strip()
                     match = re.fullmatch(r"codex-cli (\d+\.\d+\.\d+)", value)
                     self._version = match[1] if result.returncode == 0 and match else None
@@ -126,8 +156,9 @@ class TraceRolloutDiagnostics:
             if capture.parent != self.root or not _ordinary(capture):
                 self._notice("invalid_capture_path", scope)
                 return
-            selected = {key: scope[key] for key in ("task_id", "run_id", "component", "session_id", "turn_id")
-                        if key in scope}
+            selected = {
+                key: scope[key] for key in ("task_id", "run_id", "component", "session_id", "turn_id") if key in scope
+            }
             self._queue.put_nowait((capture, selected))
         except queue.Full:
             self._notice("import_queue_full", scope)
@@ -175,8 +206,11 @@ class TraceRolloutDiagnostics:
         budget = [MAX_CAPTURE_BYTES]
         for bundle in self._bundles(capture):
             manifest = _read_json(bundle / "manifest.json", 16 * 1024)
-            if (manifest.get("schema_version") != 2 or manifest.get("raw_event_log") != "trace.jsonl"
-                    or manifest.get("payloads_dir") != "payloads"):
+            if (
+                manifest.get("schema_version") != 2
+                or manifest.get("raw_event_log") != "trace.jsonl"
+                or manifest.get("payloads_dir") != "payloads"
+            ):
                 self._notice("unsupported_bundle_schema", scope)
                 continue
             if manifest.get("root_thread_id") != scope.get("session_id"):
@@ -200,8 +234,12 @@ class TraceRolloutDiagnostics:
                         self._notice("incomplete_log", scope)
                         break
                     event = json.loads(line)
-                    if (not isinstance(event, dict) or event.get("schema_version") != 2
-                            or event.get("seq") != expected or event.get("rollout_id") != manifest.get("rollout_id")):
+                    if (
+                        not isinstance(event, dict)
+                        or event.get("schema_version") != 2
+                        or event.get("seq") != expected
+                        or event.get("rollout_id") != manifest.get("rollout_id")
+                    ):
                         self._notice("inconsistent_log", scope)
                         break
                     expected += 1
@@ -232,8 +270,11 @@ class TraceRolloutDiagnostics:
             OSError: 本地文件不可读。
             TypeError: 内容不是 JSON 对象。
         """
-        if (not isinstance(reference, dict) or reference.get("kind") != {"type": expected}
-                or not re.fullmatch(r"payloads/[0-9]+\.json", str(reference.get("path", "")))):
+        if (
+            not isinstance(reference, dict)
+            or reference.get("kind") != {"type": expected}
+            or not re.fullmatch(r"payloads/[0-9]+\.json", str(reference.get("path", "")))
+        ):
             raise ValueError("invalid_payload_reference")
         directory = bundle / "payloads"
         path = directory / reference["path"].split("/")[-1]
@@ -252,13 +293,21 @@ class TraceRolloutDiagnostics:
         if not isinstance(payload, dict):
             return 0
         event_type = payload.get("type")
-        kinds = {"inference_started": "model.request", "inference_completed": "model.response",
-                 "inference_failed": "model.failed", "inference_cancelled": "model.cancelled"}
+        kinds = {
+            "inference_started": "model.request",
+            "inference_completed": "model.response",
+            "inference_failed": "model.failed",
+            "inference_cancelled": "model.cancelled",
+        }
         if event_type not in kinds:
             return 0
-        data = {"inferenceCallId": payload.get("inference_call_id"), "rawSequence": event["seq"],
-                "observedAt": event.get("wall_time_unix_ms"), "scope": "client_request",
-                "cliVersion": SUPPORTED_VERSION}
+        data = {
+            "inferenceCallId": payload.get("inference_call_id"),
+            "rawSequence": event["seq"],
+            "observedAt": event.get("wall_time_unix_ms"),
+            "scope": "client_request",
+            "cliVersion": SUPPORTED_VERSION,
+        }
         try:
             if event_type == "inference_started":
                 request, size = self._payload(bundle, payload["request_payload"], "inference_request", budget)
@@ -268,14 +317,32 @@ class TraceRolloutDiagnostics:
                 if size > MAX_PAYLOAD_BYTES:
                     raise ValueError("diagnostic_limit")
                 # 只提供模型请求语义字段，不带 headers、认证信息或未知扩展。
-                data.update(model=payload.get("model"), provider=payload.get("provider_name"),
-                            request={key: request[key] for key in ("model", "instructions", "input", "tools",
-                                "tool_choice", "parallel_tool_calls", "reasoning", "text", "previous_response_id",
-                                "max_output_tokens", "truncation") if key in request})
+                data.update(
+                    model=payload.get("model"),
+                    provider=payload.get("provider_name"),
+                    request={
+                        key: request[key]
+                        for key in (
+                            "model",
+                            "instructions",
+                            "input",
+                            "tools",
+                            "tool_choice",
+                            "parallel_tool_calls",
+                            "reasoning",
+                            "text",
+                            "previous_response_id",
+                            "max_output_tokens",
+                            "truncation",
+                        )
+                        if key in request
+                    },
+                )
             elif event_type == "inference_completed":
                 response, _ = self._payload(bundle, payload["response_payload"], "inference_response", budget)
-                data["response"] = {key: response[key] for key in ("response_id", "token_usage", "output_items")
-                                    if key in response}
+                data["response"] = {
+                    key: response[key] for key in ("response_id", "token_usage", "output_items") if key in response
+                }
             else:
                 # Raw upstream error/reason may embed provider secrets; retain only terminal category.
                 data["status"] = event_type.removeprefix("inference_")

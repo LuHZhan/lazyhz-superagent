@@ -41,10 +41,17 @@ def _environment(worker_type: WorkerType, workspace: Path) -> dict[str, str]:
     if any(not env.get(key) for key in worker_type.env):
         raise BackendError("ACP Agent 缺少已声明的凭据环境变量")
     env.update(
-        HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / "AppData" / "Roaming"),
-        LOCALAPPDATA=str(home / "AppData" / "Local"), XDG_CONFIG_HOME=str(home / ".config"),
-        XDG_DATA_HOME=str(home / ".local" / "share"), XDG_STATE_HOME=str(home / ".local" / "state"),
-        XDG_CACHE_HOME=str(home / ".cache"), TEMP=str(temporary), TMP=str(temporary), TMPDIR=str(temporary),
+        HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / "AppData" / "Roaming"),
+        LOCALAPPDATA=str(home / "AppData" / "Local"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local" / "share"),
+        XDG_STATE_HOME=str(home / ".local" / "state"),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        TEMP=str(temporary),
+        TMP=str(temporary),
+        TMPDIR=str(temporary),
     )
     return env
 
@@ -74,8 +81,12 @@ async def connect(worker_type: WorkerType, workspace: Path, *, permission: bool 
             loop = asyncio.get_running_loop()
             transport, protocol = await loop.subprocess_exec(
                 partial(asyncio.subprocess.SubprocessStreamProtocol, limit=_FRAME_LIMIT, loop=loop),
-                *argv, cwd=cwd, env=_environment(worker_type, root),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                *argv,
+                cwd=cwd,
+                env=_environment(worker_type, root),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                 start_new_session=os.name == "posix",
             )
@@ -173,10 +184,14 @@ class ACPClient:
 
     async def initialize(self) -> AgentCapabilities:
         """只接受 v1，确认后续调用有办法重新连接原生会话。"""
-        result = await self._request("initialize", {
-            "protocolVersion": 1, "clientCapabilities": {},
-            "clientInfo": {"name": "lazyhz-superagent", "version": "0.2.0"},
-        })
+        result = await self._request(
+            "initialize",
+            {
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "lazyhz-superagent", "version": "0.2.0"},
+            },
+        )
         if type(result.get("protocolVersion")) is not int or result["protocolVersion"] != 1:
             raise BackendError("ACP 协议版本不匹配，需要 v1")
         capabilities = result.get("agentCapabilities")
@@ -191,8 +206,9 @@ class ACPClient:
             return AgentCapabilities("session/load", image)
         raise BackendError("ACP Agent 未声明 session/load 或 session/resume，不能保证任务续办")
 
-    async def open_session(self, session_id: str | None, capabilities: AgentCapabilities,
-                           server: Mapping[str, object]) -> str:
+    async def open_session(
+        self, session_id: str | None, capabilities: AgentCapabilities, server: Mapping[str, object]
+    ) -> str:
         """每次连接重新提供本轮 MCP 接入，仅首次新建会话。"""
         params: dict[str, object] = {"cwd": str(self._cwd), "mcpServers": [server]}
         method = "session/new"

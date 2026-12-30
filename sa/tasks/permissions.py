@@ -87,8 +87,10 @@ class TaskPermissions:
         # require interpretation of the original owner instruction first.
         old = WorkspaceDAO.get_request(db, task["id"], repo.id)
         approved = old and old["config"] == config_identity(repo) and old["granted_decision"] == "approve"
-        return {"read": "allow" if repo.auto_read or repo.auto_repair or approved else "ask",
-                "write": "allow" if approved and old["granted_access"] == "write" else "ask"}
+        return {
+            "read": "allow" if repo.auto_read or repo.auto_repair or approved else "ask",
+            "write": "allow" if approved and old["granted_access"] == "write" else "ask",
+        }
 
     def begin(self, db: sqlite3.Connection, task: sqlite3.Row, run_id: str) -> PermissionBatch | None:
         """按完整消息划分权限批次，保存解析所需的上下文。
@@ -113,8 +115,9 @@ class TaskPermissions:
             raise ValueError("原权限解析尚未核对，不能重新发送")
         context: PermissionContext = {
             "messages": [],
-            "repositories": [{"id": repo.id, "role": repo.role, "description": repo.description}
-                             for repo in repos.values()],
+            "repositories": [
+                {"id": repo.id, "role": repo.role, "description": repo.description} for repo in repos.values()
+            ],
             "current": [{"repository_id": repo.id, **self.effects(db, task, repo)} for repo in repos.values()],
             "clarifications": [],
         }
@@ -147,8 +150,9 @@ class TaskPermissions:
         configs = {key: config_identity(repo) for key, repo in repos.items()}
         return PermissionDAO.create_batch(db, identifier(), task["id"], run_id, cursor, context, configs)
 
-    def apply(self, db: sqlite3.Connection, task: sqlite3.Row,
-              batch: PermissionBatch | sqlite3.Row, value: object) -> str | None:
+    def apply(
+        self, db: sqlite3.Connection, task: sqlite3.Row, batch: PermissionBatch | sqlite3.Row, value: object
+    ) -> str | None:
         """核对批次归属与仓库配置，按指令先后更新权限。
 
         Args:
@@ -187,7 +191,12 @@ class TaskPermissions:
         return None
 
     def _apply_change(
-        self, db: sqlite3.Connection, task: sqlite3.Row, repo: Repository, revision: int, change: PermissionChange,
+        self,
+        db: sqlite3.Connection,
+        task: sqlite3.Row,
+        repo: Repository,
+        revision: int,
+        change: PermissionChange,
     ) -> None:
         """合并单条指令，仅更新未被后续审批或更新指令覆盖的权限。
 
@@ -203,8 +212,10 @@ class TaskPermissions:
         grant = WorkspaceDAO.get_request(db, task["id"], repo.id)
         for access in ("read", "write"):
             approved_later = (
-                grant and grant["granted_decision"] == "approve"
-                and grant["config"] == config_identity(repo) and (grant["granted_cursor"] or 0) >= revision
+                grant
+                and grant["granted_decision"] == "approve"
+                and grant["config"] == config_identity(repo)
+                and (grant["granted_cursor"] or 0) >= revision
                 and (access == "read" or grant["granted_access"] == "write")
             )
             action = change[access]
@@ -239,7 +250,12 @@ class TaskPermissions:
         return {"read": 0, "write": 0}
 
     def decide(
-        self, db: sqlite3.Connection, task: sqlite3.Row, repo: Repository, access: Literal["read", "write"], approved: bool,
+        self,
+        db: sqlite3.Connection,
+        task: sqlite3.Row,
+        repo: Repository,
+        access: Literal["read", "write"],
+        approved: bool,
     ) -> None:
         """按当前指令游标记录用户对仓库申请的决定。
 

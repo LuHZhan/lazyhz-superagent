@@ -45,8 +45,13 @@ class _Decision(TypedDict):
 
 def _decision(reply: Mapping[str, object], digest: str, allowed: tuple[str, ...]) -> _Decision:
     """拒绝替换程序、伪造结论、引用其他版本或使用其他阶段的决定。"""
-    check(set(reply) == {"decision", "digest", "reason"} and reply["digest"] == digest
-          and reply["decision"] in allowed and nonempty(reply["reason"]), "VaC 审查决定无效或程序摘要不一致")
+    check(
+        set(reply) == {"decision", "digest", "reason"}
+        and reply["digest"] == digest
+        and reply["decision"] in allowed
+        and nonempty(reply["reason"]),
+        "VaC 审查决定无效或程序摘要不一致",
+    )
     return cast(_Decision, reply)
 
 
@@ -62,7 +67,10 @@ class VaCReview:
     def run(self) -> StepOutput:
         """仅执行获批的程序，返回 Runtime 的原始结论。"""
         with self.sessions.worker(
-            self.tools.task_id, self.tools.attempt, self.config["instructions"], self.tools,
+            self.tools.task_id,
+            self.tools.attempt,
+            self.config["instructions"],
+            self.tools,
         ) as (worker, task):
             task["vacRole"] = "writer"
             writer = _Participant(worker, task)
@@ -86,12 +94,30 @@ class VaCReview:
         task = actor.task
         with self.sessions.store.transaction() as db:
             run, _ = self.tools.get_active_attempt(db)
-            dbs.save_artifact(db, run, self.tools.attempt, "review_" + phase, encode({
-                "phase": phase, "worker": task["workerId"], "session": task["threadId"], **data,
-            }), tool=task["vacRole"], mime="application/json")
+            dbs.save_artifact(
+                db,
+                run,
+                self.tools.attempt,
+                "review_" + phase,
+                encode(
+                    {
+                        "phase": phase,
+                        "worker": task["workerId"],
+                        "session": task["threadId"],
+                        **data,
+                    }
+                ),
+                tool=task["vacRole"],
+                mime="application/json",
+            )
 
     def _ask(
-        self, actor: _Participant, phase: VaCPhase, payload: Mapping[str, object], *, evidence: tuple[str, ...] = (),
+        self,
+        actor: _Participant,
+        phase: VaCPhase,
+        payload: Mapping[str, object],
+        *,
+        evidence: tuple[str, ...] = (),
     ) -> dict[str, object]:
         """在回合前后核对授权，阶段和证据范围仅在当前回合生效。
 
@@ -132,9 +158,12 @@ class VaCReview:
         items = [{"id": key, "description": text} for key, text in self.tools.criteria.items()]
         reply = self._ask(reviewer, "criteria", {"acceptance_criteria": items})
         points = reply.get("points")
-        check(isinstance(points, dict) and set(points) == set(self.tools.criteria)
-              and all(isinstance(row, list) and row and all(nonempty(p) for p in row) for row in points.values()),
-              "Reviewer 必须独立列出每个验收项的检查点")
+        check(
+            isinstance(points, dict)
+            and set(points) == set(self.tools.criteria)
+            and all(isinstance(row, list) and row and all(nonempty(p) for p in row) for row in points.values()),
+            "Reviewer 必须独立列出每个验收项的检查点",
+        )
         self._save("criteria", reviewer, {"points": points})
 
     def _build_inputs(self) -> dict[str, object]:
@@ -198,14 +227,23 @@ class VaCReview:
                 if report["result"] == "pass":
                     continue
                 evidence_ids.extend([report["report_id"], *report["references"]])
-                reports.append({key: report[key] for key in ("report_id", "criterion_id", "result", "steps",
-                                                             "assertions", "summary")})
+                reports.append(
+                    {
+                        key: report[key]
+                        for key in ("report_id", "criterion_id", "result", "steps", "assertions", "summary")
+                    }
+                )
         check(reports, "缺少需要诊断的 VaC 报告")
         try:
-            reply = self._ask(reviewer, "diagnosis", {"digest": digest, "reports": reports}, evidence=tuple(evidence_ids))
+            reply = self._ask(
+                reviewer, "diagnosis", {"digest": digest, "reports": reports}, evidence=tuple(evidence_ids)
+            )
             opinion = _decision(reply, digest, ("product_defect", "test_defect", "inconclusive"))
         except (BackendError, OSError, ValueError) as error:
             # 模型不可用或回复不合规时保留机器结果。取消与授权仍由宿主复查。
-            opinion = _Decision(decision="unavailable", digest=digest,
-                                reason=f"诊断未完成（{type(error).__name__}），请查看原始设备报告")
+            opinion = _Decision(
+                decision="unavailable",
+                digest=digest,
+                reason=f"诊断未完成（{type(error).__name__}），请查看原始设备报告",
+            )
         self._save("diagnosis", reviewer, {**opinion, "reports": [r["report_id"] for r in reports]})

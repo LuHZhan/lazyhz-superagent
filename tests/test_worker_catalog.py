@@ -16,10 +16,7 @@ class WorkerTypeCatalogTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "workers.toml"
         self.command = self.path.parent / "private tools" / "agent.exe"
-        self.config = (
-            '[types.claude]\nname = "Claude Code"\nruntime = "acp"\n'
-            f"command = '{self.command}'\n"
-        )
+        self.config = f'[types.claude]\nname = "Claude Code"\nruntime = "acp"\ncommand = \'{self.command}\'\n'
 
     def test_effort_is_part_of_codex_binding(self) -> None:
         """调整推理强度需要新绑定，未设置时保留历史配置指纹。"""
@@ -54,9 +51,15 @@ class WorkerTypeCatalogTest(unittest.TestCase):
         self.path.write_text(self.config, encoding="utf-8")
         catalog = WorkerTypeCatalog.load(self.path)
         paused = catalog.with_codex_status("Codex 已暂停")
-        self.assertEqual(paused.options()[0], {
-            "id": "codex", "name": "Codex", "available": False, "reason": "Codex 已暂停",
-        })
+        self.assertEqual(
+            paused.options()[0],
+            {
+                "id": "codex",
+                "name": "Codex",
+                "available": False,
+                "reason": "Codex 已暂停",
+            },
+        )
         self.assertEqual(paused.options()[1:], catalog.options()[1:])
         resumed = paused.with_codex_status(None)
         self.assertEqual(resumed.options(), catalog.options())
@@ -71,8 +74,10 @@ class WorkerTypeCatalogTest(unittest.TestCase):
 
     def test_acp_registration_is_read_only_and_does_not_start_processes(self) -> None:
         self.path.write_text(
-            self.config + 'args = ["acp", "private-argument"]\n'
-            + self.config.replace("claude", "disabled") + "enabled = false\n",
+            self.config
+            + 'args = ["acp", "private-argument"]\n'
+            + self.config.replace("claude", "disabled")
+            + "enabled = false\n",
             encoding="utf-8-sig",
         )
         with patch("subprocess.Popen") as popen:
@@ -102,11 +107,12 @@ class WorkerTypeCatalogTest(unittest.TestCase):
             popen.assert_not_called()
 
     def test_binding_depends_on_execution_settings_and_not_display_name_or_secret(self) -> None:
-        self.path.write_text(self.config + 'isolation_verified=true\nenv=["ANTHROPIC_API_KEY"]\n'
-                             'account_ref="first"\n', encoding="utf-8")
+        self.path.write_text(
+            self.config + 'isolation_verified=true\nenv=["ANTHROPIC_API_KEY"]\naccount_ref="first"\n', encoding="utf-8"
+        )
         catalog = WorkerTypeCatalog.load(self.path)
         codex = catalog.get("codex")
-        agent, = catalog.acp_types
+        (agent,) = catalog.acp_types
         with self.assertRaisesRegex(BackendError, "尚未验证"):
             catalog.get_bound(agent.id, agent.config_id)
         active = catalog.configured(codex, {agent.id: None})
@@ -117,8 +123,14 @@ class WorkerTypeCatalogTest(unittest.TestCase):
         with patch.dict("os.environ", ANTHROPIC_API_KEY="rotated-secret"):
             self.assertEqual(agent.config_id, replace(agent, name="Renamed", enabled=False).config_id)
             self.assertNotIn("ANTHROPIC", str(active.state()))
-        for change in ({"args": ("server",)}, {"home": self.path.parent}, {"account_ref": "next"},
-                       {"env": ("OTHER_API_KEY",)}, {"command": self.path}, {"model": "another"}):
+        for change in (
+            {"args": ("server",)},
+            {"home": self.path.parent},
+            {"account_ref": "next"},
+            {"env": ("OTHER_API_KEY",)},
+            {"command": self.path},
+            {"model": "another"},
+        ):
             with self.subTest(change=change), self.assertRaisesRegex(BackendError, "变更"):
                 active.get_bound(agent.id, replace(agent, **change).config_id)
 
@@ -126,26 +138,40 @@ class WorkerTypeCatalogTest(unittest.TestCase):
         profile = self.path.parent / "profiles"
         for path in (profile, profile / ".config", profile.parent):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "重叠"):
-                self.path.write_text(self.config + f"home='{profile}'\n"
-                                     + self.config.replace("claude", "other") + f"home='{path}'\n", encoding="utf-8")
+                self.path.write_text(
+                    self.config + f"home='{profile}'\n" + self.config.replace("claude", "other") + f"home='{path}'\n",
+                    encoding="utf-8",
+                )
                 WorkerTypeCatalog.load(self.path)
-        for name in ("SA_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "CODING_ACCESS_TOKEN",
-                     "CODEX_AUTH_TOKEN", "PATH", "NODE_OPTIONS", "PYTHONPATH"):
+        for name in (
+            "SA_API_KEY",
+            "OPENAI_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "CODING_ACCESS_TOKEN",
+            "CODEX_AUTH_TOKEN",
+            "PATH",
+            "NODE_OPTIONS",
+            "PYTHONPATH",
+        ):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "env"):
                 self.path.write_text(self.config + f'env=["{name}"]\naccount_ref="test"', encoding="utf-8")
                 WorkerTypeCatalog.load(self.path)
 
     def test_invalid_catalog_is_rejected_in_full(self) -> None:
         for config in (
-            "", "[types]", "[types.claude]", "types = []", "types.claude = true",
+            "",
+            "[types]",
+            "[types.claude]",
+            "types = []",
+            "types.claude = true",
             'default = "claude"\n' + self.config,
             self.config + self.config,
             self.config + "[types.invalid]\n",
-            self.config + 'available = true\n',
+            self.config + "available = true\n",
             self.config + 'id = "other"\n',
-            self.config + 'env = {}\n',
-            self.config + 'enabled = 1\n',
-            self.config + 'isolation_verified = 1\n',
+            self.config + "env = {}\n",
+            self.config + "enabled = 1\n",
+            self.config + "isolation_verified = 1\n",
             self.config + 'env = ["ANTHROPIC_API_KEY"]\n',
             self.config + 'home = "relative"\n',
             self.config + f"home = '{Path.home() / '.codex' / 'test'}'\n",
@@ -153,7 +179,7 @@ class WorkerTypeCatalogTest(unittest.TestCase):
             self.config + 'args = ["acp", 42]\n',
             self.config + 'args = [" "]\n',
             self.config.replace('"Claude Code"', '""'),
-            self.config.replace('"Claude Code"', '42'),
+            self.config.replace('"Claude Code"', "42"),
             self.config.replace('"acp"', '"codex"'),
             self.config.replace('"acp"', '"demo"'),
             self.config.replace('"acp"', '"unknown"'),

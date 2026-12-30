@@ -55,9 +55,14 @@ class SourceIndex:
         for hit in hits:
             ref = f"S{len(self._hits) + 1}"
             self._hits[ref] = hit.copy()
-            references.append({
-                "ref": ref, "path": hit["path"], "line": hit["line"], "excerpt": hit["excerpt"],
-            })
+            references.append(
+                {
+                    "ref": ref,
+                    "path": hit["path"],
+                    "line": hit["line"],
+                    "excerpt": hit["excerpt"],
+                }
+            )
         return references
 
     def resolve(self, name: str, refs: list[str]) -> SourceEvidence:
@@ -81,8 +86,5 @@ class SourceIndex:
         locations = {(hit["path"], hit["line"], hit["sha256"]) for hit in hits}
         return SourceEvidence(
             excerpts=tuple(hit["excerpt"] for hit in hits),
-            locations=[
-                {"path": path, "line": line, "sha256": digest}
-                for path, line, digest in sorted(locations)
-            ],
+            locations=[{"path": path, "line": line, "sha256": digest} for path, line, digest in sorted(locations)],
         )

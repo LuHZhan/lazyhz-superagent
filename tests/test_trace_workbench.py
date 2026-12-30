@@ -14,9 +14,18 @@ from tests.test_workbench import request
 
 HAS_TRACE = importlib.util.find_spec("sa_trace") is not None
 
+
 def trigger(event="one", content="排查标题空白"):
-    return Trigger(source="demo", source_instance="demo", event_id=event,
-                   thread_id="bug:123", issue="123", title="标题处理", actor_id="owner", content=content)
+    return Trigger(
+        source="demo",
+        source_instance="demo",
+        event_id=event,
+        thread_id="bug:123",
+        issue="123",
+        title="标题处理",
+        actor_id="owner",
+        content=content,
+    )
 
 
 def advance(app):
@@ -48,10 +57,20 @@ class TraceWorkbenchTests(unittest.TestCase):
                 try:
                     if broken:
                         app.service.trace = Mock(emit=Mock(side_effect=RuntimeError("observer failed")))
-                    app.service.accept(Trigger(
-                        source="localhost", source_instance="localhost", event_id=question,
-                        thread_id="localhost:" + task_id, issue="", title="", actor_id="owner",
-                        content="从设置页输入空白标题即可复现", task_id=task_id, reply_to=question))
+                    app.service.accept(
+                        Trigger(
+                            source="localhost",
+                            source_instance="localhost",
+                            event_id=question,
+                            thread_id="localhost:" + task_id,
+                            issue="",
+                            title="",
+                            actor_id="owner",
+                            content="从设置页输入空白标题即可复现",
+                            task_id=task_id,
+                            reply_to=question,
+                        )
+                    )
                     advance(app)
                     task = app.service.list_tasks()[0]
                     self.assertEqual(task["status"], "completed")

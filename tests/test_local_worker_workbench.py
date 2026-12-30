@@ -35,8 +35,11 @@ class RecordingWorker:
         session = "permission-" + uuid4().hex
         save_session(session)
         save_session(session, "turn-" + uuid4().hex)
-        return {"decisions": [{"message_id": message["id"], "changes": [], "question": ""}
-                              for message in context["messages"]]}
+        return {
+            "decisions": [
+                {"message_id": message["id"], "changes": [], "question": ""} for message in context["messages"]
+            ]
+        }
 
     def run_turn(self, task, text, session_id, save_session):
         session = session_id or "worker-" + uuid4().hex
@@ -63,12 +66,18 @@ def local_workbench(root, worker=None, *, mode="worker", execution="docker"):
     worker = worker or RecordingWorker()
     binary = root / "codex.exe"
     binary.touch()
-    env = {"SA_CODEX_BIN": str(binary), "SA_CODEX_HOME": str(root / "codex-home"),
-           "SA_CODEX_AUTH_MODE": "siwc", "SA_WORKSPACE_EXECUTION": execution}
+    env = {
+        "SA_CODEX_BIN": str(binary),
+        "SA_CODEX_HOME": str(root / "codex-home"),
+        "SA_CODEX_AUTH_MODE": "siwc",
+        "SA_WORKSPACE_EXECUTION": execution,
+    }
     auth = Mock()
     auth.status.return_value = {"authenticated": True, "planAuthorized": True, "suspended": False}
     with (
-        patch("sa.app.CodexWorkerRuntime", side_effect=lambda *args, **kwargs: configure_worker(worker, args[3])) as constructor,
+        patch(
+            "sa.app.CodexWorkerRuntime", side_effect=lambda *args, **kwargs: configure_worker(worker, args[3])
+        ) as constructor,
         patch("sa.app.siwc_auth", return_value=auth) as authentication,
         patch("sa.app.DeepSeekRouter") as deepseek,
         patch("sa.app.CodingSource.from_env") as coding,
@@ -99,20 +108,33 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
         self.remote = self.root / "web.git"
         (self.root / ".sa").mkdir()
         (self.root / ".sa" / "environments.toml").write_text(
-            '[environments.default]\nimage = "python:3.13-slim"\nnetwork = "none"\n', encoding="utf-8")
+            '[environments.default]\nimage = "python:3.13-slim"\nnetwork = "none"\n', encoding="utf-8"
+        )
         self.configure()
 
     def configure(self):
-        lines = ["[projects.acceptance]", "auto_repair = []", "auto_read = []",
-                 "[projects.acceptance.repositories.web]", 'description = "本地测试前端"',
-                 'role = "frontend"', f"clone_path = {json.dumps(str(self.clone))}",
-                 f"remote_url = {json.dumps(str(self.remote))}", 'base_branch = "dev"']
+        lines = [
+            "[projects.acceptance]",
+            "auto_repair = []",
+            "auto_read = []",
+            "[projects.acceptance.repositories.web]",
+            'description = "本地测试前端"',
+            'role = "frontend"',
+            f"clone_path = {json.dumps(str(self.clone))}",
+            f"remote_url = {json.dumps(str(self.remote))}",
+            'base_branch = "dev"',
+        ]
         (self.root / ".sa" / "repositories.toml").write_text("\n".join(lines), encoding="utf-8")
 
     @staticmethod
     def payload(**changes):
-        return {"eventId": "local-first", "project": "acceptance", "title": "本地排查",
-                "instruction": "先确认复现步骤", **changes}
+        return {
+            "eventId": "local-first",
+            "project": "acceptance",
+            "title": "本地排查",
+            "instruction": "先确认复现步骤",
+            **changes,
+        }
 
     def test_reload_replaces_only_valid_catalog_and_never_starts_an_acp_agent(self) -> None:
         config = self.root / ".sa" / "workers.toml"
@@ -123,16 +145,23 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             self.assertEqual(state["workerTypes"], [{"id": "codex", "name": "Codex", "available": True}])
             config.write_text(
                 f'[types.claude]\nname="Claude Code"\nruntime="acp"\ncommand={json.dumps(str(self.root / "agent.exe"))}'
-                '\nargs=["private-argument"]\n', encoding="utf-8",
+                '\nargs=["private-argument"]\n',
+                encoding="utf-8",
             )
             self.assertEqual(request(server, reload_path, {"path": "other.toml"})[0], 400)
             self.assertEqual(request(server, reload_path, {}, {"Origin": "https://example.org"})[0], 403)
             status, catalog = request(server, reload_path, {})
             self.assertEqual(status, 200)
             self.assertEqual(catalog["defaultWorkerTypeId"], "codex")
-            self.assertEqual(catalog["workerTypes"][1], {
-                "id": "claude", "name": "Claude Code", "available": False, "reason": "尚未确认 ACP Agent 的原生工具隔离",
-            })
+            self.assertEqual(
+                catalog["workerTypes"][1],
+                {
+                    "id": "claude",
+                    "name": "Claude Code",
+                    "available": False,
+                    "reason": "尚未确认 ACP Agent 的原生工具隔离",
+                },
+            )
             config.write_text('[types.claude]\nname="broken"\nruntime="shell"', encoding="utf-8")
             status, error = request(server, reload_path, {})
             self.assertEqual(status, 400)
@@ -189,9 +218,12 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             self.assertIsInstance(server.app.service.verification, Verification)
             self.assertTrue(state["canCreateLocalTask"])
             self.assertEqual([item["id"] for item in state["localProjects"]], ["acceptance"])
-            self.assertEqual(state["localProjects"][0]["repositories"], [
-                {"id": "web", "role": "frontend", "description": "本地测试前端"},
-            ])
+            self.assertEqual(
+                state["localProjects"][0]["repositories"],
+                [
+                    {"id": "web", "role": "frontend", "description": "本地测试前端"},
+                ],
+            )
             self.assertEqual(state["workspaceExecution"], "docker")
             constructor.assert_not_called()
             self.assertIsNone(worker.tools)
@@ -291,7 +323,7 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
         path = "/api/verification/plans"
         file = self.root / ".sa" / "verification-plans" / "web.toml"
         with local_workbench(self.root) as (server, worker, *_):
-            repo, = request(server, path)[1]["repositories"]
+            (repo,) = request(server, path)[1]["repositories"]
             body = {"project": "acceptance", "repository": "web", "revision": repo["revision"]}
             config = repo["config"]
             config["plans"] = {key: {"name": key, "steps": ["code"]} for key in ("quick", "full")}
@@ -302,8 +334,12 @@ class LocalWorkerWorkbenchTest(unittest.TestCase):
             self.assertEqual(file.read_text(encoding="utf8"), saved["toml"])
             body["revision"] = saved["revision"]
             config["steps"]["code"]["prompt"] = "检查列表"
-            for change in ({"toml": saved["toml"]}, {"config": config, "toml": saved["toml"]},
-                           {"config": config}, {"config": config, "syncStep": "other"}):
+            for change in (
+                {"toml": saved["toml"]},
+                {"config": config, "toml": saved["toml"]},
+                {"config": config},
+                {"config": config, "syncStep": "other"},
+            ):
                 self.assertEqual(request(server, path, body | change)[0], 400)
                 self.assertEqual(file.read_text(encoding="utf8"), saved["toml"])
             code, updated = request(server, path, body | {"config": config, "syncStep": "code"})

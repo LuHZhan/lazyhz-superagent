@@ -21,8 +21,12 @@ _Task = TypeVar("_Task", bound=WorkerAssignment)
 
 
 class Worker:
-    def __init__(self, identity: WorkerIdentity, runtime: WorkerRuntime,
-                 ensure_active: Callable[[WorkerIdentity], None] | None = None) -> None:
+    def __init__(
+        self,
+        identity: WorkerIdentity,
+        runtime: WorkerRuntime,
+        ensure_active: Callable[[WorkerIdentity], None] | None = None,
+    ) -> None:
         """绑定单个执行实例，分开管理运行互斥和关闭状态。
 
         Args:
@@ -166,7 +170,10 @@ class Worker:
             return confirm(snapshot, session_id, turn_id)
 
     def interpret_permissions(
-        self, task: WorkerAssignment, context: PermissionContext, save_session: SessionRecorder,
+        self,
+        task: WorkerAssignment,
+        context: PermissionContext,
+        save_session: SessionRecorder,
     ) -> PermissionResult:
         """在独占操作期间隔离执行信息，并将授权上下文副本交给后端。
 
@@ -220,8 +227,13 @@ RuntimeFactory = Callable[[WorkerIdentity, WorkerTools | None], WorkerRuntime]
 class Workers:
     """按持久化身份重建 Worker，应用关闭时统一释放。"""
 
-    def __init__(self, factory: RuntimeFactory, tools: WorkerTools | None = None, *,
-                 ensure_active: Callable[[WorkerIdentity], None] | None = None) -> None:
+    def __init__(
+        self,
+        factory: RuntimeFactory,
+        tools: WorkerTools | None = None,
+        *,
+        ensure_active: Callable[[WorkerIdentity], None] | None = None,
+    ) -> None:
         """按委派管理独立实例，在复用缓存和调用工具时重新检查绑定。
 
         Args:

@@ -58,7 +58,9 @@ class VaCDriver(Protocol[Snapshot, StateValue]):
 
 
 def collect_observations(
-    driver: VaCDriver[Snapshot, StateValue], ctx: VaCContext[StateValue], rules: list[ExpectedAssertion],
+    driver: VaCDriver[Snapshot, StateValue],
+    ctx: VaCContext[StateValue],
+    rules: list[ExpectedAssertion],
 ) -> Observations:
     """在同一份最终快照上按声明顺序读取属性，重复断言只采集一次。
 

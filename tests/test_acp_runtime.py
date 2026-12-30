@@ -29,8 +29,14 @@ class ACPRuntimeTest(unittest.TestCase):
 
     def worker_type(self, scenario: str) -> WorkerType:
         script = Path(__file__).with_name("fixtures").resolve() / "acp_protocol.py"
-        return WorkerType("test", "Test", "acp", Path(sys.executable),
-                          ("-B", str(script), str(self.root), scenario), isolation_verified=True)
+        return WorkerType(
+            "test",
+            "Test",
+            "acp",
+            Path(sys.executable),
+            ("-B", str(script), str(self.root), scenario),
+            isolation_verified=True,
+        )
 
     def runtime(self, scenario: str, **kwargs: object) -> ACPWorkerRuntime:
         return ACPWorkerRuntime(self.worker_type(scenario), self.root, journal=self.journal, **kwargs)

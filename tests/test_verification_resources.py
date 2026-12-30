@@ -22,14 +22,27 @@ class ResourceTests(unittest.TestCase):
         self.manager.touch()
         self.source = '# 项目环境\n[environments.default]\nimage = "example/worker"  # 已安装\n'
         self.path.write_text(self.source, encoding="utf8")
-        self.windows = self.enterContext(patch.object(resources, "_windows_roots", return_value=[
-            self.root / "missing", self.manager.parents[1], self.manager.parents[1],
-        ]))
+        self.windows = self.enterContext(
+            patch.object(
+                resources,
+                "_windows_roots",
+                return_value=[
+                    self.root / "missing",
+                    self.manager.parents[1],
+                    self.manager.parents[1],
+                ],
+            )
+        )
         data = resources.inventory(self.path)
         self.assertEqual(len(data["installations"]), 1)
         key = next(iter(data["installations"]))
-        self.device = {"kind": "devices", "id": "mumu-0", "create": True, "revision": data["resourceRevision"],
-                       "fields": {"installation": key, "vm_index": 0, "adb_server_port": 5038, "enabled": True}}
+        self.device = {
+            "kind": "devices",
+            "id": "mumu-0",
+            "create": True,
+            "revision": data["resourceRevision"],
+            "fields": {"installation": key, "vm_index": 0, "adb_server_port": 5038, "enabled": True},
+        }
 
     def test_save_device(self):
         """系统安装与已登记目录去重，换窗口时拒绝旧修订。"""
@@ -54,7 +67,7 @@ class ResourceTests(unittest.TestCase):
         self.device["fields"].update(vm_index=2, enabled=False)
         resources.save(self.path, self.device)
         content = self.path.read_text(encoding="utf8")
-        self.assertIn('# 手工登记', content)
+        self.assertIn("# 手工登记", content)
         device = tomllib.loads(content)["devices"]["mumu-0"]
         self.assertEqual(device["native_commit"], "local")
         self.assertEqual(Path(device["root"]), self.manager.parents[1])
@@ -63,8 +76,14 @@ class ResourceTests(unittest.TestCase):
 
     def test_untrusted_installation(self):
         """表单不能传入自选目录、管理程序或失效选项。"""
-        for extra in ({"root": str(self.root)}, {"manager": str(self.manager)}, {"installation": str(self.root)},
-                      {"vm_index": True}, {"vm_index": -1}, {"adb_server_port": 65536}):
+        for extra in (
+            {"root": str(self.root)},
+            {"manager": str(self.manager)},
+            {"installation": str(self.root)},
+            {"vm_index": True},
+            {"vm_index": -1},
+            {"adb_server_port": 65536},
+        ):
             with self.subTest(fields=extra), self.assertRaises(ValueError):
                 resources.save(self.path, {**self.device, "fields": {**self.device["fields"], **extra}})
         self.manager.unlink()
@@ -91,8 +110,12 @@ class ResourceTests(unittest.TestCase):
         """只允许登记引用本机环境、禁止出站的回环 Metro。"""
         request = {**self.device, "kind": "services", "id": "metro.app"}
         fields = {"environment": "default", "container_port": 8081, "enabled": True}
-        for extra in ({"environment": "missing"}, {"container_port": 0}, {"publish_host": "0.0.0.0"},
-                      {"allow_outbound": True}):
+        for extra in (
+            {"environment": "missing"},
+            {"container_port": 0},
+            {"publish_host": "0.0.0.0"},
+            {"allow_outbound": True},
+        ):
             with self.subTest(fields=extra), self.assertRaises(ValueError):
                 resources.save(self.path, {**request, "fields": {**fields, **extra}})
         resources.save(self.path, {**request, "fields": fields})
@@ -106,9 +129,14 @@ class ResourceTests(unittest.TestCase):
         catalog = EnvironmentCatalog.load(self.path)
         original = catalog.get("default")
         self.path.write_text(self.source + 'timeout_seconds = 31\npids_limit = 48\nuser = "123:456"\n', encoding="utf8")
-        request = {"kind": "environments", "copy_from": "default", "id": "unit.v2", "create": True,
-                   "revision": resources.inventory(self.path)["resourceRevision"],
-                   "fields": {"image": "example/test:2", "cpus": 1.5, "memory_mb": 1024, "enabled": True}}
+        request = {
+            "kind": "environments",
+            "copy_from": "default",
+            "id": "unit.v2",
+            "create": True,
+            "revision": resources.inventory(self.path)["resourceRevision"],
+            "fields": {"image": "example/test:2", "cpus": 1.5, "memory_mb": 1024, "enabled": True},
+        }
         resources.save(self.path, request, catalog=catalog)
         self.assertIs(catalog.get("default"), original)
         self.assertTrue(self.path.read_text(encoding="utf8").startswith(self.source))
@@ -123,13 +151,26 @@ class ResourceTests(unittest.TestCase):
         """新建和修改沿用执行器约束，非法参数不落盘也不发布。"""
         catalog = EnvironmentCatalog.load(self.path)
         fields = {"image": "test/runner", "cpus": 1, "memory_mb": 512, "enabled": True}
-        request = {"kind": "environments", "id": "runner", "create": True, "fields": fields,
-                   "revision": resources.inventory(self.path)["resourceRevision"]}
-        for extra in ({"network": "host"}, {"user": "0:0"}, {"cpus": True}, {"cpus": 65}, {"memory_mb": 3},
-                      {"image": "--flag"}, {"enabled": "false"}, {"python": "sh"}):
+        request = {
+            "kind": "environments",
+            "id": "runner",
+            "create": True,
+            "fields": fields,
+            "revision": resources.inventory(self.path)["resourceRevision"],
+        }
+        for extra in (
+            {"network": "host"},
+            {"user": "0:0"},
+            {"cpus": True},
+            {"cpus": 65},
+            {"memory_mb": 3},
+            {"image": "--flag"},
+            {"enabled": "false"},
+            {"python": "sh"},
+        ):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 resources.save(self.path, {**request, "fields": fields | extra}, catalog=catalog)
-        for extra in ({"id": "default"}, {"copy_from": "missing"}, {"id": "_bad"}, {"id": "a"*65}):
+        for extra in ({"id": "default"}, {"copy_from": "missing"}, {"id": "_bad"}, {"id": "a" * 65}):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 resources.save(self.path, request | extra, catalog=catalog)
         self.assertEqual(self.path.read_text(encoding="utf8"), self.source)

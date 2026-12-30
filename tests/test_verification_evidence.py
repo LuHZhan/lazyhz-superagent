@@ -19,8 +19,13 @@ class EvidenceProtocolTests(unittest.TestCase):
         """原始请求缺少断言时，即使存储摘要匹配也无法证明核验通过。"""
         request = {"report_id": "report", "criterion_id": "AC-1", "data": {"steps": [{"action": "tap"}]}}
         report = {
-            "report_id": "report", "criterion_id": "AC-1", "references": ["request"],
-            "result": "inconclusive", "steps": [], "assertions": [], "summary": "未完成",
+            "report_id": "report",
+            "criterion_id": "AC-1",
+            "references": ["request"],
+            "result": "inconclusive",
+            "steps": [],
+            "assertions": [],
+            "summary": "未完成",
         }
         rows = []
         for key, kind, record in (("request", "vac_request", request), ("report", "vac_report", report)):
@@ -39,12 +44,18 @@ class EvidenceProtocolTests(unittest.TestCase):
         for role, tool in [("coding_test", "test_exec"), ("real_test", "vac_device"), ("human", "human")]:
             with self.subTest(role=role), self.assertRaises(ValueError):
                 validate(output, criteria, {"shot": {"tool": tool, "success": True}}, role)
-        for invalid in [output | {"uncovered": []}, output | {"evidence": []},
-                        output | {"evidence": [output["evidence"][0] | {"criterion_id": "AC-3"}]}]:
+        for invalid in [
+            output | {"uncovered": []},
+            output | {"evidence": []},
+            output | {"evidence": [output["evidence"][0] | {"criterion_id": "AC-3"}]},
+        ]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 validate(invalid, criteria, records, "custom")
-        for invalid in [{}, {"shot": {"tool": "device_screenshot", "success": False}},
-                        {"shot": {"tool": "device_status", "success": True}}]:
+        for invalid in [
+            {},
+            {"shot": {"tool": "device_screenshot", "success": False}},
+            {"shot": {"tool": "device_status", "success": True}},
+        ]:
             with self.subTest(records=invalid), self.assertRaises(ValueError):
                 validate(output, criteria, invalid, "custom")
 
@@ -71,7 +82,9 @@ class VerificationEvidenceTests(unittest.TestCase):
         with self.store.transaction() as db:
             self.run, self.stage = self.engine.bound(db, "task", job["id"], "running")
         repos = self.engine.verify_version("task", self.run)
-        self.bound_tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.sessions.guard, self.client)
+        self.bound_tools = TestTools(
+            self.engine, job, repos, config, str(self.root), self.engine.sessions.guard, self.client
+        )
         self.addCleanup(self.bound_tools.close)
 
     def _check(self, output):
@@ -122,7 +135,14 @@ class VerificationEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "逐项"):
             self._check(output)
         self.client.call.side_effect = [
-            harness.CLOSED, "", harness.OPENED, harness.OPENED, "", harness.OPENED, harness.OPENED, harness.OPENED,
+            harness.CLOSED,
+            "",
+            harness.OPENED,
+            harness.OPENED,
+            "",
+            harness.OPENED,
+            harness.OPENED,
+            harness.OPENED,
         ]
         failed = self.bound_tools.run_rules({"checks": [harness.CHECK]})
         self.assertEqual(failed["result"], "fail")

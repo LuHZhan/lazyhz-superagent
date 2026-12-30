@@ -22,10 +22,24 @@ EVIDENCE = {FRONT: "编辑器需要显示生成进度", BACK: "生成接口遗�
 
 def git(directory, *args):
     result = subprocess.run(
-        ["git", "-c", "user.name=SA Acceptance", "-c", "user.email=test@example.invalid",
-         "-c", "commit.gpgSign=false", "-C", str(directory), *args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        check=False, timeout=30,
+        [
+            "git",
+            "-c",
+            "user.name=SA Acceptance",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-C",
+            str(directory),
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
         env={key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")},
     )
     if result.returncode:
@@ -77,21 +91,31 @@ class RepositoryWorkflow(unittest.TestCase):
     def configure(self, allowed):
         lines = ["[projects.demo]", f"auto_repair = {json.dumps(allowed)}"]
         for repo, role in ((FRONT, "frontend"), (BACK, "backend")):
-            lines.extend([
-                "", f"[projects.demo.repositories.{repo}]",
-                f'description = "{role}"', f'role = "{role}"',
-                f"clone_path = {json.dumps(str(self.clones[repo]), ensure_ascii=False)}",
-                f"remote_url = {json.dumps(str(self.remotes[repo]), ensure_ascii=False)}",
-                f'base_branch = "dev/{repo}"',
-            ])
+            lines.extend(
+                [
+                    "",
+                    f"[projects.demo.repositories.{repo}]",
+                    f'description = "{role}"',
+                    f'role = "{role}"',
+                    f"clone_path = {json.dumps(str(self.clones[repo]), ensure_ascii=False)}",
+                    f"remote_url = {json.dumps(str(self.remotes[repo]), ensure_ascii=False)}",
+                    f'base_branch = "dev/{repo}"',
+                ]
+            )
         (self.root / ".sa" / "repositories.toml").write_text("\n".join(lines), encoding="utf-8")
 
     def submit(self, server, issue, instruction="修这张 BUG"):
-        status, result = request(server, "/api/demo", {
-            "issue": issue, "eventId": f"event-{issue}", "title": "Editor 一直等待生成完成",
-            "instruction": instruction,
-            "description": "\n".join(f"repo:{repo} {evidence}" for repo, evidence in EVIDENCE.items()),
-        })
+        status, result = request(
+            server,
+            "/api/demo",
+            {
+                "issue": issue,
+                "eventId": f"event-{issue}",
+                "title": "Editor 一直等待生成完成",
+                "instruction": instruction,
+                "description": "\n".join(f"repo:{repo} {evidence}" for repo, evidence in EVIDENCE.items()),
+            },
+        )
         self.assertEqual(status, 200, result)
         return result["taskId"]
 
@@ -131,12 +155,15 @@ class RepositoryWorkflow(unittest.TestCase):
         return task["questionId"]
 
     def worktree_count(self, repo):
-        return sum(line.startswith("worktree ") for line in
-                   git(self.clones[repo], "worktree", "list", "--porcelain").splitlines())
+        return sum(
+            line.startswith("worktree ")
+            for line in git(self.clones[repo], "worktree", "list", "--porcelain").splitlines()
+        )
 
     def decide(self, server, task_id, question, decision):
-        return request(server, f"/api/tasks/{task_id}/repository-decision",
-                       {"questionId": question, "decision": decision})
+        return request(
+            server, f"/api/tasks/{task_id}/repository-decision", {"questionId": question, "decision": decision}
+        )
 
     def test_both_allowed_create_same_named_worktrees_and_keep_reasons_after_restart(self):
         self.configure([FRONT, BACK])
@@ -179,8 +206,7 @@ class RepositoryWorkflow(unittest.TestCase):
             task_id = self.submit(server, "104", "修这张 BUG，只改前端")
             pending = self.wait(server, task_id, "waiting")
             question = self.assert_pending(pending)
-            code, _ = request(server, f"/api/tasks/{task_id}/reply",
-                              {"questionId": question, "text": "好的"})
+            code, _ = request(server, f"/api/tasks/{task_id}/reply", {"questionId": question, "text": "好的"})
             self.assertGreaterEqual(code, 400)
             self.assertEqual(self.worktree_count(BACK), 1)
             self.assertEqual(self.decide(server, task_id, question, "deny")[0], 200)

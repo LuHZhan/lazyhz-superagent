@@ -78,10 +78,12 @@ def _output_schema(verification: bool) -> dict[str, object]:
         "text": {"type": "string", "minLength": 1, "maxLength": 40000},
     }
     if not verification:
-        properties.update({
-            "repository_id": {"type": "string", "minLength": 1, "maxLength": 128},
-            "access": {"type": "string", "enum": ["read", "write"]},
-        })
+        properties.update(
+            {
+                "repository_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                "access": {"type": "string", "enum": ["read", "write"]},
+            }
+        )
     return {"type": "object", "additionalProperties": False, "properties": properties, "required": ["kind", "text"]}
 
 
@@ -92,9 +94,14 @@ def _parse_output(arguments: dict[str, object], verification: bool) -> WorkerOut
         raise ValueError("提交正文需要 1 到 40000 个有效字符")
     if kind == "repository_request" and not verification:
         repo, access = arguments.get("repository_id"), arguments.get("access", "read")
-        if (arguments.keys() - {"kind", "text", "repository_id", "access"}
-                or not isinstance(repo, str) or not repo.strip() or len(repo) > 128
-                or access not in ("read", "write") or len(text) > 4000):
+        if (
+            arguments.keys() - {"kind", "text", "repository_id", "access"}
+            or not isinstance(repo, str)
+            or not repo.strip()
+            or len(repo) > 128
+            or access not in ("read", "write")
+            or len(text) > 4000
+        ):
             raise ValueError("仓库申请需要有效的 repository_id、访问权限与申请原因")
         return WorkerOutput("repository_request", text.strip(), repo, access)
     if kind not in ("question", "result") or (verification and kind != "result") or set(arguments) != {"kind", "text"}:
@@ -138,9 +145,14 @@ class _Server(socketserver.ThreadingTCPServer):
 class TurnTools:
     """管理一次投递的 MCP 服务，身份、工具和权限上下文不从客户端读取。"""
 
-    def __init__(self, task: dict[str, object], tools: WorkerTools | None,
-                 permission_context: dict[str, object] | None = None, *,
-                 on_submit: Callable[[Proposal], None] | None = None) -> None:
+    def __init__(
+        self,
+        task: dict[str, object],
+        tools: WorkerTools | None,
+        permission_context: dict[str, object] | None = None,
+        *,
+        on_submit: Callable[[Proposal], None] | None = None,
+    ) -> None:
         """固定本次投递的宿主上下文，尚不允许执行工具。
 
         Args:
@@ -181,15 +193,26 @@ class TurnTools:
             if self._verification:
                 self.instructions += "验证仅允许 kind=result。"
             else:
-                self.instructions += "提问用 question，结论用 result，仓库申请用 repository_request 并提供 repository_id 和 access。"
+                self.instructions += (
+                    "提问用 question，结论用 result，仓库申请用 repository_request 并提供 repository_id 和 access。"
+                )
         if self._tools is not None:
             for entry in self._tools.definitions(self._task):
                 name, parameters = entry.get("name"), entry.get("inputSchema")
-                if (not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name)
-                        or name in definitions or name == SUBMIT or not isinstance(parameters, dict)
-                        or parameters.get("type") != "object"):
+                if (
+                    not isinstance(name, str)
+                    or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", name)
+                    or name in definitions
+                    or name == SUBMIT
+                    or not isinstance(parameters, dict)
+                    or parameters.get("type") != "object"
+                ):
                     raise BackendError("重复或无效的 MCP 工具定义")
-                definitions[name] = {"name": name, "description": entry.get("description", ""), "inputSchema": parameters}
+                definitions[name] = {
+                    "name": name,
+                    "description": entry.get("description", ""),
+                    "inputSchema": parameters,
+                }
         definitions[SUBMIT] = {"name": SUBMIT, "description": self.instructions, "inputSchema": schema}
         return definitions
 
@@ -207,7 +230,8 @@ class TurnTools:
     def server(self) -> StdioServer:
         """仅供 ACP 会话建立使用，不将令牌置于命令行或持久化记录。"""
         return {
-            "name": "sa", "command": sys.executable,
+            "name": "sa",
+            "command": sys.executable,
             "args": ["-I", "-S", "-B", str(Path(__file__).resolve().with_name("mcp_stdio.py"))],
             "env": [
                 {"name": "SA_MCP_PORT", "value": str(self._listener.server_address[1])},
@@ -217,8 +241,13 @@ class TurnTools:
 
     def activate(self, session_id: str) -> None:
         """会话保存后才允许调用，先前的初始化与历史重放仅可读取工具目录。"""
-        if (self._active or self._closed.is_set() or not isinstance(session_id, str) or not session_id.strip()
-                or self._task.get("threadId") not in (None, session_id)):
+        if (
+            self._active
+            or self._closed.is_set()
+            or not isinstance(session_id, str)
+            or not session_id.strip()
+            or self._task.get("threadId") not in (None, session_id)
+        ):
             raise BackendError("MCP 回合已关闭或会话标识不匹配")
         self._task["threadId"] = session_id
         self._active = True
@@ -227,8 +256,9 @@ class TurnTools:
         """取消和回合终态立即阻止新调用，不等待正在执行的容器命令。"""
         self._closed.set()
 
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
-                 traceback: TracebackType | None) -> None:
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
         self.deactivate()
         self._listener.shutdown()
         self._listener.server_close()
@@ -246,9 +276,14 @@ class TurnTools:
         if method == "tools/list":
             return {"result": {"tools": list(self._definitions.values())}}
         params, request_id = message.get("params"), message.get("id")
-        if (method != "tools/call" or type(request_id) not in (str, int) or not isinstance(params, dict)
-                or params.keys() - {"name", "arguments", "_meta"} or not isinstance(params.get("name"), str)
-                or not isinstance(params.get("arguments", {}), dict)):
+        if (
+            method != "tools/call"
+            or type(request_id) not in (str, int)
+            or not isinstance(params, dict)
+            or params.keys() - {"name", "arguments", "_meta"}
+            or not isinstance(params.get("name"), str)
+            or not isinstance(params.get("arguments", {}), dict)
+        ):
             return {"error": {"code": -32602, "message": "无效的 MCP 工具请求"}}
         if params["name"] not in self._definitions:
             return {"error": {"code": -32602, "message": "本轮未注册此工具"}}
@@ -327,8 +362,11 @@ class TurnTools:
             return _result({"status": "waiting"})
         if not isinstance(result, dict):
             raise FatalToolError("工具必须返回 JSON 对象")
-        if (self._verification and name in ("device_screenshot", "artifact_read")
-                and isinstance(result.get("image"), bytes)):
+        if (
+            self._verification
+            and name in ("device_screenshot", "artifact_read")
+            and isinstance(result.get("image"), bytes)
+        ):
             return _result({key: value for key, value in result.items() if key != "image"}, image=result["image"])
         return _result(result)
 

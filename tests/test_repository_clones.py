@@ -18,10 +18,27 @@ def git(directory: Path, *args: str) -> str:
     # Keep external credential/config overrides out of temporary-repository tests.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     result = subprocess.run(
-        ["git", "-c", "user.name=SA Acceptance", "-c", "user.email=test@example.invalid",
-         "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null",
-         "-C", str(directory), *args], env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", check=False, timeout=30,
+        [
+            "git",
+            "-c",
+            "user.name=SA Acceptance",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            str(directory),
+            *args,
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=30,
     )
     if result.returncode:
         raise AssertionError(f"git {args} failed in {directory}: {result.stderr}")
@@ -47,8 +64,7 @@ class IndependentClones(unittest.TestCase):
             git(seed, "push", "origin", "dev/personal")
             self.bases[name] = git(remote, "rev-parse", "dev/personal")
             git(seed, "commit", "--allow-empty", "-m", "Unpublished seed change")
-            self.repositories.append(Repository(name, name, name, seed, str(remote),
-                                                "dev/personal", True))
+            self.repositories.append(Repository(name, name, name, seed, str(remote), "dev/personal", True))
 
     def prepare(self, index=0, task="task-1"):
         return prepare_clone(self.repositories[index], task, "4624", self.workspace)
@@ -62,8 +78,10 @@ class IndependentClones(unittest.TestCase):
             self.assertFalse(result.path.is_relative_to(repo.clone_path))
             self.assertTrue((result.path / ".git").is_dir())
             self.assertFalse((result.path / ".git" / "objects" / "info" / "alternates").exists())
-            self.assertEqual(Path(git(result.path, "rev-parse", "--path-format=absolute",
-                                      "--git-common-dir")).resolve(), result.path / ".git")
+            self.assertEqual(
+                Path(git(result.path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve(),
+                result.path / ".git",
+            )
             self.assertEqual(git(result.path, "worktree", "list", "--porcelain").count("worktree "), 1)
             self.assertEqual(result.base_sha, self.bases[repo.id])
             self.assertEqual(git(result.path, "rev-parse", "HEAD"), result.base_sha)
@@ -159,8 +177,14 @@ class IndependentClones(unittest.TestCase):
         filter_marker = self.root / "filter-ran"
         (hook_dir / "post-checkout").write_text(f"#!/bin/sh\ntouch '{hook_marker.as_posix()}'\n")
         git(home, "config", "--file", str(home / ".gitconfig"), "core.hooksPath", str(hook_dir))
-        git(home, "config", "--file", str(home / ".gitconfig"), "filter.attack.smudge",
-            f"touch '{filter_marker.as_posix()}'; cat")
+        git(
+            home,
+            "config",
+            "--file",
+            str(home / ".gitconfig"),
+            "filter.attack.smudge",
+            f"touch '{filter_marker.as_posix()}'; cat",
+        )
         previous_home = os.environ.get("HOME")
         try:
             os.environ["HOME"] = str(home)
@@ -180,11 +204,13 @@ class RepositoryEnvironmentConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             path = root / "repositories.toml"
-            body = ("[projects.demo]\nauto_repair = ['web']\n{read}\n"
-                    "[projects.demo.repositories.web]\ndescription = 'front'\nrole = 'frontend'\n"
-                    f"clone_path = {json.dumps(str(root / 'seed'))}\n"
-                    "remote_url = 'https://example.invalid/repo.git'\nbase_branch = 'dev/me'\n"
-                    "environment = 'python-linux'\n")
+            body = (
+                "[projects.demo]\nauto_repair = ['web']\n{read}\n"
+                "[projects.demo.repositories.web]\ndescription = 'front'\nrole = 'frontend'\n"
+                f"clone_path = {json.dumps(str(root / 'seed'))}\n"
+                "remote_url = 'https://example.invalid/repo.git'\nbase_branch = 'dev/me'\n"
+                "environment = 'python-linux'\n"
+            )
             path.write_text(body.replace("{read}", ""), encoding="utf-8")
             repo = RepositoryCatalog.load(path).for_project("demo")["web"]
             self.assertTrue(repo.auto_read)
@@ -195,7 +221,9 @@ class RepositoryEnvironmentConfig(unittest.TestCase):
             path.write_text(body.replace("{read}", "auto_read = ['missing']"), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "auto_read 只能"):
                 RepositoryCatalog.load(path)
-            path.write_text(body.replace("{read}", "").replace("repositories.web", "repositories.'../web'"), encoding="utf-8")
+            path.write_text(
+                body.replace("{read}", "").replace("repositories.web", "repositories.'../web'"), encoding="utf-8"
+            )
             with self.assertRaises(ValueError):
                 RepositoryCatalog.load(path)
 

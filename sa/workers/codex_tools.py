@@ -33,10 +33,14 @@ def build_definitions(task: WorkerInput, tools: WorkerTools | None) -> list[Tool
         raise BackendError("Worker 工具定义必须是列表")
     names = set()
     for definition in definitions:
-        if (not isinstance(definition, dict) or definition.get("type") != "function"
-                or not isinstance(definition.get("name"), str) or not definition["name"]
-                or not isinstance(definition.get("description"), str)
-                or not isinstance(definition.get("inputSchema"), dict)):
+        if (
+            not isinstance(definition, dict)
+            or definition.get("type") != "function"
+            or not isinstance(definition.get("name"), str)
+            or not definition["name"]
+            or not isinstance(definition.get("description"), str)
+            or not isinstance(definition.get("inputSchema"), dict)
+        ):
             raise BackendError("Worker 工具需提供 function 类型、name、description 和 inputSchema；尚不支持 namespace")
         if definition["name"] in names:
             raise BackendError("Worker 工具名称重复")
@@ -60,7 +64,10 @@ class _ToolResponse(TypedDict):
 
 
 def _tool_response(
-    result: dict[str, object], *, success: bool, images: list[dict[str, str]] | None = None,
+    result: dict[str, object],
+    *,
+    success: bool,
+    images: list[dict[str, str]] | None = None,
 ) -> _ToolResponse:
     """按协议先放文本结果，再附加验证图片。
 
@@ -77,7 +84,9 @@ def _tool_response(
 
 
 async def _call_tool(
-    tools: WorkerTools, task: WorkerInput, params: _ToolCall,
+    tools: WorkerTools,
+    task: WorkerInput,
+    params: _ToolCall,
 ) -> tuple[_ToolResponse, WorkerOutput | None]:
     """在线程中执行宿主工具，转换结果并保留需要交回任务服务的申请。
 
@@ -97,8 +106,11 @@ async def _call_tool(
         result = await asyncio.to_thread(tools.call, task, params["tool"], params["arguments"], params["callId"])
         if not isinstance(result, dict):
             raise TypeError("工具必须返回 JSON 对象")
-        if (task.get("verificationPrompt") and params["tool"] in ("device_screenshot", "artifact_read")
-                and isinstance(result.get("image"), bytes)):
+        if (
+            task.get("verificationPrompt")
+            and params["tool"] in ("device_screenshot", "artifact_read")
+            and isinstance(result.get("image"), bytes)
+        ):
             # 图片单独传递，不改写工具返回的原始记录。
             encoded = base64.b64encode(result["image"]).decode("ascii")
             result = {key: value for key, value in result.items() if key != "image"}
@@ -107,8 +119,11 @@ async def _call_tool(
     except WorkerToolDeferred as pending:
         output = pending.output
         receipt = {
-            "status": "pending", "kind": output.kind, "text": output.text,
-            "repositoryId": output.repository_id, "access": output.access,
+            "status": "pending",
+            "kind": output.kind,
+            "text": output.text,
+            "repositoryId": output.repository_id,
+            "access": output.access,
         }
         return _tool_response(receipt, success=True), output
     except FatalToolError:
@@ -125,7 +140,11 @@ class TurnTools:
     """单个回合的工具调用状态。回执和待审批申请都不能跨回合复用。"""
 
     def __init__(
-        self, thread_id: str, turn_id: str, task: WorkerInput | None, tools: WorkerTools | None,
+        self,
+        thread_id: str,
+        turn_id: str,
+        task: WorkerInput | None,
+        tools: WorkerTools | None,
         definitions: list[ToolDefinition] | None,
     ) -> None:
         """固定本次回合允许的工具，按调用编号保存首个回执。
@@ -156,16 +175,24 @@ class TurnTools:
         Returns:
             有效调用的必要字段，越权或格式无效时返回空值。
         """
-        if (not isinstance(params, dict) or params.get("threadId") != self.thread_id
-                or params.get("turnId") != self.turn_id or params.get("namespace") is not None
-                or not isinstance(params.get("tool"), str) or params["tool"] not in self.allowed
-                or not isinstance(params.get("arguments"), dict)
-                or not isinstance(params.get("callId"), str) or not params["callId"]):
+        if (
+            not isinstance(params, dict)
+            or params.get("threadId") != self.thread_id
+            or params.get("turnId") != self.turn_id
+            or params.get("namespace") is not None
+            or not isinstance(params.get("tool"), str)
+            or params["tool"] not in self.allowed
+            or not isinstance(params.get("arguments"), dict)
+            or not isinstance(params.get("callId"), str)
+            or not params["callId"]
+        ):
             return None
         return _ToolCall(tool=params["tool"], arguments=params["arguments"], callId=params["callId"])
 
     async def execute(
-        self, message: dict[str, object], send: Callable[[dict[str, object]], Awaitable[None]],
+        self,
+        message: dict[str, object],
+        send: Callable[[dict[str, object]], Awaitable[None]],
     ) -> None:
         """串行执行并发送回执，重传时仅复用参数一致的首次结果。
 
@@ -178,9 +205,15 @@ class TurnTools:
         """
         params = self._validate(message.get("params"))
         if params is None or self.tools is None or self.task is None:
-            await send({"id": message["id"], "result": _tool_response(
-                {"error": "工具未注册，或请求不属于当前会话和回合"}, success=False,
-            )})
+            await send(
+                {
+                    "id": message["id"],
+                    "result": _tool_response(
+                        {"error": "工具未注册，或请求不属于当前会话和回合"},
+                        success=False,
+                    ),
+                }
+            )
             return
         call_id = params["callId"]
         signature = json.dumps([params["tool"], params["arguments"]], sort_keys=True, allow_nan=False)

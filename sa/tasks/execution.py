@@ -81,12 +81,19 @@ def validate_output(output: WorkerOutput) -> None:
     Raises:
         DeliveryUncertain: 回合可能已执行，但输出不能安全发布。
     """
-    if (not isinstance(output, WorkerOutput) or output.kind not in ("question", "result", "repository_request")
-            or not isinstance(output.text, str) or not output.text.strip()):
+    if (
+        not isinstance(output, WorkerOutput)
+        or output.kind not in ("question", "result", "repository_request")
+        or not isinstance(output.text, str)
+        or not output.text.strip()
+    ):
         raise DeliveryUncertain("Worker 已执行，但返回内容无法确认为问题或结果")
     if output.kind == "repository_request" and (
-            not isinstance(output.repository_id, str) or not 0 < len(output.repository_id) <= 128
-            or len(output.text) > 4000 or output.access not in ("read", "write")):
+        not isinstance(output.repository_id, str)
+        or not 0 < len(output.repository_id) <= 128
+        or len(output.text) > 4000
+        or output.access not in ("read", "write")
+    ):
         raise DeliveryUncertain("Worker 的仓库请求缺少有效仓库标识或原因过长")
 
 
@@ -159,8 +166,15 @@ class TaskExecution:
                 raise BackendError("任务已暂停，停止投递")
             TaskDAO.save_session(db, task_id, session_id)
             EventDAO.save_session(db, task_id, run.id, session_id, native_turn_id)
-        trace_emit_safe(self.trace, "worker.session", component="worker", task_id=task_id,
-                  run_id=run.id, session_id=session_id, turn_id=native_turn_id)
+        trace_emit_safe(
+            self.trace,
+            "worker.session",
+            component="worker",
+            task_id=task_id,
+            run_id=run.id,
+            session_id=session_id,
+            turn_id=native_turn_id,
+        )
 
     def _run_worker(self, run: Run) -> WorkerOutput:
         """在数据库事务外准备材料，单独组装本轮输入并校验返回值。
@@ -183,10 +197,15 @@ class TaskExecution:
         worker = self.workers.get(worker_input)
         save_session = partial(self._save_worker_session, run)
         started = monotonic()
-        trace_emit_safe(self.trace, "worker.started", component="worker", task_id=task_id, run_id=run.id,
-                  session_id=run.task.get("threadId"),
-                  data={"text": run.text, "backend": worker.runtime_name,
-                        "assignmentId": run.task.get("assignmentId")})
+        trace_emit_safe(
+            self.trace,
+            "worker.started",
+            component="worker",
+            task_id=task_id,
+            run_id=run.id,
+            session_id=run.task.get("threadId"),
+            data={"text": run.text, "backend": worker.runtime_name, "assignmentId": run.task.get("assignmentId")},
+        )
         returned = False
         try:
             answer = worker.execute(worker_input, run.text, save_session)
@@ -195,10 +214,19 @@ class TaskExecution:
             return answer
         finally:
             # 本地调用已结束不等于模型成功，也不意味着随后结果一定被业务采用。
-            trace_emit_safe(self.trace, "worker.ended", component="worker", task_id=task_id, run_id=run.id,
-                      session_id=run.task.get("threadId"),
-                      data={"durationMs": round((monotonic() - started) * 1000),
-                            "status": "returned" if returned else "error", "boundary": "runtime_call"})
+            trace_emit_safe(
+                self.trace,
+                "worker.ended",
+                component="worker",
+                task_id=task_id,
+                run_id=run.id,
+                session_id=run.task.get("threadId"),
+                data={
+                    "durationMs": round((monotonic() - started) * 1000),
+                    "status": "returned" if returned else "error",
+                    "boundary": "runtime_call",
+                },
+            )
 
     def _record_worker_failure(self, run: Run, error: Exception) -> None:
         """仅更新当前尝试，区分明确失败、投递不确定和已被取代的输入。
@@ -220,20 +248,33 @@ class TaskExecution:
                 # 任务告警沿用服务入口的日志分类，避免已有过滤规则漏报。
                 logging.getLogger("sa.tasks.service").error(
                     "Worker %s at %s:%d (%s), task %s",
-                    type(error).__name__, frame.filename, frame.lineno, frame.name, task_id)
+                    type(error).__name__,
+                    frame.filename,
+                    frame.lineno,
+                    frame.name,
+                    task_id,
+                )
                 detail = "请核对原回合的投递结果" if uncertain else "本轮输入尚未投递"
                 message = f"Worker 内部错误（{type(error).__name__}），{detail}"
             if task["status"] != "running" and not uncertain:
                 EventDAO.set_delivery_state(db, run.event.source_instance, run.event.event_id, "superseded")
                 TaskDAO.release_run(db, task_id)
                 return
-            EventDAO.set_delivery_state(db, run.event.source_instance, run.event.event_id,
-                                        "uncertain" if uncertain else "ready")
+            EventDAO.set_delivery_state(
+                db, run.event.source_instance, run.event.event_id, "uncertain" if uncertain else "ready"
+            )
             status = "uncertain" if uncertain else "failed"
             TaskDAO.end_run(db, task_id, status=status, error=message)
-        trace_emit_safe(self.trace, "worker.failed", component="worker", task_id=task_id, run_id=run.id,
-                  session_id=task["native_session"], turn_id=task["native_turn"],
-                  data={"status": status, "error": message})
+        trace_emit_safe(
+            self.trace,
+            "worker.failed",
+            component="worker",
+            task_id=task_id,
+            run_id=run.id,
+            session_id=task["native_session"],
+            turn_id=task["native_turn"],
+            data={"status": status, "error": message},
+        )
 
     def _commit_worker_output(self, run: Run, answer: WorkerOutput) -> None:
         """在同一事务内确认投递并复核权限，丢弃已过期的输出。
@@ -257,5 +298,12 @@ class TaskExecution:
                 TaskDAO.end_run(db, task_id, status="queued")
                 return
             publish_output(self.workspaces, db, task_id, answer)
-        trace_emit_safe(self.trace, "worker.completed", component="worker", task_id=task_id, run_id=run.id,
-                  session_id=task["session_id"], data={"output": asdict(answer)})
+        trace_emit_safe(
+            self.trace,
+            "worker.completed",
+            component="worker",
+            task_id=task_id,
+            run_id=run.id,
+            session_id=task["session_id"],
+            data={"output": asdict(answer)},
+        )

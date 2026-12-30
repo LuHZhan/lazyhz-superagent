@@ -11,7 +11,8 @@ from .store import now
 def get_latest(db: Connection, kind: str, scope: str) -> int | None:
     """读取指定领域或仓库的最新版本，尚未初始化时返回 None。"""
     return db.execute(
-        "SELECT MAX(version) FROM ontology_versions WHERE kind=? AND scope=?", (kind, scope),
+        "SELECT MAX(version) FROM ontology_versions WHERE kind=? AND scope=?",
+        (kind, scope),
     ).fetchone()[0]
 
 
@@ -40,14 +41,22 @@ def read_version(db: Connection, kind: str, scope: str, version: int) -> dict:
         raise ValueError("知识版本不存在或摘要不匹配")
     data = json.loads(row[0])
     if (data["kind"], data["scope"], data["version"], data["document"]["metamodel"]) != (
-        kind, scope, version, METAMODEL,
+        kind,
+        scope,
+        version,
+        METAMODEL,
     ):
         raise ValueError("知识版本归属或元模型不匹配")
     return data
 
 
 def publish_version(
-    db: Connection, kind: str, scope: str, document: dict, previous: int | None, commit: str = "",
+    db: Connection,
+    kind: str,
+    scope: str,
+    document: dict,
+    previous: int | None,
+    commit: str = "",
 ) -> int:
     """按已读取的基线追加版本，内容完全相同时并发复用。
 
@@ -73,7 +82,9 @@ def publish_version(
     version = (latest or 0) + 1
     content = json.dumps(
         {"kind": kind, "scope": scope, "version": version, "document": document, "commit": commit},
-        sort_keys=True, ensure_ascii=False, allow_nan=False,
+        sort_keys=True,
+        ensure_ascii=False,
+        allow_nan=False,
     )
     db.execute(
         "INSERT INTO ontology_versions(kind,scope,version,content,digest,created_at) VALUES(?,?,?,?,?,?)",
@@ -96,8 +107,11 @@ def publish_domains(db: Connection, documents: dict[str, dict], baselines: dict[
     Raises:
         ValueError: 基线缺失、格式不符或并发发布了不同定义。
     """
-    if (not isinstance(baselines, dict) or baselines.keys() != documents.keys()
-            or any(n is not None and (type(n) is not int or n < 1) for n in baselines.values())):
+    if (
+        not isinstance(baselines, dict)
+        or baselines.keys() != documents.keys()
+        or any(n is not None and (type(n) is not int or n < 1) for n in baselines.values())
+    ):
         raise ValueError("请核对所选领域的基线版本")
     versions: dict[str, int] = {}
     for name, document in documents.items():
@@ -109,6 +123,7 @@ def load_snapshot(db: Connection, scope: str, version: int) -> SemanticSnapshot:
     """只加载指定项目版本及其显式依赖，各领域更新不影响已发布的项目。"""
     data = read_version(db, "project", scope, version)
     project = data["document"]
-    domains = {key: read_version(db, "domain", key, number)["document"]
-               for key, number in project["dependencies"].items()}
+    domains = {
+        key: read_version(db, "domain", key, number)["document"] for key, number in project["dependencies"].items()
+    }
     return SemanticSnapshot(version, data["commit"], project, domains)

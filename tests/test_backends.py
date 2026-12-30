@@ -20,8 +20,9 @@ class RouterTests(unittest.TestCase):
         response = connect.return_value.getresponse.return_value
         response.status = 200
         decision = {"action": "existing", "task_id": "task-A", "summary": "补充材料"}
-        response.read.return_value = json.dumps({"choices": [{"finish_reason": "stop",
-            "message": {"content": json.dumps(decision)}}]}).encode()
+        response.read.return_value = json.dumps(
+            {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(decision)}}]}
+        ).encode()
         router = DeepSeekRouter("test-key")
         event = SimpleNamespace(title="读档失败", content="补充同一任务", description="PRIVATE BODY")
         candidates = [{"id": "task-A", "title": "读档失败", "messages": ["PRIVATE CHAT"]}]
@@ -43,10 +44,19 @@ class RouterTests(unittest.TestCase):
     def test_reads_the_saved_thinking_preference_for_each_request(self, connect):
         response = connect.return_value.getresponse.return_value
         response.status = 200
-        response.read.return_value = json.dumps({"choices": [{"finish_reason": "stop", "message": {
-            "content": json.dumps({"action": "new", "task_id": None, "summary": "新任务"}),
-            "reasoning_content": "separate reasoning field",
-        }}]}).encode()
+        response.read.return_value = json.dumps(
+            {
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps({"action": "new", "task_id": None, "summary": "新任务"}),
+                            "reasoning_content": "separate reasoning field",
+                        },
+                    }
+                ]
+            }
+        ).encode()
         enabled = False
         router = DeepSeekRouter("test-key", thinking_enabled=lambda: enabled)
         event = SimpleNamespace(title="标题", content="新任务")
@@ -141,8 +151,10 @@ class CodexTests(unittest.TestCase):
     @patch.dict(os.environ, {"CODING_TOKEN": "private", "DEEPSEEK_API_KEY": "private"})
     def test_resume_and_correlate_out_of_order_events(self):
         sessions = []
+
         def record(*ids):
             sessions.append(ids)
+
         first = self.run_peer("ok", None, record)
         self.assertEqual((first.kind, first.text), ("question", "现场信息"))
         second = self.run_peer("ok", sessions[0][0], record)
@@ -150,13 +162,24 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(sessions, [("native-1",), ("native-1", "turn-1")] * 2)
 
     def test_registered_repository_request_and_history_use_same_contract(self):
-        self.task.update({
-            "repositoryCatalog": [{"id": "web", "description": "browser", "clone": "PRIVATE_PATH"},
-                                  {"id": "api", "description": "server"}],
-            "repositoryRequests": [{"repositoryId": "web", "status": "ready", "path": "PRIVATE_PATH",
-                                    "access": "write", "grantedAccess": "read"}],
-            "permissions": [{"repositoryId": "web", "read": "allow", "write": "deny"}],
-        })
+        self.task.update(
+            {
+                "repositoryCatalog": [
+                    {"id": "web", "description": "browser", "clone": "PRIVATE_PATH"},
+                    {"id": "api", "description": "server"},
+                ],
+                "repositoryRequests": [
+                    {
+                        "repositoryId": "web",
+                        "status": "ready",
+                        "path": "PRIVATE_PATH",
+                        "access": "write",
+                        "grantedAccess": "read",
+                    }
+                ],
+                "permissions": [{"repositoryId": "web", "read": "allow", "write": "deny"}],
+            }
+        )
         expected = WorkerOutput("repository_request", "server returns no result", "api")
         self.assertEqual(self.run_peer("repository", "native-1", lambda *ids: None), expected)
         command = [sys.executable, "-u", "-c", PEER, "history_repository"]
@@ -188,6 +211,7 @@ class CodexTests(unittest.TestCase):
             args = [sys.executable, "-u", "-c", PEER, mode]
             with patch.object(self.worker, "_argv", return_value=args):
                 return self.worker.read_turn(self.task, "native-1", turn_id)
+
         self.assertEqual(read("history_ok", "turn-1").text, "confirmed")
         self.assertIsNone(read("history_ok", "other-turn"))
         for mode in ("history_running", "history_summary", "history_wrong"):

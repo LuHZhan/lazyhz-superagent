@@ -14,13 +14,19 @@ from sa.workers.codex import CodexWorkerRuntime
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput, WorkerToolDeferred
 
 DEFINITION = {
-    "type": "function", "name": "workspace_read", "description": "读取当前任务已授权的文件",
-    "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}},
-                    "required": ["path"], "additionalProperties": False},
+    "type": "function",
+    "name": "workspace_read",
+    "description": "读取当前任务已授权的文件",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"path": {"type": "string"}},
+        "required": ["path"],
+        "additionalProperties": False,
+    },
 }
 
 
-PEER = r'''
+PEER = r"""
 import json, pathlib, sys, time
 mode, signal_path = sys.argv[1:]
 session, turn = 'tool-session', 'tool-turn'
@@ -128,7 +134,7 @@ for line in sys.stdin:
             complete()
     else:
         raise AssertionError(message)
-'''
+"""
 
 
 class Tools:
@@ -197,8 +203,9 @@ class CodexToolsTests(unittest.TestCase):
     def _use_screenshot(self):
         """按测试会话协议注册设备截图工具。"""
         self.task["verificationPrompt"] = "只执行本次场景验证"
-        self.tools.specs = [dict(DEFINITION, name="device_screenshot",
-                                 inputSchema={"type": "object", "properties": {}, "required": []})]
+        self.tools.specs = [
+            dict(DEFINITION, name="device_screenshot", inputSchema={"type": "object", "properties": {}, "required": []})
+        ]
 
     def test_fatal_tool_stops_turn(self):
         """测试执行故障直接交给调度器，不能让模型再试。"""
@@ -221,8 +228,7 @@ class CodexToolsTests(unittest.TestCase):
         output = self.run_peer()
         response = json.loads(output.text)[0]
         self.assertTrue(response["success"])
-        self.assertEqual(json.loads(response["contentItems"][0]["text"]),
-                         {"content": "当前仓库内容", "runId": "run-a"})
+        self.assertEqual(json.loads(response["contentItems"][0]["text"]), {"content": "当前仓库内容", "runId": "run-a"})
         self.assertEqual(self.tools.calls, [(self.task, "workspace_read", {"path": "README.md"}, "call-1")])
         self.assertNotEqual(self.tools.thread_ids[0], threading.get_ident())
         self.assertEqual(self.tools.finishes, [self.task])
@@ -239,11 +245,21 @@ class CodexToolsTests(unittest.TestCase):
 
     def test_dynamic_tools_enable_host_without_enabling_native_tools(self):
         args = self.worker._argv()
-        switches = {args[index + 1]: value for index, value in enumerate(args[:-1])
-                    if value in ("--enable", "--disable")}
+        switches = {
+            args[index + 1]: value for index, value in enumerate(args[:-1]) if value in ("--enable", "--disable")
+        }
         self.assertEqual(switches["code_mode_host"], "--enable")
-        for feature in ("code_mode", "shell_tool", "unified_exec", "apps", "plugins",
-                        "hooks", "multi_agent", "browser_use", "computer_use"):
+        for feature in (
+            "code_mode",
+            "shell_tool",
+            "unified_exec",
+            "apps",
+            "plugins",
+            "hooks",
+            "multi_agent",
+            "browser_use",
+            "computer_use",
+        ):
             self.assertEqual(switches[feature], "--disable")
         self.assertIn("mcp_servers={}", args)
         self.worker.set_tools(None)
@@ -312,16 +328,20 @@ class CodexToolsTests(unittest.TestCase):
         with self.assertRaises(DeliveryUncertain):
             self.run_peer("deferred_disconnect")
         self.tools.pending = pending
-        for mode in ("history_running", "history_failed", "history_wrong_turn",
-                     "history_wrong_thread", "history_summary"):
+        for mode in (
+            "history_running",
+            "history_failed",
+            "history_wrong_turn",
+            "history_wrong_thread",
+            "history_summary",
+        ):
             with self.subTest(mode=mode):
                 self.assertIsNone(self.read_peer(mode))
         self.assertEqual(self.tools.recoveries, [])
         for mode in ("history_interrupted", "history_completed"):
             with self.subTest(mode=mode):
                 self.assertEqual(self.read_peer(mode), pending)
-        self.assertEqual(self.tools.recoveries,
-                         [(self.task, "tool-session", "tool-turn")] * 2)
+        self.assertEqual(self.tools.recoveries, [(self.task, "tool-session", "tool-turn")] * 2)
         self.assertEqual(len(self.tools.calls), 1, "历史核对不得重发工具或模型输入")
 
     def test_normal_final_has_priority_over_deferred_recovery(self):

@@ -28,7 +28,8 @@ def now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-SCHEMA = """
+SCHEMA = (
+    """
 CREATE TABLE IF NOT EXISTS ontology_versions (
     kind TEXT NOT NULL CHECK(kind IN ('domain','project')),
     scope TEXT NOT NULL, version INTEGER NOT NULL CHECK(version >= 1),
@@ -139,7 +140,9 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     mime_type TEXT, content BLOB, error TEXT
 );
 CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
-""" + VERIFICATION_SCHEMA
+"""
+    + VERIFICATION_SCHEMA
+)
 
 
 class Store:
@@ -250,15 +253,22 @@ class Store:
             db: 启动迁移事务的连接，不能在此单独提交。
         """
         columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_requests)")}
-        for name, definition in (("access", "TEXT NOT NULL DEFAULT 'write'"),
-                                 ("granted_access", "TEXT"),
-                                 ("granted_decision", "TEXT"), ("granted_cursor", "INTEGER"),
-                                 ("request_cursor", "INTEGER NOT NULL DEFAULT 0"),
-                                 ("workspace_kind", "TEXT NOT NULL DEFAULT 'worktree'")):
+        for name, definition in (
+            ("access", "TEXT NOT NULL DEFAULT 'write'"),
+            ("granted_access", "TEXT"),
+            ("granted_decision", "TEXT"),
+            ("granted_cursor", "INTEGER"),
+            ("request_cursor", "INTEGER NOT NULL DEFAULT 0"),
+            ("workspace_kind", "TEXT NOT NULL DEFAULT 'worktree'"),
+        ):
             if name not in columns:
                 db.execute(f"ALTER TABLE repository_requests ADD COLUMN {name} {definition}")
-        db.execute("UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL")
-        db.execute("UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL")
+        db.execute(
+            "UPDATE repository_requests SET granted_access=access WHERE status='ready' AND granted_access IS NULL"
+        )
+        db.execute(
+            "UPDATE repository_requests SET granted_decision=decision,granted_cursor=decision_cursor WHERE status='ready' AND granted_cursor IS NULL"
+        )
         permission_columns = {row["name"] for row in db.execute("PRAGMA table_info(repository_permissions)")}
         for name in ("read_revision", "write_revision"):
             if name not in permission_columns:
@@ -292,8 +302,11 @@ class Store:
             enabled: 后续路由是否开启推理。
         """
         with self.transaction() as db:
-            db.execute("""INSERT INTO workbench_preferences(name, enabled) VALUES ('router_thinking', ?)
-                       ON CONFLICT(name) DO UPDATE SET enabled=excluded.enabled""", (enabled,))
+            db.execute(
+                """INSERT INTO workbench_preferences(name, enabled) VALUES ('router_thinking', ?)
+                       ON CONFLICT(name) DO UPDATE SET enabled=excluded.enabled""",
+                (enabled,),
+            )
 
     def listening_since(self, source_instance: str) -> float:
         """取得信源监听起点，首次访问时持久化当前时间。

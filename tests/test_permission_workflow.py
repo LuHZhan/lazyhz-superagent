@@ -49,11 +49,13 @@ class PermissionWorkflow(unittest.TestCase):
         decisions = []
         for message in context["messages"]:
             self.assertIn(message["text"], self.intents)
-            changes = [{"repository_id": repo, "read": read, "write": write,
-                        "evidence": message["text"]}
-                       for repo, read, write in self.intents[message["text"]]]
-            decisions.append({"message_id": message["id"], "changes": changes,
-                              "question": self.questions.get(message["text"], "")})
+            changes = [
+                {"repository_id": repo, "read": read, "write": write, "evidence": message["text"]}
+                for repo, read, write in self.intents[message["text"]]
+            ]
+            decisions.append(
+                {"message_id": message["id"], "changes": changes, "question": self.questions.get(message["text"], "")}
+            )
         return {"decisions": decisions}
 
     def interpret(self, task, context, save):
@@ -106,7 +108,9 @@ class PermissionWorkflow(unittest.TestCase):
         self.store.close()
         self.store = Store(self.root / "state")
         self.addCleanup(self.store.close)
-        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), catalog)
+        self.service = TaskService(
+            self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), catalog
+        )
         self.service.workspaces.source_projects["coding:team/project"] = "project"
         self.service.workspaces.clone_root = self.root / "workspaces"
         self.tools = WorkspaceTools(self.service.workspaces, self.executor)
@@ -120,12 +124,28 @@ class PermissionWorkflow(unittest.TestCase):
         mounts = self.executor.read_file.call_args.args[2]
         self.assertEqual({item.repository_id: item.access for item in mounts}, {"web": "read", "api": "write"})
         with self.assertRaisesRegex(ValueError, "读取权限"):
-            self.tools.call(run.task, "workspace_apply_patch", {
-                "repository_id": "web", "path": "app.txt", "old_text": "before", "new_text": "after",
-            }, "forbidden-web")
-        result = self.tools.call(run.task, "workspace_apply_patch", {
-            "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after",
-        }, "allowed-api")
+            self.tools.call(
+                run.task,
+                "workspace_apply_patch",
+                {
+                    "repository_id": "web",
+                    "path": "app.txt",
+                    "old_text": "before",
+                    "new_text": "after",
+                },
+                "forbidden-web",
+            )
+        result = self.tools.call(
+            run.task,
+            "workspace_apply_patch",
+            {
+                "repository_id": "api",
+                "path": "app.txt",
+                "old_text": "before",
+                "new_text": "after",
+            },
+            "allowed-api",
+        )
         self.assertEqual(result["status"], "completed")
         self.assertEqual(self.effects("web"), {"read": "allow", "write": "deny"})
 
@@ -133,8 +153,10 @@ class PermissionWorkflow(unittest.TestCase):
         self.ready_both()
         self.later("禁止读取后端")
         run = self.claim_tools()
-        for tool, args in (("workspace_read", {"repository_id": "api", "path": "app.txt"}),
-                           ("workspace_exec", {"repository_id": "api", "argv": ["python3", "-V"]})):
+        for tool, args in (
+            ("workspace_read", {"repository_id": "api", "path": "app.txt"}),
+            ("workspace_exec", {"repository_id": "api", "argv": ["python3", "-V"]}),
+        ):
             with self.assertRaisesRegex(ValueError, "有效权限"):
                 self.tools.call(run.task, tool, args, "denied-" + tool)
         self.tools.call(run.task, "workspace_read", {"repository_id": "web", "path": "app.txt"}, "read-web")
@@ -161,9 +183,17 @@ class PermissionWorkflow(unittest.TestCase):
         self.prepare()
         run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "read-approved")
-        self.tools.call(run.task, "workspace_apply_patch", {
-            "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after",
-        }, "write-approved")
+        self.tools.call(
+            run.task,
+            "workspace_apply_patch",
+            {
+                "repository_id": "api",
+                "path": "app.txt",
+                "old_text": "before",
+                "new_text": "after",
+            },
+            "write-approved",
+        )
         self.worker.run_turn.side_effect = self.finish_worker
         self.service.execute(run)
         after = self.store.tasks()[0]
@@ -182,7 +212,9 @@ class PermissionWorkflow(unittest.TestCase):
         self.assertEqual(self.worker.interpret_permissions.call_count, 1)
         self.assertIsNone(self.store.tasks()[0]["threadId"])
         with self.store.transaction() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM permission_batches WHERE state='applied'").fetchone()[0], 1)
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM permission_batches WHERE state='applied'").fetchone()[0], 1
+            )
 
     def test_pending_new_instruction_stops_old_tools_and_drops_stale_question(self):
         self.ready_both()
@@ -276,6 +308,7 @@ class PermissionWorkflow(unittest.TestCase):
         task_id = self.store.tasks()[0]["id"]
         for kind in ("repository", "message", "evidence"):
             with self.subTest(kind=kind):
+
                 def forged(task, context, save, kind=kind):
                     result = self.response(context)
                     decision = result["decisions"][0]
@@ -286,6 +319,7 @@ class PermissionWorkflow(unittest.TestCase):
                     else:
                         decision["changes"][0]["evidence"] = "并不存在的授权原文"
                     return result
+
                 self.worker.interpret_permissions.side_effect = forged
                 run = self.service.claim(True)
                 self.service.execute(run)
@@ -312,11 +346,18 @@ class PermissionWorkflow(unittest.TestCase):
         self.later("补充复现资料")
         run = self.claim_tools()
         self.assertEqual(self.effects("api"), {"read": "allow", "write": "allow"})
-        self.tools.call(run.task, "workspace_apply_patch", {
-            "repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after",
-        }, "migrated-approved")
-        self.assertEqual([m["text"] for m in self.contexts[-1]["messages"]],
-                         ["修这张 BUG", "只改前端", "补充复现资料"])
+        self.tools.call(
+            run.task,
+            "workspace_apply_patch",
+            {
+                "repository_id": "api",
+                "path": "app.txt",
+                "old_text": "before",
+                "new_text": "after",
+            },
+            "migrated-approved",
+        )
+        self.assertEqual([m["text"] for m in self.contexts[-1]["messages"]], ["修这张 BUG", "只改前端", "补充复现资料"])
 
     def test_write_decision_does_not_consume_unresolved_read_restriction(self):
         self.ready_both()
@@ -383,8 +424,17 @@ class PermissionWorkflow(unittest.TestCase):
         answer = "只改前端"
         self.intents[instruction] = []
         self.questions[instruction] = "这次修复针对哪个仓库？"
-        follow_up = Trigger("localhost", "localhost", "follow-up:fix", f"localhost:{task_id}",
-                            "", "", "owner", instruction, task_id=task_id)
+        follow_up = Trigger(
+            "localhost",
+            "localhost",
+            "follow-up:fix",
+            f"localhost:{task_id}",
+            "",
+            "",
+            "owner",
+            instruction,
+            task_id=task_id,
+        )
         self.service.accept(follow_up)
         calls = self.worker.run_turn.call_count
         self.service.execute(self.service.claim(True))
@@ -394,8 +444,18 @@ class PermissionWorkflow(unittest.TestCase):
         self.reopen()
 
         question_id = pending["questionId"]
-        reply = Trigger("localhost", "localhost", question_id, f"localhost:{task_id}", "", "",
-                        "owner", answer, task_id=task_id, reply_to=question_id)
+        reply = Trigger(
+            "localhost",
+            "localhost",
+            question_id,
+            f"localhost:{task_id}",
+            "",
+            "",
+            "owner",
+            answer,
+            task_id=task_id,
+            reply_to=question_id,
+        )
         self.service.accept(reply)
         self.service.accept(reply)
         self.finish_feedback()
@@ -437,10 +497,10 @@ class PermissionWorkflow(unittest.TestCase):
             self.later(text)
         self.resolve_batches()
         self.assertEqual(len(self.contexts), 2)
-        self.assertTrue(all(len(json.dumps(context, ensure_ascii=False).encode("utf-8")) <= 262144
-                            for context in self.contexts))
-        self.assertEqual([m["text"] for context in self.contexts for m in context["messages"]],
-                         ["修这张 BUG", *texts])
+        self.assertTrue(
+            all(len(json.dumps(context, ensure_ascii=False).encode("utf-8")) <= 262144 for context in self.contexts)
+        )
+        self.assertEqual([m["text"] for context in self.contexts for m in context["messages"]], ["修这张 BUG", *texts])
 
     def test_oversized_single_message_is_blocked_before_model_call(self):
         self.accept("补" * 40001)
@@ -484,10 +544,13 @@ class PermissionWorkflow(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
                 self.assertEqual(db.execute("SELECT count(*) FROM verification_runs").fetchone()[0], 0)
                 actual = [dict(row) for row in db.execute("SELECT * FROM repository_permissions ORDER BY repo_id")]
-                expected = [row | {"read_revision": row["revision"], "write_revision": row["revision"]}
-                            for row in original]
+                expected = [
+                    row | {"read_revision": row["revision"], "write_revision": row["revision"]} for row in original
+                ]
                 self.assertEqual(actual, expected)
-                self.assertEqual(dict(db.execute("SELECT * FROM permission_batches WHERE id=?", (batch["id"],)).fetchone()), batch)
+                self.assertEqual(
+                    dict(db.execute("SELECT * FROM permission_batches WHERE id=?", (batch["id"],)).fetchone()), batch
+                )
             self.assertEqual(self.effects("web"), {"read": "allow", "write": "deny"})
             self.assertEqual(self.store.tasks()[0]["status"], "uncertain")
             self.assertTrue(self.store.tasks()[0]["reconcilable"])

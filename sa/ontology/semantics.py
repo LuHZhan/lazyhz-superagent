@@ -47,9 +47,12 @@ DOMAIN_NAMES = ("react", *DOMAIN_TERMS)
 
 def ensure_domains(names: list[str]) -> None:
     """禁止从项目输入引入未登记的公共领域。"""
-    if (not isinstance(names, list) or not names
-            or not all(isinstance(key, str) and key in DOMAIN_NAMES for key in names)
-            or len(set(names)) != len(names)):
+    if (
+        not isinstance(names, list)
+        or not names
+        or not all(isinstance(key, str) and key in DOMAIN_NAMES for key in names)
+        or len(set(names)) != len(names)
+    ):
         raise ValueError("请选择不重复的已登记领域")
 
 
@@ -79,8 +82,9 @@ def build_domains(names: list[str], *, react: dict | None = None) -> dict[str, d
         subject, target = f"{key}:{subject}", f"{key}:{target}"
         documents[key] = {
             "metamodel": METAMODEL,
-            "terms": {f"{key}:{name}": {"definition": text, "sources": [source]}
-                      for name, text in DOMAIN_TERMS[key].items()},
+            "terms": {
+                f"{key}:{name}": {"definition": text, "sources": [source]} for name, text in DOMAIN_TERMS[key].items()
+            },
             "mappings": {},
             "constraints": [{"term": subject, "rule": rule, "sources": [source]}],
             "relations": [{"from": subject, "type": relation, "to": target, "sources": [source]}],
@@ -126,7 +130,7 @@ def _get_selector(name: str, mapping: object) -> tuple[str, str]:
     """核对映射只含一种定位方式和来源，返回可用于重复检查的键值对。"""
     if not isinstance(mapping, dict) or "sources" not in mapping or len(mapping) != 2:
         raise ValueError(f"{name} 需要一种映射和来源")
-    field, = mapping.keys() - {"sources"}
+    (field,) = mapping.keys() - {"sources"}
     value = mapping[field]
     if field not in ("id", "description", "symbol") or not valid_text(value, 512):
         raise ValueError(f"{name} 的映射类型或标识无效")
@@ -212,8 +216,12 @@ class SemanticSnapshot:
     def manifest(self) -> KnowledgeManifest:
         """仅提供元模型、版本与依赖，避免把整个图写入 Prompt。"""
         frameworks = {key: entry["declared"] for key, entry in self.project["frameworks"].items()}
-        return {"metamodel": METAMODEL, "version": self.version,
-                "dependencies": dict(self.project["dependencies"]), "frameworks": frameworks}
+        return {
+            "metamodel": METAMODEL,
+            "version": self.version,
+            "dependencies": dict(self.project["dependencies"]),
+            "frameworks": frameworks,
+        }
 
     def changed_sources(self, digests: dict[str, str]) -> list[str]:
         """列出摘要已改变或无法再读取的文件。"""
@@ -249,5 +257,14 @@ class SemanticSnapshot:
         framework = self.project["frameworks"].get(key.partition(":")[0]) if ":" in key else None
         refs = {ref for item in [term, mapping, framework, *relations, *constraints] if item for ref in item["sources"]}
         locations = {**doc["evidence"], **self.project["evidence"]}
-        return deepcopy({"id": key, "term": term, "mapping": mapping, "framework": framework, "relations": relations,
-                         "constraints": constraints, "evidence": {ref: locations[ref] for ref in sorted(refs)}})
+        return deepcopy(
+            {
+                "id": key,
+                "term": term,
+                "mapping": mapping,
+                "framework": framework,
+                "relations": relations,
+                "constraints": constraints,
+                "evidence": {ref: locations[ref] for ref in sorted(refs)},
+            }
+        )

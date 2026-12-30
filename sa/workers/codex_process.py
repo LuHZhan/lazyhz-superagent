@@ -26,7 +26,12 @@ class CodexProcesses:
     """同一个 Worker 的进程共享授权状态和关闭锁。"""
 
     def __init__(
-        self, binary: str, home: Path, workspace: Path, tools: WorkerTools | None, auth: "SiwcAuth | None",
+        self,
+        binary: str,
+        home: Path,
+        workspace: Path,
+        tools: WorkerTools | None,
+        auth: "SiwcAuth | None",
     ) -> None:
         """记录已核验的启动配置，直到打开连接才创建进程。
 
@@ -71,8 +76,9 @@ class CodexProcesses:
             try:
                 factory = getattr(trace, "create_rollout", None)
                 if callable(factory):
-                    self.trace_rollout = factory(rollout_root, self.binary,
-                                          forbidden_roots=(self.home, self.workspace, Path.home() / ".codex"))
+                    self.trace_rollout = factory(
+                        rollout_root, self.binary, forbidden_roots=(self.home, self.workspace, Path.home() / ".codex")
+                    )
             except Exception:  # noqa: BLE001 - Optional diagnostics cannot prevent Worker construction.
                 trace_emit_safe(trace, "diagnostic.disabled", data={"reason": "rollout_unavailable"})
 
@@ -153,14 +159,27 @@ class CodexProcesses:
         Returns:
             指向专用登录和数据库目录的子进程环境。
         """
-        keys = ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME",
-                "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LANG", "LC_ALL")
+        keys = (
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "LANG",
+            "LC_ALL",
+        )
         env = {key: os.environ[key] for key in keys if key in os.environ}
         env.update(CODEX_HOME=str(self.home), CODEX_SQLITE_HOME=str(self.home))
         return env
 
     async def _authorize_process(
-        self, env: dict[str, str],
+        self,
+        env: dict[str, str],
     ) -> tuple[str | None, Callable[[], None] | None]:
         """为当前子进程准备授权，后续检查只保留账号身份和授权版本。
 
@@ -177,9 +196,14 @@ class CodexProcesses:
             return None, None
         auth = self.auth
         grant = await asyncio.to_thread(auth.access)
-        if (not isinstance(grant.access_token, str) or not grant.access_token
-                or not isinstance(grant.registration_id, str) or not grant.registration_id
-                or not isinstance(grant.subject, str) or not grant.subject):
+        if (
+            not isinstance(grant.access_token, str)
+            or not grant.access_token
+            or not isinstance(grant.registration_id, str)
+            or not grant.registration_id
+            or not isinstance(grant.subject, str)
+            or not grant.subject
+        ):
             raise BackendError("SIWC 未返回有效的授权凭据与账号身份")
         account = hashlib.sha256(json.dumps([grant.registration_id, grant.subject]).encode()).hexdigest()
         registration, subject, epoch = grant.registration_id, grant.subject, grant.authorization_epoch
@@ -210,8 +234,11 @@ class CodexProcesses:
                 return capture, None
             status = self.trace_rollout.status()
             reason = status.get("reason") if isinstance(status, dict) else None
-            diagnostic = {"reason": reason if reason in (
-                "unsupported_cli_version", "capture_unavailable") else "capture_unavailable"}
+            diagnostic = {
+                "reason": reason
+                if reason in ("unsupported_cli_version", "capture_unavailable")
+                else "capture_unavailable"
+            }
             if isinstance(status, dict) and isinstance(status.get("cliVersion"), str):
                 diagnostic["cliVersion"] = status["cliVersion"]
             return None, diagnostic
@@ -228,9 +255,13 @@ class CodexProcesses:
         Raises:
             BackendError: 专用 CLI 未使用要求的账号类型登录。
         """
-        initialization: dict[str, object] = {"clientInfo": {
-            "name": "lazyhz-superagent", "title": "LazyHz SuperAgent", "version": "0.2.0",
-        }}
+        initialization: dict[str, object] = {
+            "clientInfo": {
+                "name": "lazyhz-superagent",
+                "title": "LazyHz SuperAgent",
+                "version": "0.2.0",
+            }
+        }
         if self.tools is not None and not permission_only:
             initialization["capabilities"] = {"experimentalApi": True}
         await rpc.rpc("initialize", initialization)
@@ -241,7 +272,9 @@ class CodexProcesses:
                 raise BackendError("SA 专用 CLI 未使用 ChatGPT 登录，请在专用目录完成订阅登录")
 
     @asynccontextmanager
-    async def connection(self, build_argv: Callable[[], list[str]], *, permission_only: bool = False) -> AsyncIterator[StdioSession]:
+    async def connection(
+        self, build_argv: Callable[[], list[str]], *, permission_only: bool = False
+    ) -> AsyncIterator[StdioSession]:
         """启动并登记单回合子进程，在退出前清理授权监听和进程。
 
         Args:
@@ -261,8 +294,12 @@ class CodexProcesses:
         capture, diagnostic_status = await self._trace_prepare_rollout(env)
         try:
             process = await asyncio.create_subprocess_exec(
-                *build_argv(), cwd=self.workspace, env=env,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                *build_argv(),
+                cwd=self.workspace,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 limit=8 * 1024 * 1024,
                 creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )

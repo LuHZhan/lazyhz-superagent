@@ -79,37 +79,63 @@ def resolve_resources(root: Path, step: PlanStep) -> DeviceConfig:
     Raises:
         ValueError: 引用缺失、包名冲突或配置超出授权。
     """
-    check(re.fullmatch(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", step["package"], re.ASCII)
-          and ("vac" not in step or step["package"] == step["vac"]["package"]),
-          "请核对 Android 包名，已选 Skill 的包名必须与 VaC 一致")
+    check(
+        re.fullmatch(r"[a-zA-Z]\w*(?:\.[a-zA-Z]\w*)+", step["package"], re.ASCII)
+        and ("vac" not in step or step["package"] == step["vac"]["package"]),
+        "请核对 Android 包名，已选 Skill 的包名必须与 VaC 一致",
+    )
     check(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9+.-]*", step["scheme"]), "Dev Client Scheme 无效")
     path = root / "environments.toml"
     check(path.is_file(), "请在 .sa/environments.toml 中配置 Metro 和 MuMu")
     data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     service = data.get("services", {}).get(step["service"])
     device = data.get("devices", {}).get(step["device"])
-    check(not isinstance(service, dict) or service.get("enabled", True) is True,
-          f"Metro 服务 {step['service']} 已停用，请更换服务或重新启用")
-    check(not isinstance(device, dict) or device.get("enabled", True) is True,
-          f"MuMu 设备 {step['device']} 已停用，请更换设备或重新启用")
-    check(isinstance(service, dict) and service.get("driver") == "expo_metro"
-          and isinstance(service.get("environment"), str) and service.get("publish_host") == "127.0.0.1"
-          and service.get("allow_outbound") is False, f"请配置仅本机访问、禁止出站的 Metro 服务 {step['service']}")
-    check(isinstance(device, dict) and device.get("type") == "android_mumu"
-          and type(device.get("vm_index")) is int and device["vm_index"] >= 0
-          and isinstance(device.get("root"), str) and Path(device["root"]).is_absolute(),
-          f"请配置 MuMu 设备 {step['device']} 的实例号与安装目录")
+    check(
+        not isinstance(service, dict) or service.get("enabled", True) is True,
+        f"Metro 服务 {step['service']} 已停用，请更换服务或重新启用",
+    )
+    check(
+        not isinstance(device, dict) or device.get("enabled", True) is True,
+        f"MuMu 设备 {step['device']} 已停用，请更换设备或重新启用",
+    )
+    check(
+        isinstance(service, dict)
+        and service.get("driver") == "expo_metro"
+        and isinstance(service.get("environment"), str)
+        and service.get("publish_host") == "127.0.0.1"
+        and service.get("allow_outbound") is False,
+        f"请配置仅本机访问、禁止出站的 Metro 服务 {step['service']}",
+    )
+    check(
+        isinstance(device, dict)
+        and device.get("type") == "android_mumu"
+        and type(device.get("vm_index")) is int
+        and device["vm_index"] >= 0
+        and isinstance(device.get("root"), str)
+        and Path(device["root"]).is_absolute(),
+        f"请配置 MuMu 设备 {step['device']} 的实例号与安装目录",
+    )
     manager = Path(device["root"]) / "nx_main" / "MuMuManager.exe"
     check(manager.is_file() and shutil.which("adb"), "请检查 MuMu 安装目录和系统 PATH 中的 adb")
     native = device.get("native_commit")
     digest = device.get("apk_sha256")
     if native is not None or digest is not None:
-        check(isinstance(native, str) and re.fullmatch("[0-9a-f]{40}", native)
-              and isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
-              "已安装 APK 需同时登记 native_commit 和 apk_sha256")
-    return {"manager": str(manager), "index": device["vm_index"], "adb_port": _port(device.get("adb_server_port")),
-            "port": _port(service.get("container_port")), "environment": service["environment"],
-            "native_commit": native, "apk_sha256": digest}
+        check(
+            isinstance(native, str)
+            and re.fullmatch("[0-9a-f]{40}", native)
+            and isinstance(digest, str)
+            and re.fullmatch("[0-9a-f]{64}", digest),
+            "已安装 APK 需同时登记 native_commit 和 apk_sha256",
+        )
+    return {
+        "manager": str(manager),
+        "index": device["vm_index"],
+        "adb_port": _port(device.get("adb_server_port")),
+        "port": _port(service.get("container_port")),
+        "environment": service["environment"],
+        "native_commit": native,
+        "apk_sha256": digest,
+    }
 
 
 def freeze(root: Path, step: PlanStep, executor: DockerExecutor) -> DeviceRuntime:
@@ -155,8 +181,9 @@ def _run(command: list[str]) -> str:
         ValueError: 命令超时或设备不可用。
     """
     try:
-        return subprocess.run(command, capture_output=True, check=True, timeout=20,
-                              encoding="utf-8", errors="replace").stdout.strip()
+        return subprocess.run(
+            command, capture_output=True, check=True, timeout=20, encoding="utf-8", errors="replace"
+        ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         raise ValueError(f"{Path(command[0]).name} 操作失败，请检查 MuMu 实例和 ADB 连接") from None
 
@@ -278,8 +305,22 @@ def _load(device: Device, step: PlanStep, marker: str, check_active: Callable[[]
     check_active()
     # -S 在启动前停止目标应用。-p 限定包名，--user current 限定当前用户。
     try:
-        result = _adb(device, "shell", "am", "start", "-S", "-W", "--user", "current",
-                      "-a", "android.intent.action.VIEW", "-d", link, "-p", package)
+        result = _adb(
+            device,
+            "shell",
+            "am",
+            "start",
+            "-S",
+            "-W",
+            "--user",
+            "current",
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            link,
+            "-p",
+            package,
+        )
     except ValueError as error:
         raise ValueError(f"重启目标应用失败，{error}") from error
     check("Error" not in result and "Exception" not in result, "重启目标应用失败，请核对 Dev Client 包名和 Scheme")
@@ -292,7 +333,9 @@ def _load(device: Device, step: PlanStep, marker: str, check_active: Callable[[]
                 return pid
         return None
 
-    return metro.wait_for(proof, check_active, "未收到本次受测 commit 的运行标记，请检查 Dev Client、Metro 与设备日志", 150)
+    return metro.wait_for(
+        proof, check_active, "未收到本次受测 commit 的运行标记，请检查 Dev Client、Metro 与设备日志", 150
+    )
 
 
 def _release(executor: DockerExecutor, path: Path, record: _Forwarding | None = None) -> None:
@@ -387,8 +430,13 @@ def _start_forwarding(device: Device, path: Path, record: _Forwarding) -> None:
 
 @contextmanager
 def session(
-    executor: DockerExecutor, step: PlanStep, attempt: str, repo: Candidate, commit: str,
-    directory: str, check_active: Callable[[], None],
+    executor: DockerExecutor,
+    step: PlanStep,
+    attempt: str,
+    repo: Candidate,
+    commit: str,
+    directory: str,
+    check_active: Callable[[], None],
 ) -> Iterator[tuple[Device, DeviceReceipt]]:
     """在独占锁内启动 Metro 和设备，确认版本后才开放设备工具。
 
@@ -423,7 +471,10 @@ def session(
             check_active()
             recovered = _recover_device(executor, device, runtime)
             record: _Forwarding = {
-                "serial": device.serial, "adb_port": runtime["adb_port"], "port": runtime["port"], "local": local,
+                "serial": device.serial,
+                "adb_port": runtime["adb_port"],
+                "port": runtime["port"],
+                "local": local,
             }
             check_active()
             _start_forwarding(device, path, record)
@@ -436,9 +487,21 @@ def session(
                 check(_foreground(device, step["package"]) == pid, "受测应用已退出或重启，需重新核对版本")
 
             device.verify = verify
-            yield device, dict(record, pid=pid, commit_id=commit, package=step["package"], device=step["device"],
-                               app_restarted=True, recovered_sessions=recovered,
-                               service=step["service"], image_id=runtime["image_id"], container=container)
+            yield (
+                device,
+                dict(
+                    record,
+                    pid=pid,
+                    commit_id=commit,
+                    package=step["package"],
+                    device=step["device"],
+                    app_restarted=True,
+                    recovered_sessions=recovered,
+                    service=step["service"],
+                    image_id=runtime["image_id"],
+                    container=container,
+                ),
+            )
             verify()
     finally:
         _release(executor, path)

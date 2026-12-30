@@ -77,15 +77,23 @@ class TraceDisabled:
 
     def health(self) -> dict[str, object]:
         return {
-            "enabled": False, "state": "unavailable" if self.unavailable else "disabled",
-            "captureId": None, "accepted": 0, "persisted": 0, "dropped": 0,
-            "truncated": 0, "redacted": 0, "pending": 0,
+            "enabled": False,
+            "state": "unavailable" if self.unavailable else "disabled",
+            "captureId": None,
+            "accepted": 0,
+            "persisted": 0,
+            "dropped": 0,
+            "truncated": 0,
+            "redacted": 0,
+            "pending": 0,
             "lastError": "trace_unavailable" if self.unavailable else None,
-            "coverage": "observed_only", "counterScope": "current_process",
+            "coverage": "observed_only",
+            "counterScope": "current_process",
         }
 
-    def query(self, task_id: str, after: int = 0, limit: int = 200,
-              related_task_ids: list[str] | None = None) -> dict[str, object]:
+    def query(
+        self, task_id: str, after: int = 0, limit: int = 200, related_task_ids: list[str] | None = None
+    ) -> dict[str, object]:
         return {"events": [], "cursor": after, "hasMore": False, "health": self.health()}
 
     def flush(self, timeout: float = 1.0) -> bool:
@@ -113,5 +121,6 @@ def trace_create(directory: Path, enabled: bool = True, **options: object) -> "T
         return TraceDisabled()
     with trace_isolate("create"):
         from sa_trace import TraceRecorder
+
         return TraceRecorder(directory, enabled=True, **options)
     return TraceDisabled(unavailable=True)

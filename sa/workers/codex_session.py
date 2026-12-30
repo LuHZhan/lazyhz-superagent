@@ -25,9 +25,13 @@ from .tools import ToolDefinition, WorkerTools
 
 
 class StdioSession:
-    def __init__(self, process: asyncio.subprocess.Process,
-                 on_auth_error: Callable[[str], None] | None = None, account: str | None = None,
-                 check_auth: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        on_auth_error: Callable[[str], None] | None = None,
+        account: str | None = None,
+        check_auth: Callable[[], None] | None = None,
+    ) -> None:
         """保存当前进程的连接与认证回调，协议事件的缓冲区由本连接独占。
 
         Args:
@@ -59,8 +63,7 @@ class StdioSession:
             component: 执行或权限解析组件名。
         """
         self.trace = trace
-        self.trace_scope = {"task_id": task.get("id"), "run_id": task.get("runId"),
-                            "component": component}
+        self.trace_scope = {"task_id": task.get("id"), "run_id": task.get("runId"), "component": component}
 
     def _trace_event(self, kind: str, data: dict[str, object], params: dict[str, object] | None = None) -> None:
         """在回合范围内记录已筛选的协议事件。
@@ -112,8 +115,21 @@ class StdioSession:
         params = message.get("params")
         request_id = message.get("id")
         if outgoing and method in ("thread/start", "thread/resume", "thread/read", "turn/start", "turn/interrupt"):
-            keys = ("threadId", "turnId", "input", "developerInstructions", "baseInstructions", "dynamicTools",
-                    "model", "modelProvider", "cwd", "sandbox", "approvalPolicy", "outputSchema", "includeTurns")
+            keys = (
+                "threadId",
+                "turnId",
+                "input",
+                "developerInstructions",
+                "baseInstructions",
+                "dynamicTools",
+                "model",
+                "modelProvider",
+                "cwd",
+                "sandbox",
+                "approvalPolicy",
+                "outputSchema",
+                "includeTurns",
+            )
             selected = {key: params[key] for key in keys if key in params}
             self._trace_pending[request_id] = method
             if isinstance(params.get("threadId"), str):
@@ -123,8 +139,15 @@ class StdioSession:
         if outgoing and method is None and request_id in self._trace_tools:
             tool = self._trace_tools.pop(request_id)
             result = message.get("result")
-            self._trace_event("tool.result", {"tool": tool.get("tool"), "callId": tool.get("callId"),
-                              "result": result if isinstance(result, dict) else {"success": False}}, tool)
+            self._trace_event(
+                "tool.result",
+                {
+                    "tool": tool.get("tool"),
+                    "callId": tool.get("callId"),
+                    "result": result if isinstance(result, dict) else {"success": False},
+                },
+                tool,
+            )
             return
         if outgoing:
             return
@@ -140,10 +163,17 @@ class StdioSession:
                 self.trace_scope["session_id"] = thread["id"]
             if isinstance(turn.get("id"), str):
                 self.trace_scope["turn_id"] = turn["id"]
-            data = {"method": requested, "sessionId": self.trace_scope.get("session_id"),
-                    "turnId": self.trace_scope.get("turn_id"), "status": turn.get("status")}
-            kind = {"thread/read": "session.history", "turn/start": "turn.accepted",
-                    "turn/interrupt": "protocol.ack"}.get(requested, "session.opened")
+            data = {
+                "method": requested,
+                "sessionId": self.trace_scope.get("session_id"),
+                "turnId": self.trace_scope.get("turn_id"),
+                "status": turn.get("status"),
+            }
+            kind = {
+                "thread/read": "session.history",
+                "turn/start": "turn.accepted",
+                "turn/interrupt": "protocol.ack",
+            }.get(requested, "session.opened")
             self._trace_event(kind, data)
             return
         if isinstance(params, dict):
@@ -158,16 +188,51 @@ class StdioSession:
         """
         method = message.get("method")
         request_id = message.get("id")
-        allowed = {"turn/started", "turn/completed", "turn/plan/updated", "turn/diff/updated",
-                   "item/started", "item/completed", "item/tool/call", "item/agentMessage/delta",
-                   "item/plan/delta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
-                   "item/reasoning/textDelta", "item/commandExecution/outputDelta", "thread/tokenUsage/updated",
-                   "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "error"}
+        allowed = {
+            "turn/started",
+            "turn/completed",
+            "turn/plan/updated",
+            "turn/diff/updated",
+            "item/started",
+            "item/completed",
+            "item/tool/call",
+            "item/agentMessage/delta",
+            "item/plan/delta",
+            "item/reasoning/summaryTextDelta",
+            "item/reasoning/summaryPartAdded",
+            "item/reasoning/textDelta",
+            "item/commandExecution/outputDelta",
+            "thread/tokenUsage/updated",
+            "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval",
+            "error",
+        }
         if method not in allowed:
             return
-        selected = {key: params[key] for key in ("threadId", "turnId", "itemId", "callId", "tool", "arguments",
-                    "delta", "text", "summaryIndex", "contentIndex", "plan", "explanation", "diff", "tokenUsage",
-                    "command", "cwd", "reason", "willRetry") if key in params}
+        selected = {
+            key: params[key]
+            for key in (
+                "threadId",
+                "turnId",
+                "itemId",
+                "callId",
+                "tool",
+                "arguments",
+                "delta",
+                "text",
+                "summaryIndex",
+                "contentIndex",
+                "plan",
+                "explanation",
+                "diff",
+                "tokenUsage",
+                "command",
+                "cwd",
+                "reason",
+                "willRetry",
+            )
+            if key in params
+        }
         turn = params.get("turn")
         if isinstance(turn, dict):
             selected["turn"] = {key: turn[key] for key in ("id", "status") if key in turn}
@@ -177,9 +242,31 @@ class StdioSession:
                 selected["turnId"] = turn["id"]
         item = params.get("item")
         if isinstance(item, dict):
-            selected["item"] = {key: item[key] for key in ("id", "type", "text", "phase", "summary", "content",
-                "command", "cwd", "status", "aggregatedOutput", "exitCode", "durationMs", "changes", "tool",
-                "arguments", "result", "success", "contentItems", "server") if key in item}
+            selected["item"] = {
+                key: item[key]
+                for key in (
+                    "id",
+                    "type",
+                    "text",
+                    "phase",
+                    "summary",
+                    "content",
+                    "command",
+                    "cwd",
+                    "status",
+                    "aggregatedOutput",
+                    "exitCode",
+                    "durationMs",
+                    "changes",
+                    "tool",
+                    "arguments",
+                    "result",
+                    "success",
+                    "contentItems",
+                    "server",
+                )
+                if key in item
+            }
             if item.get("error"):
                 selected["item"]["error"] = {"category": "tool_error"}
             if isinstance(item.get("id"), str):
@@ -189,8 +276,7 @@ class StdioSession:
             selected["error"] = self._trace_error(message)
         # 只缓存关联回执所需的标识，参数保留在有大小限制的事件中。
         if method == "item/tool/call" and request_id is not None and len(self._trace_tools) < 512:
-            self._trace_tools[request_id] = {key: selected.get(key) for key in
-                ("threadId", "turnId", "callId", "tool")}
+            self._trace_tools[request_id] = {key: selected.get(key) for key in ("threadId", "turnId", "callId", "tool")}
         self._trace_event("protocol.receive", {"method": method, "params": selected}, selected)
 
     async def send(self, value: dict[str, object]) -> None:
@@ -234,9 +320,15 @@ class StdioSession:
         Args:
             message: App Server 发来的请求。
         """
-        await self.send({"id": message["id"], "error": {
-            "code": -32601, "message": "SA 不接受未注册工具或执行审批请求",
-        }})
+        await self.send(
+            {
+                "id": message["id"],
+                "error": {
+                    "code": -32601,
+                    "message": "SA 不接受未注册工具或执行审批请求",
+                },
+            }
+        )
 
     def buffer(self, message: dict[str, object]) -> None:
         """暂存早于回合确认到达的事件，等待取得回合标识。
@@ -288,8 +380,13 @@ class StdioSession:
                     self.buffer(msg)
 
     async def output(
-        self, thread_id: str, turn_id: str, *, task: WorkerInput | None = None,
-        tools: WorkerTools | None = None, definitions: list[ToolDefinition] | None = None,
+        self,
+        thread_id: str,
+        turn_id: str,
+        *,
+        task: WorkerInput | None = None,
+        tools: WorkerTools | None = None,
+        definitions: list[ToolDefinition] | None = None,
         parse_output: Callable[[str | None], WorkerOutput | PermissionResult] = parse_worker_output,
     ) -> WorkerOutput | PermissionResult:
         """由单一读取循环处理回合事件，工具串行执行，重复调用复用首次回执。
@@ -320,14 +417,21 @@ class StdioSession:
             while True:
                 if turn_tools.deferred is not None and not interrupt_sent and terminal is None:
                     self.next_id += 1
-                    await self.send({"id": self.next_id, "method": "turn/interrupt",
-                                     "params": {"threadId": thread_id, "turnId": turn_id}})
+                    await self.send(
+                        {
+                            "id": self.next_id,
+                            "method": "turn/interrupt",
+                            "params": {"threadId": thread_id, "turnId": turn_id},
+                        }
+                    )
                     interrupt_sent = True
                 if terminal is not None and not calls:
                     if turn_tools.deferred is not None and terminal in ("completed", "interrupted"):
                         return turn_tools.deferred
                     if terminal != "completed":
-                        raise DeliveryUncertain("Codex 已接收输入，本回合中断或失败。已保留原会话和回合 ID，请核对历史；原输入不会自动重发。")
+                        raise DeliveryUncertain(
+                            "Codex 已接收输入，本回合中断或失败。已保留原会话和回合 ID，请核对历史；原输入不会自动重发。"
+                        )
                     return parse_output(answer)
                 if self.early_events:
                     msg = self.early_events.popleft()

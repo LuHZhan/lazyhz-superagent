@@ -49,8 +49,15 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
     operation = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
     blob_pointer = ctypes.POINTER(_DataBlob)
     # 加密的描述和解密的描述输出都无需提供，两个调用均禁止弹出系统对话框。
-    operation.argtypes = [blob_pointer, ctypes.c_void_p, blob_pointer, ctypes.c_void_p,
-                          ctypes.c_void_p, wintypes.DWORD, blob_pointer]
+    operation.argtypes = [
+        blob_pointer,
+        ctypes.c_void_p,
+        blob_pointer,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        blob_pointer,
+    ]
     operation.restype = wintypes.BOOL
     free = ctypes.WinDLL("kernel32").LocalFree
     free.argtypes = [ctypes.c_void_p]
@@ -61,8 +68,7 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
     result = _DataBlob()
     cryptprotect_ui_forbidden = 0x1
     try:
-        if not operation(ctypes.byref(source), None, None, None, None,
-                         cryptprotect_ui_forbidden, ctypes.byref(result)):
+        if not operation(ctypes.byref(source), None, None, None, None, cryptprotect_ui_forbidden, ctypes.byref(result)):
             code = ctypes.get_last_error()
             message = "加密项目令牌失败" if protect else "无法解密项目令牌，请在当前 Windows 用户下重新保存"
             raise ValueError(f"{message}（Windows 错误 {code}）")

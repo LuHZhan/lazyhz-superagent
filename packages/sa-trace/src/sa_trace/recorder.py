@@ -64,9 +64,14 @@ class TraceRecorder:
             data: 推理调用标识及原始序号。
             request: 已校验的本地请求。
         """
-        event = {"taskId": scope.get("task_id"), "runId": scope.get("run_id"),
-                 "component": scope.get("component"), "sessionId": scope.get("session_id"),
-                 "turnId": scope.get("turn_id"), "data": data}
+        event = {
+            "taskId": scope.get("task_id"),
+            "runId": scope.get("run_id"),
+            "component": scope.get("component"),
+            "sessionId": scope.get("session_id"),
+            "turnId": scope.get("turn_id"),
+            "data": data,
+        }
         try:
             save_preview(self.directory, event, request)
         except (OSError, sqlite3.Error, ValueError, RecursionError):
@@ -74,6 +79,7 @@ class TraceRecorder:
 
     def assets_path(self) -> Path:
         from .resources import get_assets
+
         return get_assets()
 
     def create_rollout(self, root: Path, binary: str, *, forbidden_roots=()):
@@ -82,15 +88,25 @@ class TraceRecorder:
             return None
         try:
             from .rollout import TraceRolloutDiagnostics
+
             return TraceRolloutDiagnostics(root, binary, self, forbidden_roots=forbidden_roots)
         except Exception:
             self._error("rollout_unavailable")
             return None
 
-    def emit(self, kind: str, *, component: str = "sa", task_id: str | None = None,
-             run_id: str | None = None, session_id: str | None = None,
-             turn_id: str | None = None, item_id: str | None = None,
-             data: dict | None = None, source: str = "sa") -> None:
+    def emit(
+        self,
+        kind: str,
+        *,
+        component: str = "sa",
+        task_id: str | None = None,
+        run_id: str | None = None,
+        session_id: str | None = None,
+        turn_id: str | None = None,
+        item_id: str | None = None,
+        data: dict | None = None,
+        source: str = "sa",
+    ) -> None:
         """冻结、脱敏后尝试入队；任何观察异常都在此处截断。"""
         if not self.enabled:
             return
@@ -100,12 +116,21 @@ class TraceRecorder:
             if unavailable:
                 self._error("recorder_unavailable", dropped=1)
                 return
-            observed = sanitize({
-                "at": datetime.now(UTC).isoformat(), "kind": kind, "component": component,
-                "taskId": task_id, "runId": run_id, "sessionId": session_id,
-                "turnId": turn_id, "itemId": item_id, "source": source,
-                "captureId": self.capture_id, "data": data or {},
-            })
+            observed = sanitize(
+                {
+                    "at": datetime.now(UTC).isoformat(),
+                    "kind": kind,
+                    "component": component,
+                    "taskId": task_id,
+                    "runId": run_id,
+                    "sessionId": session_id,
+                    "turnId": turn_id,
+                    "itemId": item_id,
+                    "source": source,
+                    "captureId": self.capture_id,
+                    "data": data or {},
+                }
+            )
             event = observed.value
             event["retention"] = {"truncated": observed.truncated, "redacted": observed.redacted}
             serialized = json.dumps(event, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -201,17 +226,29 @@ class TraceRecorder:
 
     def health(self) -> dict:
         with self._lock:
-            state = ("disabled" if not self.enabled else "unavailable" if self._failed else
-                     "closed" if self._closing else "ready" if self._ready else "starting")
+            state = (
+                "disabled"
+                if not self.enabled
+                else "unavailable"
+                if self._failed
+                else "closed"
+                if self._closing
+                else "ready"
+                if self._ready
+                else "starting"
+            )
             return {
-                "enabled": self.enabled, "state": state, "captureId": self.capture_id,
-                **self._counts, "pending": self._queue.qsize() + self._inflight,
-                "lastError": self._last_error, "coverage": "observed_only",
+                "enabled": self.enabled,
+                "state": state,
+                "captureId": self.capture_id,
+                **self._counts,
+                "pending": self._queue.qsize() + self._inflight,
+                "lastError": self._last_error,
+                "coverage": "observed_only",
                 "counterScope": "current_process",
             }
 
-    def query(self, task_id: str, after: int = 0, limit: int = 200,
-              related_task_ids: list[str] | None = None) -> dict:
+    def query(self, task_id: str, after: int = 0, limit: int = 200, related_task_ids: list[str] | None = None) -> dict:
         """固定参数查询，不接收文件路径，不读取业务库或调用执行后端。"""
         after, limit = max(0, int(after)), max(1, min(500, int(limit)))
         result = {"events": [], "cursor": after, "hasMore": False}
@@ -223,8 +260,10 @@ class TraceRecorder:
             identities = list(dict.fromkeys([task_id, *(related_task_ids or [])]))
             placeholders = ",".join("?" for _ in identities)
             rows = connection.execute(
-                "SELECT id,payload FROM trace_events WHERE task_id IN (" + placeholders
-                + ") AND id>? ORDER BY id LIMIT ?", (*identities, after, limit + 1),
+                "SELECT id,payload FROM trace_events WHERE task_id IN ("
+                + placeholders
+                + ") AND id>? ORDER BY id LIMIT ?",
+                (*identities, after, limit + 1),
             ).fetchall()
             result["hasMore"] = len(rows) > limit
             events = [{**json.loads(payload), "id": identity} for identity, payload in rows[:limit]]

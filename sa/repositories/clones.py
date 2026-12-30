@@ -65,12 +65,13 @@ def _independent_git(path: Path, repo_id: str) -> None:
         ValueError: 路径并非独立 clone 或对象依赖其他仓库。
     """
     git_dir = path / ".git"
-    if (not path.is_dir() or not git_dir.is_dir() or git_dir.is_symlink()
-            or git_dir.resolve() != git_dir):
+    if not path.is_dir() or not git_dir.is_dir() or git_dir.is_symlink() or git_dir.resolve() != git_dir:
         raise ValueError(f"{repo_id} 需要独立的非 bare clone，不能使用 linked worktree")
-    if (Path(_git(path, "rev-parse", "--show-toplevel")).resolve() != path
-            or Path(_git(path, "rev-parse", "--absolute-git-dir")).resolve() != git_dir
-            or Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve() != git_dir):
+    if (
+        Path(_git(path, "rev-parse", "--show-toplevel")).resolve() != path
+        or Path(_git(path, "rev-parse", "--absolute-git-dir")).resolve() != git_dir
+        or Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve() != git_dir
+    ):
         raise ValueError(f"{repo_id} 的 clone 或 Git 元数据归属不符")
     if (git_dir / "objects" / "info" / "alternates").exists():
         raise ValueError(f"{repo_id} 的任务 clone 不能依赖其他仓库的对象库")
@@ -123,10 +124,23 @@ def _clone_remote(path: Path, identity: _CloneIdentity) -> None:
     if any(template.iterdir()):
         raise ValueError("任务 clone 的空模板目录被改动")
     # 解除对象库依赖并避免硬链接，让任务 clone 不受缓存目录生命周期影响。
-    _git(slot, "clone", "--no-checkout", "--no-tags", "--single-branch",
-         "--no-hardlinks", "--reference", identity["seed"], "--dissociate",
-         "--template=" + str(template), "--branch", identity["base_branch"],
-         "--", identity["remote"], str(path))
+    _git(
+        slot,
+        "clone",
+        "--no-checkout",
+        "--no-tags",
+        "--single-branch",
+        "--no-hardlinks",
+        "--reference",
+        identity["seed"],
+        "--dissociate",
+        "--template=" + str(template),
+        "--branch",
+        identity["base_branch"],
+        "--",
+        identity["remote"],
+        str(path),
+    )
 
 
 def _restore_checkout(path: Path, manifest: Path, state: _CloneState) -> Worktree:
@@ -146,8 +160,7 @@ def _restore_checkout(path: Path, manifest: Path, state: _CloneState) -> Worktre
     branch = state["identity"]["branch"]
     base_branch = state["identity"]["base_branch"]
     if state["status"] == "initializing":
-        state["base_sha"] = _git(path, "rev-parse", "--verify",
-                                 f"refs/remotes/origin/{base_branch}^{{commit}}")
+        state["base_sha"] = _git(path, "rev-parse", "--verify", f"refs/remotes/origin/{base_branch}^{{commit}}")
         state["status"] = "cloned"
         _save(manifest, state)
     base = state.get("base_sha")
@@ -209,8 +222,13 @@ def prepare_clone(repo: Repository, task_id: str, issue: str, root: Path) -> Wor
     lock = _child(locks, key)
     lock.mkdir(exist_ok=True)
     identity: _CloneIdentity = {
-        "version": 1, "task_id": task_id, "repository_id": repo.id, "issue": str(issue),
-        "seed": str(seed), "remote": expected_remote, "base_branch": repo.base_branch,
+        "version": 1,
+        "task_id": task_id,
+        "repository_id": repo.id,
+        "issue": str(issue),
+        "seed": str(seed),
+        "remote": expected_remote,
+        "base_branch": repo.base_branch,
         "branch": branch,
     }
     with _clone_lock(lock):

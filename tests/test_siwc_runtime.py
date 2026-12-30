@@ -30,8 +30,12 @@ class FakeAuth:
         self.calls += 1
         if self.blocked:
             raise BackendError("授权已暂停")
-        return SimpleNamespace(access_token=self.token, registration_id=self.registration, subject=self.subject,
-                               authorization_epoch=self.epoch)
+        return SimpleNamespace(
+            access_token=self.token,
+            registration_id=self.registration,
+            subject=self.subject,
+            authorization_epoch=self.epoch,
+        )
 
     def suspend(self, reason):
         self.blocked = reason
@@ -41,7 +45,7 @@ class FakeAuth:
             raise BackendError("授权已暂停或变化")
 
 
-PEER = r'''
+PEER = r"""
 import json, os, sys
 mode, log = sys.argv[1:3]
 provider = 'openai_chatgpt_plan'
@@ -103,7 +107,7 @@ for line in sys.stdin:
             'item':{'type':'agentMessage','text':'{"kind":"result","text":"success"}'}}})
         write({'method':'turn/completed','params':{'threadId':'native-siwc','turn':{
             'id':'turn-siwc','status':'completed'}}})
-'''
+"""
 
 
 class SiwcRuntimeTests(unittest.TestCase):
@@ -112,10 +116,11 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.auth = FakeAuth()
-        self.worker = CodexWorkerRuntime(sys.executable, self.root / "home", self.root / "work",
-                                  auth=self.auth, model="test-model")
+        self.worker = CodexWorkerRuntime(
+            sys.executable, self.root / "home", self.root / "work", auth=self.auth, model="test-model"
+        )
         self.addCleanup(self.worker.close)
-        self.task = {"id":"task-a", "issue":"123", "title":"test", "description":"sample"}
+        self.task = {"id": "task-a", "issue": "123", "title": "test", "description": "sample"}
         self.log = self.root / "methods.log"
 
     def run_peer(self, mode="ok", session=None, save=lambda *ids: None):
@@ -125,8 +130,15 @@ class SiwcRuntimeTests(unittest.TestCase):
     def methods(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
-    @patch.dict(os.environ, {"REFRESH_TOKEN":"never-pass", "OPENAI_API_KEY":"never-pass",
-                            "CODING_TOKEN":"never-pass", "DEEPSEEK_API_KEY":"never-pass"})
+    @patch.dict(
+        os.environ,
+        {
+            "REFRESH_TOKEN": "never-pass",
+            "OPENAI_API_KEY": "never-pass",
+            "CODING_TOKEN": "never-pass",
+            "DEEPSEEK_API_KEY": "never-pass",
+        },
+    )
     def test_siwc_runs_without_cli_auth_and_rotates_token_on_resume(self):
         self.assertEqual(self.run_peer().text, "success")
         self.auth.token = "test-access-token-2"
@@ -141,8 +153,14 @@ class SiwcRuntimeTests(unittest.TestCase):
 
     def test_effort_on_resume(self) -> None:
         """新线程与恢复的线程都向 App Server 显式传递推理强度。"""
-        self.worker = CodexWorkerRuntime(sys.executable, self.root / "high-home", self.root / "high-work",
-                                         auth=self.auth, model="test-model", reasoning_effort="high")
+        self.worker = CodexWorkerRuntime(
+            sys.executable,
+            self.root / "high-home",
+            self.root / "high-work",
+            auth=self.auth,
+            model="test-model",
+            reasoning_effort="high",
+        )
         self.addCleanup(self.worker.close)
         self.assertEqual(self.run_peer(mode="high").text, "success")
         self.assertEqual(self.run_peer(mode="high", session="native-siwc").text, "success")
@@ -150,9 +168,18 @@ class SiwcRuntimeTests(unittest.TestCase):
     def test_public_ontology_isolation(self) -> None:
         """公共建模禁用仓库指令和记忆，普通 Worker 仍走原通道。"""
         self.task["ontologyBuild"] = "domain"
-        with patch.object(self.worker, "_argv", return_value=[
-            sys.executable, "-u", "-c", PEER, "ok", str(self.log),
-        ]) as arguments:
+        with patch.object(
+            self.worker,
+            "_argv",
+            return_value=[
+                sys.executable,
+                "-u",
+                "-c",
+                PEER,
+                "ok",
+                str(self.log),
+            ],
+        ) as arguments:
             self.assertEqual(self.worker.run_turn(self.task, "model", None, lambda *_: None).text, "success")
             arguments.assert_called_once_with(permission_only=True)
         flags = self.worker._argv(permission_only=True)
@@ -173,9 +200,15 @@ class SiwcRuntimeTests(unittest.TestCase):
         args = self.worker._argv()
         self.assertEqual(args[1:4], ["app-server", "--listen", "stdio://"])
         provider = next(value for value in args if value.startswith("model_providers.openai_chatgpt_plan="))
-        for expected in ('base_url="https://api.openai.com/v1"', 'env_key="ACCESS_TOKEN"',
-                         'wire_api="responses"', "requires_openai_auth=false", "supports_websockets=false",
-                         "request_max_retries=0", "stream_max_retries=0"):
+        for expected in (
+            'base_url="https://api.openai.com/v1"',
+            'env_key="ACCESS_TOKEN"',
+            'wire_api="responses"',
+            "requires_openai_auth=false",
+            "supports_websockets=false",
+            "request_max_retries=0",
+            "stream_max_retries=0",
+        ):
             self.assertIn(expected, provider)
         self.assertNotIn("test-access-token", " ".join(args))
         self.assertNotIn("ACCESS_TOKEN", self.worker._process._environment())
@@ -202,21 +235,30 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.run_peer()
         args = [sys.executable, "-u", "-c", PEER, "ok", str(self.log)]
         with patch.object(self.worker, "_argv", return_value=args):
-            self.assertEqual(self.worker.read_turn(self.task,"native-siwc","turn-siwc").text, "history")
+            self.assertEqual(self.worker.read_turn(self.task, "native-siwc", "turn-siwc").text, "history")
             self.auth.registration = "different-client"
             with self.assertRaisesRegex(BackendError, "账号或任务不匹配"):
-                self.worker.read_turn(self.task,"native-siwc","turn-siwc")
+                self.worker.read_turn(self.task, "native-siwc", "turn-siwc")
         self.assertEqual(self.methods().count("thread/read"), 1)
 
     def test_provider_auth_and_limit_errors_block_future_requests_without_replay(self):
-        for mode, reason in (("401","auth_required"), ("403","access_denied"),
-                             ("429","rate_limited"), ("terminal-limit","rate_limited")):
+        for mode, reason in (
+            ("401", "auth_required"),
+            ("403", "access_denied"),
+            ("429", "rate_limited"),
+            ("terminal-limit", "rate_limited"),
+        ):
             with self.subTest(mode=mode):
                 # New Worker represents a fresh app lifetime; no test clears a real gate.
                 self.worker.close()
                 self.auth = FakeAuth()
-                self.worker = CodexWorkerRuntime(sys.executable, self.root / mode / "home", self.root / mode / "work",
-                                          auth=self.auth, model="test-model")
+                self.worker = CodexWorkerRuntime(
+                    sys.executable,
+                    self.root / mode / "home",
+                    self.root / mode / "work",
+                    auth=self.auth,
+                    model="test-model",
+                )
                 self.addCleanup(self.worker.close)
                 previous = self.methods().count("turn/start")
                 saved = []
@@ -251,8 +293,14 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.assertNotIn("SENSITIVE", str(error))
 
     def test_permission_limit_after_delivery_retains_reason_and_native_ids(self):
-        self.worker = CodexWorkerRuntime(sys.executable, self.root / "perm-home", self.root / "perm-work",
-                                         auth=self.auth, model="test-model", reasoning_effort="high")
+        self.worker = CodexWorkerRuntime(
+            sys.executable,
+            self.root / "perm-home",
+            self.root / "perm-work",
+            auth=self.auth,
+            model="test-model",
+            reasoning_effort="high",
+        )
         self.addCleanup(self.worker.close)
         context = {
             "messages": [{"id": "event:1", "text": "只读前端"}],
@@ -260,10 +308,13 @@ class SiwcRuntimeTests(unittest.TestCase):
             "current": [{"repository_id": "web", "read": "allow", "write": "ask"}],
         }
         rpc = Mock(account="test-account", check_auth=None)
-        rpc.rpc = AsyncMock(side_effect=[
-            {"thread": {"id": "permission-native"}, "modelProvider": self.worker.provider},
-            {"data": []}, {"turn": {"id": "permission-turn"}},
-        ])
+        rpc.rpc = AsyncMock(
+            side_effect=[
+                {"thread": {"id": "permission-native"}, "modelProvider": self.worker.provider},
+                {"data": []},
+                {"turn": {"id": "permission-turn"}},
+            ]
+        )
         rpc.output = AsyncMock(side_effect=AccessBlocked("rate_limited"))
         saved = []
 
@@ -278,15 +329,21 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.assertIn("订阅额度受到限制", str(error.exception))
         self.assertIn("原输入不会自动重发", str(error.exception))
         self.assertEqual(saved[-1], ("permission-native", "permission-turn"))
-        self.assertEqual([call.args[0] for call in rpc.rpc.call_args_list],
-                         ["thread/start", "mcpServerStatus/list", "turn/start"])
+        self.assertEqual(
+            [call.args[0] for call in rpc.rpc.call_args_list], ["thread/start", "mcpServerStatus/list", "turn/start"]
+        )
         self.assertEqual(rpc.rpc.call_args_list[-1].args[1]["effort"], "high")
         rpc.output.assert_awaited_once()
 
     def test_interrupted_confirmation_requires_full_input_only_history(self):
         task = self.task | {"threadId": "native-siwc"}
-        turn = {"id": "interrupted-1", "status": "interrupted", "itemsView": "full",
-                "error": None, "items": [{"type": "userMessage", "content": []}]}
+        turn = {
+            "id": "interrupted-1",
+            "status": "interrupted",
+            "itemsView": "full",
+            "error": None,
+            "items": [{"type": "userMessage", "content": []}],
+        }
         thread = {"id": "native-siwc", "modelProvider": self.worker.provider, "turns": [turn]}
         rpc = Mock(account="bound-account")
         rpc.rpc = AsyncMock(return_value={"thread": thread})
@@ -295,23 +352,40 @@ class SiwcRuntimeTests(unittest.TestCase):
         async def connection():
             yield rpc
 
-        variants = [turn | {"status": "inProgress"}, turn | {"status": "completed"},
-                    turn | {"itemsView": "partial"}, {key: value for key, value in turn.items() if key != "itemsView"},
-                    turn | {"items": []}, turn | {"error": {"code": "unknown"}}]
-        variants += [turn | {"items": turn["items"] + [{"type": kind}]}
-                     for kind in ("agentMessage", "dynamicToolCall", "reasoning", "unknown")]
-        with patch.object(self.worker, "_connection", connection), patch.object(type(self.worker._bindings), "check_account") as binding:
+        variants = [
+            turn | {"status": "inProgress"},
+            turn | {"status": "completed"},
+            turn | {"itemsView": "partial"},
+            {key: value for key, value in turn.items() if key != "itemsView"},
+            turn | {"items": []},
+            turn | {"error": {"code": "unknown"}},
+        ]
+        variants += [
+            turn | {"items": turn["items"] + [{"type": kind}]}
+            for kind in ("agentMessage", "dynamicToolCall", "reasoning", "unknown")
+        ]
+        with (
+            patch.object(self.worker, "_connection", connection),
+            patch.object(type(self.worker._bindings), "check_account") as binding,
+        ):
             self.assertTrue(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
             binding.assert_called_once_with(task, "native-siwc", "bound-account")
             for rejected in variants:
                 rpc.rpc.return_value = {"thread": thread | {"turns": [rejected]}}
                 self.assertFalse(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
-            for rejected in (thread | {"id": "other"}, thread | {"modelProvider": "other"},
-                             thread | {"turns": [turn, turn]}):
+            for rejected in (
+                thread | {"id": "other"},
+                thread | {"modelProvider": "other"},
+                thread | {"turns": [turn, turn]},
+            ):
                 rpc.rpc.return_value = {"thread": rejected}
                 self.assertFalse(self.worker.confirm_interrupted(task, "native-siwc", "interrupted-1"))
-            self.assertTrue(all(call.args == ("thread/read", {"threadId": "native-siwc", "includeTurns": True})
-                                for call in rpc.rpc.call_args_list))
+            self.assertTrue(
+                all(
+                    call.args == ("thread/read", {"threadId": "native-siwc", "includeTurns": True})
+                    for call in rpc.rpc.call_args_list
+                )
+            )
             rpc.rpc.reset_mock()
             self.assertFalse(self.worker.confirm_interrupted(task, "other-session", "interrupted-1"))
             rpc.rpc.assert_not_called()
@@ -321,37 +395,54 @@ class SiwcRuntimeTests(unittest.TestCase):
             rpc.rpc.assert_not_called()
 
     def test_error_classification_ignores_model_and_tool_text(self):
-        misleading = {"method":"item/completed", "params": {"item": {
-            "type":"agentMessage", "text":"HTTP 429 unauthorized", "httpStatusCode":429}}}
+        misleading = {
+            "method": "item/completed",
+            "params": {"item": {"type": "agentMessage", "text": "HTTP 429 unauthorized", "httpStatusCode": 429}},
+        }
         self.assertIsNone(get_auth_problem(misleading))
-        self.assertIsNone(get_auth_problem({"method":"error", "params":{"error":{"message":"HTTP 403"}}}))
-        self.assertIsNone(get_auth_problem({"method":"error", "params":{"error":{
-            "codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":500}}}}}))
+        self.assertIsNone(get_auth_problem({"method": "error", "params": {"error": {"message": "HTTP 403"}}}))
+        self.assertIsNone(
+            get_auth_problem(
+                {
+                    "method": "error",
+                    "params": {"error": {"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 500}}}},
+                }
+            )
+        )
 
     def test_official_subscription_error_codes_block_without_http_status(self):
-        codes = {"subscription_sharing_usage_limit_exceeded":"rate_limited",
-                 "subscription_sharing_invalid_user":"auth_required",
-                 "subscription_sharing_route_not_supported":"access_denied",
-                 "chatpass_v2_scope_not_authorized":"access_denied",
-                 "chatpass_v2_invalid_authorization_context":"access_denied"}
+        codes = {
+            "subscription_sharing_usage_limit_exceeded": "rate_limited",
+            "subscription_sharing_invalid_user": "auth_required",
+            "subscription_sharing_route_not_supported": "access_denied",
+            "chatpass_v2_scope_not_authorized": "access_denied",
+            "chatpass_v2_invalid_authorization_context": "access_denied",
+        }
         for code, reason in codes.items():
             with self.subTest(code=code):
-                self.assertEqual(get_auth_problem({"method":"error", "params":{"error":{"code":code}}}), reason)
-                self.assertIsNone(get_auth_problem({"method":"item/completed", "params":{"item":{
-                    "type":"agentMessage", "text":code}}}))
+                self.assertEqual(get_auth_problem({"method": "error", "params": {"error": {"code": code}}}), reason)
+                self.assertIsNone(
+                    get_auth_problem(
+                        {"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": code}}}
+                    )
+                )
 
     def test_suspension_stops_another_running_turn(self):
         acknowledged = threading.Event()
         original = self.worker._argv
+
         def command():
             mode = "hold" if threading.current_thread().name.startswith("other-turn") else "429"
             return [sys.executable, "-u", "-c", PEER, mode, str(self.log)]
+
         self.worker._argv = command
         self.addCleanup(setattr, self.worker, "_argv", original)
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="other-turn") as pool:
+
             def saved(*ids):
                 if len(ids) == 2:
                     acknowledged.set()
+
             first = pool.submit(self.worker.run_turn, self.task, "first", None, saved)
             self.assertTrue(acknowledged.wait(10), "fake peer did not acknowledge the first turn")
             with self.assertRaises(DeliveryUncertain):
@@ -365,13 +456,20 @@ class SiwcRuntimeTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.worker.close()
                 self.auth = FakeAuth()
-                self.worker = CodexWorkerRuntime(sys.executable, self.root / change / "home", self.root / change / "work",
-                                          auth=self.auth, model="test-model")
+                self.worker = CodexWorkerRuntime(
+                    sys.executable,
+                    self.root / change / "home",
+                    self.root / change / "work",
+                    auth=self.auth,
+                    model="test-model",
+                )
                 self.addCleanup(self.worker.close)
                 acknowledged = threading.Event()
+
                 def saved(*ids, acknowledged=acknowledged):
                     if len(ids) == 2:
                         acknowledged.set()
+
                 args = [sys.executable, "-u", "-c", PEER, "hold", str(self.log)]
                 with patch.object(self.worker, "_argv", return_value=args), ThreadPoolExecutor(max_workers=1) as pool:
                     pending = pool.submit(self.worker.run_turn, self.task, "work", None, saved)
@@ -396,7 +494,10 @@ class SiwcRuntimeTests(unittest.TestCase):
             raise BackendError("测试凭据存储暂不可写")
 
         try:
-            with patch.object(self.auth, "suspend", side_effect=blocked_storage), ThreadPoolExecutor(max_workers=1) as pool:
+            with (
+                patch.object(self.auth, "suspend", side_effect=blocked_storage),
+                ThreadPoolExecutor(max_workers=1) as pool,
+            ):
                 pending = pool.submit(self.worker._process._suspend_auth, "rate_limited")
                 try:
                     self.assertTrue(entered.wait(5))

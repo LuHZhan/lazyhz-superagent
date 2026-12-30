@@ -9,7 +9,9 @@ from .VaCOracle import VaCOracle
 
 
 def run_check(
-    request: object, driver: VaCDriver[Snapshot, StateValue], evidence: VaCEvidenceManager,
+    request: object,
+    driver: VaCDriver[Snapshot, StateValue],
+    evidence: VaCEvidenceManager,
 ) -> ReportSummary:
     """VaCRuntime 按计划执行一次，报告落库成功后才返回。
 

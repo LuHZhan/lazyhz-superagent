@@ -14,8 +14,10 @@ from sa_trace.redact import REDACTED, sanitize
 
 class TraceTest(unittest.TestCase):
     def test_image_payload_is_omitted_and_all_editing_intervals_fit(self):
-        original = {"input": [{"type": "image", "url": "data:image/png;base64," + "A" * 100_000}],
-                    "intervals": [{"startAt": 1_000_000 + i * 10, "endAt": 1_000_000 + i * 10 + 5} for i in range(128)]}
+        original = {
+            "input": [{"type": "image", "url": "data:image/png;base64," + "A" * 100_000}],
+            "intervals": [{"startAt": 1_000_000 + i * 10, "endAt": 1_000_000 + i * 10 + 5} for i in range(128)],
+        }
         result = sanitize(original)
         self.assertEqual(result.value["input"][0]["url"], "[IMAGE PAYLOAD OMITTED]")
         self.assertTrue(result.redacted)
@@ -80,16 +82,25 @@ class TraceTest(unittest.TestCase):
 
     def test_secrets_removed_before_queue_and_disk_but_usage_kept(self):
         recorder = self.recorder()
-        recorder.emit("tool.completed", task_id="a", data={
-            "headers": {"Authorization": "Bearer credential-a", "Cookie": "session=credential-b"},
-            "result": {"access_token": "credential-c", "refreshToken": "credential-d"},
-            "response": {"encrypted_content": "encrypted-sensitive", "sessionToken": "session-sensitive"},
-            "environment": {"PATH": "/bin", "PASSWORD": "credential-e"},
-            "stdout": "TOKEN=credential-f API_KEY='credential-g' Bearer credential-h "
-                      "https://host/auth/callback?code=credential-i&state=credential-j",
-            "usage": {"inputTokens": 100, "cachedInputTokens": 25, "outputTokens": 20,
-                      "reasoningOutputTokens": 5, "totalTokens": 120},
-        })
+        recorder.emit(
+            "tool.completed",
+            task_id="a",
+            data={
+                "headers": {"Authorization": "Bearer credential-a", "Cookie": "session=credential-b"},
+                "result": {"access_token": "credential-c", "refreshToken": "credential-d"},
+                "response": {"encrypted_content": "encrypted-sensitive", "sessionToken": "session-sensitive"},
+                "environment": {"PATH": "/bin", "PASSWORD": "credential-e"},
+                "stdout": "TOKEN=credential-f API_KEY='credential-g' Bearer credential-h "
+                "https://host/auth/callback?code=credential-i&state=credential-j",
+                "usage": {
+                    "inputTokens": 100,
+                    "cachedInputTokens": 25,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 5,
+                    "totalTokens": 120,
+                },
+            },
+        )
         self.assertTrue(recorder.flush())
         event = recorder.query("a")["events"][0]
         serialized = json.dumps(event)

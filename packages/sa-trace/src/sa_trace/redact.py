@@ -8,12 +8,42 @@ from typing import Any
 REDACTED = "[REDACTED]"
 TRUNCATED = "[TRUNCATED]"
 _SENSITIVE = {
-    "authorization", "proxyauthorization", "cookie", "setcookie", "password", "passwd",
-    "secret", "clientsecret", "credential", "credentials", "token", "accesstoken",
-    "refreshtoken", "idtoken", "apikey", "codingtoken", "deepseekapikey", "openaiapikey",
-    "account", "accountid", "accountdata", "email", "privatekey", "auth", "authdata",
-    "codeverifier", "oauthcode", "authcode", "authurl", "loginurl", "callbackurl",
-    "environment", "env", "environ", "encryptedcontent", "jwt",
+    "authorization",
+    "proxyauthorization",
+    "cookie",
+    "setcookie",
+    "password",
+    "passwd",
+    "secret",
+    "clientsecret",
+    "credential",
+    "credentials",
+    "token",
+    "accesstoken",
+    "refreshtoken",
+    "idtoken",
+    "apikey",
+    "codingtoken",
+    "deepseekapikey",
+    "openaiapikey",
+    "account",
+    "accountid",
+    "accountdata",
+    "email",
+    "privatekey",
+    "auth",
+    "authdata",
+    "codeverifier",
+    "oauthcode",
+    "authcode",
+    "authurl",
+    "loginurl",
+    "callbackurl",
+    "environment",
+    "env",
+    "environ",
+    "encryptedcontent",
+    "jwt",
 }
 _LABELED_SECRET = re.compile(
     r"(?i)(\b(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|"
@@ -35,8 +65,9 @@ class Sanitized:
     truncated: bool = False
 
 
-def sanitize(value: Any, *, max_chars: int = 32_768, max_nodes: int = 512,
-             max_string: int = 8_192, max_depth: int = 10) -> Sanitized:
+def sanitize(
+    value: Any, *, max_chars: int = 32_768, max_nodes: int = 512, max_string: int = 8_192, max_depth: int = 10
+) -> Sanitized:
     """在调用线程完成有界快照，避免排队后原始参数被修改或凭据落盘。"""
     result = Sanitized(None)
     remaining_chars, remaining_nodes = max_chars, max_nodes
@@ -104,8 +135,11 @@ def sanitize(value: Any, *, max_chars: int = 32_768, max_nodes: int = 512,
                         continue
                     safe_key = text(key[:128])
                     normalized = re.sub(r"[^a-z0-9]", "", key[:128].lower())
-                    if (normalized in _SENSITIVE or normalized.endswith(("password", "apikey", "secret"))
-                            or normalized.endswith(("token", "credential", "credentials", "encryptedcontent"))):
+                    if (
+                        normalized in _SENSITIVE
+                        or normalized.endswith(("password", "apikey", "secret"))
+                        or normalized.endswith(("token", "credential", "credentials", "encryptedcontent"))
+                    ):
                         result.redacted = True
                         output[safe_key] = REDACTED
                     else:

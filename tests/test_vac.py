@@ -14,22 +14,40 @@ from sa.vac.VaCRuntime import run_check
 from sa.verification.protocol import plan, validate
 from sa.verification.tools import Device
 
-CONFIG = dict(package="reader", screen="list", region=[0, 0, 400, 700], actions=sorted(ACTIONS), targets={
-    "list": {"id": "list"}, "item": {"description": "item", "detail": "details"},
-    "details": {"id": "details"}, "dialog": {"id": "panel", "entry": "item", "outside": "shade", "handle": "bar"},
-    "bar": {"id": "bar"}, "shade": {"id": "shade"}, "buttons": {"id": "buttons", "container": "dialog"},
-})
+CONFIG = dict(
+    package="reader",
+    screen="list",
+    region=[0, 0, 400, 700],
+    actions=sorted(ACTIONS),
+    targets={
+        "list": {"id": "list"},
+        "item": {"description": "item", "detail": "details"},
+        "details": {"id": "details"},
+        "dialog": {"id": "panel", "entry": "item", "outside": "shade", "handle": "bar"},
+        "bar": {"id": "bar"},
+        "shade": {"id": "shade"},
+        "buttons": {"id": "buttons", "container": "dialog"},
+    },
+)
 ITEM = '<node package="reader" content-desc="item" clickable="true" enabled="true" bounds="[0,0][80,60]"/>'
-PANEL = ('<node package="reader" resource-id="shade" bounds="[0,0][400,700]"/>'
-         '<node package="reader" resource-id="panel" bounds="[0,200][400,700]">'
-         '<node package="reader" resource-id="bar" bounds="[50,200][350,240]"/></node>')
-TREE = ('<hierarchy rotation="0"><node package="reader" resource-id="list" bounds="[0,0][400,700]">'
-        + ITEM + '{}</node></hierarchy>UI hierarchy dumped to /dev/tty')
+PANEL = (
+    '<node package="reader" resource-id="shade" bounds="[0,0][400,700]"/>'
+    '<node package="reader" resource-id="panel" bounds="[0,200][400,700]">'
+    '<node package="reader" resource-id="bar" bounds="[50,200][350,240]"/></node>'
+)
+TREE = (
+    '<hierarchy rotation="0"><node package="reader" resource-id="list" bounds="[0,0][400,700]">'
+    + ITEM
+    + "{}</node></hierarchy>UI hierarchy dumped to /dev/tty"
+)
 CLOSED, OPEN = TREE.format(""), TREE.format(PANEL)
 DETAIL = TREE.format('<node package="reader" resource-id="details" bounds="[0,0][400,700]"/>')
 RULE = dict(target="dialog", property="visible", expected=False)
-STEPS = [dict(action="tap_element", target="item"), dict(action="wait_until_visible", target="dialog"),
-         dict(action="tap_outside", target="dialog")]
+STEPS = [
+    dict(action="tap_element", target="item"),
+    dict(action="wait_until_visible", target="dialog"),
+    dict(action="tap_outside", target="dialog"),
+]
 REQUEST = dict(steps=STEPS, expect=[RULE])
 
 
@@ -89,16 +107,28 @@ class VaCTests(unittest.TestCase):
 
     def test_whole_request(self) -> None:
         """拒绝未授权的末步和非法断言，首步也不能触发。"""
-        for bad in [dict(action="tap", coordinates=[1, 700]), dict(action="swipe", coordinates=[1, True, 1, 2]),
-                    dict(action="unknown"), dict(action="tap_outside", target="item"),
-                    dict(action="press_back", target="foreign"), dict(action="back", extra=1),
-                    dict(action=[]), dict(action="find_element", target={})]:
+        for bad in [
+            dict(action="tap", coordinates=[1, 700]),
+            dict(action="swipe", coordinates=[1, True, 1, 2]),
+            dict(action="unknown"),
+            dict(action="tap_outside", target="item"),
+            dict(action="press_back", target="foreign"),
+            dict(action="back", extra=1),
+            dict(action=[]),
+            dict(action="find_element", target={}),
+        ]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self._run(dict(REQUEST, steps=STEPS + [bad]), [])
-        for bad in [dict(REQUEST, steps=[]), dict(REQUEST, expect=[]), dict(REQUEST, steps=STEPS * 12),
-                    dict(REQUEST, device="id"), dict(REQUEST, expect=[dict(RULE, expected=0)]),
-                    dict(REQUEST, expect=[dict(RULE, observed=False)]), dict(REQUEST, expect=[dict(RULE, target=[])]),
-                    dict(REQUEST, expect=[dict(RULE, property="position_unchanged")])]:
+        for bad in [
+            dict(REQUEST, steps=[]),
+            dict(REQUEST, expect=[]),
+            dict(REQUEST, steps=STEPS * 12),
+            dict(REQUEST, device="id"),
+            dict(REQUEST, expect=[dict(RULE, expected=0)]),
+            dict(REQUEST, expect=[dict(RULE, observed=False)]),
+            dict(REQUEST, expect=[dict(RULE, target=[])]),
+            dict(REQUEST, expect=[dict(RULE, property="position_unchanged")]),
+        ]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self._run(bad, [])
         self.call.assert_not_called()
@@ -106,8 +136,12 @@ class VaCTests(unittest.TestCase):
 
     def test_missing_preconditions(self) -> None:
         """丢失目标、歧义、缺失授权空白区域时停止后续动作。"""
-        for xml in (CLOSED, TREE.format(PANEL * 2), OPEN.replace('id="shade"', 'id="other"'),
-                    OPEN.replace('id="list"', 'id="other"')):
+        for xml in (
+            CLOSED,
+            TREE.format(PANEL * 2),
+            OPEN.replace('id="shade"', 'id="other"'),
+            OPEN.replace('id="list"', 'id="other"'),
+        ):
             result = self._run(dict(REQUEST, steps=[STEPS[2], STEPS[0]]), [xml])
             self.assertEqual(result["result"], "inconclusive")
         self.assertTrue(all(c.args[0] == "device_ui_tree" for c in self.call.call_args_list))
@@ -124,9 +158,13 @@ class VaCTests(unittest.TestCase):
 
     def test_mixed_steps(self) -> None:
         """高级行为可和基础行为混排，位置仅在显式请求时比较。"""
-        steps = [dict(action="find_element", target="item"), dict(action="read_position", target="item"),
-                 dict(action="open_dialog", target="dialog"), dict(action="check_visibility", target="buttons"),
-                 dict(action="swipe_down", target="dialog")]
+        steps = [
+            dict(action="find_element", target="item"),
+            dict(action="read_position", target="item"),
+            dict(action="open_dialog", target="dialog"),
+            dict(action="check_visibility", target="buttons"),
+            dict(action="swipe_down", target="dialog"),
+        ]
         position = dict(target="item", property="position_unchanged", expected=True)
         request = dict(steps=steps, expect=[RULE, position, RULE])
         result = self._run(request, [CLOSED, CLOSED, CLOSED, "", OPEN, OPEN, OPEN, "", CLOSED, CLOSED])
@@ -150,8 +188,9 @@ class VaCTests(unittest.TestCase):
     def test_raw_gestures(self) -> None:
         """坐标手势只在显式允许的区域内按序执行一次。"""
         steps = [dict(action="tap", coordinates=[0, 0]), dict(action="swipe", coordinates=[1, 1, 10, 50])]
-        self.assertEqual(self._run(dict(REQUEST, steps=steps), [CLOSED, "", CLOSED, "", CLOSED, CLOSED])["result"],
-                         "pass")
+        self.assertEqual(
+            self._run(dict(REQUEST, steps=steps), [CLOSED, "", CLOSED, "", CLOSED, CLOSED])["result"], "pass"
+        )
         self.assertEqual([c.args[1] for c in self.call.call_args_list if c.args[0] == "device_action"], steps)
 
     def test_scoped_schema(self) -> None:
@@ -165,8 +204,11 @@ class VaCTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._run(REQUEST, [])
         with self.assertRaisesRegex(ValueError, "缺少 VaC"):
-            plan([dict(id="code", role="coding_test"), dict(id="ui", role="real_test", skill="demo")],
-                 {"demo": dict(roles=["real_test"], tools=["device_ui_tree"])}, freeze=True)
+            plan(
+                [dict(id="code", role="coding_test"), dict(id="ui", role="real_test", skill="demo")],
+                {"demo": dict(roles=["real_test"], tools=["device_ui_tree"])},
+                freeze=True,
+            )
         self.call.assert_not_called()
 
     def test_oracle_priority(self) -> None:
@@ -187,8 +229,12 @@ class VaCTests(unittest.TestCase):
         output = dict(result="pass", evidence=[entry])
         criteria = {"AC-1", "AC-2"}
         review_reports(self.rows, output, criteria)
-        for rows in [[], self.rows[1:], self.rows[:-2] + self.rows[-1:],
-                     [dict(self.rows[0], content=b"{}")] + self.rows[1:]]:
+        for rows in [
+            [],
+            self.rows[1:],
+            self.rows[:-2] + self.rows[-1:],
+            [dict(self.rows[0], content=b"{}")] + self.rows[1:],
+        ]:
             with self.assertRaises(ValueError):
                 review_reports(rows, output, criteria)
         with self.assertRaises(ValueError):
@@ -201,9 +247,15 @@ class VaCTests(unittest.TestCase):
 
     def test_raw_evidence(self) -> None:
         """普通设备回执单独无法通过真实测试，其他角色不能借用 VaC。"""
-        output = dict(result="pass", description="真实测试", artifacts=[], summary="关闭",
-                      uncovered=[], uncertainty=None, evidence=[dict(criterion_id="AC-2", expected="关闭",
-                                                                    observed="关闭", references=["id"])])
+        output = dict(
+            result="pass",
+            description="真实测试",
+            artifacts=[],
+            summary="关闭",
+            uncovered=[],
+            uncertainty=None,
+            evidence=[dict(criterion_id="AC-2", expected="关闭", observed="关闭", references=["id"])],
+        )
         for tool, role in [("device_ui_tree", "real_test"), ("vac_device", "custom"), ("vac_device", "coding_test")]:
             with self.assertRaises(ValueError):
                 validate(output, {"AC-2"}, {"id": dict(tool=tool, success=True)}, role)

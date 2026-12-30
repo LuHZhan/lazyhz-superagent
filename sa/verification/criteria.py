@@ -24,9 +24,18 @@ class CriteriaDraft:
         Returns:
             供模型提交完整验收清单的单个工具定义。
         """
-        return [definition("prepare_criteria", "一次提交全部验收条件，取得序号和 VaC 能力索引",
-                           criteria={"type": "array", "minItems": 2, "maxItems": 5,
-                                     "items": {"type": "string", "minLength": 1, "maxLength": 2000}})]
+        return [
+            definition(
+                "prepare_criteria",
+                "一次提交全部验收条件，取得序号和 VaC 能力索引",
+                criteria={
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 5,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 2000},
+                },
+            )
+        ]
 
     def call(self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
         """首次调用固定原文，重复读取须保持相同内容与顺序。
@@ -43,17 +52,25 @@ class CriteriaDraft:
         Raises:
             ValueError: 工具参数无效或尝试改写原文。
         """
-        check(name == "prepare_criteria" and isinstance(arguments, dict) and set(arguments) == {"criteria"},
-              "生成草稿只能提交验收条件")
+        check(
+            name == "prepare_criteria" and isinstance(arguments, dict) and set(arguments) == {"criteria"},
+            "生成草稿只能提交验收条件",
+        )
         items = arguments["criteria"]
-        check(isinstance(items, list) and 2 <= len(items) <= 5
-              and all(nonempty(text) and len(text) <= 2000 for text in items), "请提交 2–5 条有效验收条件")
+        check(
+            isinstance(items, list)
+            and 2 <= len(items) <= 5
+            and all(nonempty(text) and len(text) <= 2000 for text in items),
+            "请提交 2–5 条有效验收条件",
+        )
         descriptions = tuple(text.strip() for text in items)
         check(len(set(descriptions)) == len(descriptions), "验收条件不能重复")
         check(not self.descriptions or self.descriptions == descriptions, "标注阶段不能修改验收原文")
         self.descriptions = descriptions
-        return {"criteria": [{"index": i, "description": text} for i, text in enumerate(descriptions, 1)],
-                "vac_index": read_capability("index")}
+        return {
+            "criteria": [{"index": i, "description": text} for i, text in enumerate(descriptions, 1)],
+            "vac_index": read_capability("index"),
+        }
 
     def annotated_items(self, text: str) -> list[CriterionDraft]:
         """按临时序号合并标注，原文和顺序只取自读取索引前的提交。
@@ -79,5 +96,6 @@ class CriteriaDraft:
             index = item["index"]
             check(type(index) is int and 1 <= index <= len(items) and index not in guidance, "验收标注序号无效或重复")
             guidance[index] = validate_guidance({"methods": item["methods"], "gap": item["gap"]})
-        return [{"description": description, "guidance": guidance[i]}
-                for i, description in enumerate(self.descriptions, 1)]
+        return [
+            {"description": description, "guidance": guidance[i]} for i, description in enumerate(self.descriptions, 1)
+        ]

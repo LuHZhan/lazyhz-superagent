@@ -79,8 +79,9 @@ class _Pipe(socketserver.BaseRequestHandler):
         with server.lock:
             if server.stopped:
                 return
-            proc = subprocess.Popen(server.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(
+                server.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
             server.pending.add(proc)
 
         def upload() -> None:
@@ -153,7 +154,11 @@ def _ready(port: int) -> bool:
 
 @contextlib.contextmanager
 def serve(
-    executor: DockerExecutor, owner: str, runtime: DeviceRuntime, source: Path, marker: str,
+    executor: DockerExecutor,
+    owner: str,
+    runtime: DeviceRuntime,
+    source: Path,
+    marker: str,
     check_active: Callable[[], None],
 ) -> Iterator[tuple[str, int]]:
     """启动任务独占的 Metro，外层设备会话按归属回收容器。
@@ -183,11 +188,31 @@ def serve(
     port = runtime["port"]
     # Expo CLI 的 --offline 与 --localhost 互斥，使用环境变量让离线模式仍可仅监听回环地址。
     # Node 在 Linux 中可能优先绑定 ::1，保持与容器内转发目标 127.0.0.1 一致。
-    command = ["exec", "--detach", "--workdir", "/tmp/app", "--env", "CI=1", "--env", "EXPO_NO_TELEMETRY=1",
-               "--env", "EXPO_OFFLINE=1",
-               "--env", f"EXPO_PACKAGER_PROXY_URL=http://127.0.0.1:{port}", container,
-               "node", "--dns-result-order=ipv4first", "node_modules/expo/bin/cli", "start", "--dev-client", "--localhost",
-               "--port", str(port), "--max-workers", "2"]
+    command = [
+        "exec",
+        "--detach",
+        "--workdir",
+        "/tmp/app",
+        "--env",
+        "CI=1",
+        "--env",
+        "EXPO_NO_TELEMETRY=1",
+        "--env",
+        "EXPO_OFFLINE=1",
+        "--env",
+        f"EXPO_PACKAGER_PROXY_URL=http://127.0.0.1:{port}",
+        container,
+        "node",
+        "--dns-result-order=ipv4first",
+        "node_modules/expo/bin/cli",
+        "start",
+        "--dev-client",
+        "--localhost",
+        "--port",
+        str(port),
+        "--max-workers",
+        "2",
+    ]
     check_active()
     executor._check(executor._run(command), "启动离线 Expo Metro")
     bridge = _Bridge(executor.docker_bin, container, port)

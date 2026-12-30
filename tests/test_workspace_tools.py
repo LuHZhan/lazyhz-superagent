@@ -26,11 +26,16 @@ class WorkspaceToolValidationTest(unittest.TestCase):
         definition = next(tool for tool in tools.definitions(task) if tool["name"] == "workspace_exec")
         self.assertIn("单位为秒，允许 1–300，默认 60", definition["description"])
         for timeout in (0, 10000):
-            with self.subTest(timeout=timeout), self.assertRaisesRegex(
-                ValueError, f"timeout.*实际值 {timeout} 秒.*允许范围 1–300 秒",
+            with (
+                self.subTest(timeout=timeout),
+                self.assertRaisesRegex(
+                    ValueError,
+                    f"timeout.*实际值 {timeout} 秒.*允许范围 1–300 秒",
+                ),
             ):
                 tools.call(
-                    task, "workspace_exec",
+                    task,
+                    "workspace_exec",
                     {"repository_id": "web", "argv": ["rg", "-n", "Chapter Details", "."], "timeout": timeout},
                     "invalid-timeout",
                 )
@@ -60,7 +65,12 @@ class WorkspaceToolsTest(unittest.TestCase):
         permission_worker = DemoWorkerRuntime()
         self.worker.interpret_permissions.side_effect = permission_worker.interpret_permissions
         self.worker.read_permissions.side_effect = permission_worker.read_permissions
-        self.service = TaskService(self.store, self.router, Workers(lambda identity, tools: Mock(wraps=self.worker)), RepositoryCatalog({"project": repos}))
+        self.service = TaskService(
+            self.store,
+            self.router,
+            Workers(lambda identity, tools: Mock(wraps=self.worker)),
+            RepositoryCatalog({"project": repos}),
+        )
         self.service.workspaces.source_projects["coding:team/project"] = "project"
         self.service.workspaces.clone_root = self.root / "workspaces"
         self.executor = Mock()
@@ -77,11 +87,16 @@ class WorkspaceToolsTest(unittest.TestCase):
     def request(self, repo, access="write"):
         def respond(task, text, session, save):
             try:
-                self.tools.call(task, "workspace_request", {"repository_id": repo, "access": access,
-                                                          "reason": "需要检查相关逻辑"}, "request-" + repo + access)
+                self.tools.call(
+                    task,
+                    "workspace_request",
+                    {"repository_id": repo, "access": access, "reason": "需要检查相关逻辑"},
+                    "request-" + repo + access,
+                )
             except WorkerToolDeferred as deferred:
                 return deferred.output
             return WorkerOutput("result", "已就绪")
+
         self.worker.run_turn.side_effect = respond
         run = self.service.claim(True)
         self.assertIsNotNone(run)
@@ -113,7 +128,9 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.assertTrue(all(r["workspaceKind"] == "clone" for r in entries))
         self.assertTrue(all(Path(r["worktreePath"], ".git").is_dir() for r in entries))
         run = self.claim_tools()
-        response = self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-V"]}, "exec-1")
+        response = self.tools.call(
+            run.task, "workspace_exec", {"repository_id": "web", "argv": ["python3", "-V"]}, "exec-1"
+        )
         self.assertEqual(response["result"]["exitCode"], 0)
         self.assertEqual(self.executor.execute.call_args.kwargs["timeout"], 60)
         mounts = self.executor.execute.call_args.args[2]
@@ -130,7 +147,12 @@ class WorkspaceToolsTest(unittest.TestCase):
         run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "read")
         with self.assertRaisesRegex(ValueError, "读取权限"):
-            self.tools.call(run.task, "workspace_apply_patch", {"repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after"}, "patch")
+            self.tools.call(
+                run.task,
+                "workspace_apply_patch",
+                {"repository_id": "api", "path": "app.txt", "old_text": "before", "new_text": "after"},
+                "patch",
+            )
         # Return this test's current Turn to the queue, then exercise the normal deferred publish path.
         with self.store.transaction() as db:
             db.execute("UPDATE tasks SET status='queued',run_id=NULL")
@@ -145,7 +167,9 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.service.apply_repository_decision(task["id"], question, "deny")
         run = self.claim_tools()
         self.tools.call(run.task, "workspace_read", {"repository_id": "api", "path": "app.txt"}, "after-deny")
-        result = self.tools.call(run.task, "workspace_request", {"repository_id": "api", "access": "write", "reason": "再申请"}, "again")
+        result = self.tools.call(
+            run.task, "workspace_request", {"repository_id": "api", "access": "write", "reason": "再申请"}, "again"
+        )
         self.assertEqual(result["status"], "denied")
         self.assertEqual(len([m for m in self.store.tasks()[0]["messages"] if "是否允许" in m["text"]]), 1)
 
@@ -155,8 +179,12 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.prepare()
         run = self.claim_tools()
         with self.assertRaisesRegex(ValueError, "未登记"):
-            self.tools.call(run.task, "workspace_request", {"repository_id": "unknown", "access": "read", "reason": "x"}, "a")
-        result = self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["ls"], "cwd": "C:/Users"}, "b")
+            self.tools.call(
+                run.task, "workspace_request", {"repository_id": "unknown", "access": "read", "reason": "x"}, "a"
+            )
+        result = self.tools.call(
+            run.task, "workspace_exec", {"repository_id": "web", "argv": ["ls"], "cwd": "C:/Users"}, "b"
+        )
         self.assertEqual(result["status"], "failed")
         self.executor.execute.assert_not_called()
         with self.assertRaisesRegex(ValueError, "Turn 已结束"):
@@ -168,13 +196,19 @@ class WorkspaceToolsTest(unittest.TestCase):
         self.prepare()
         run = self.claim_tools()
         entered, stopped = threading.Event(), threading.Event()
+
         def execute(*args, **kwargs):
             entered.set()
             self.assertTrue(stopped.wait(5))
             return {"status": "cancelled", "exitCode": 137, "stdout": ""}
+
         self.executor.execute.side_effect = execute
         self.executor.stop_task.side_effect = lambda _: stopped.set()
-        thread = threading.Thread(target=lambda: self.tools.call(run.task, "workspace_exec", {"repository_id": "web", "argv": ["sleep", "10"]}, "slow"))
+        thread = threading.Thread(
+            target=lambda: self.tools.call(
+                run.task, "workspace_exec", {"repository_id": "web", "argv": ["sleep", "10"]}, "slow"
+            )
+        )
         thread.start()
         self.assertTrue(entered.wait(5))
         with self.store.transaction() as db:
@@ -216,7 +250,12 @@ class WorkspaceToolsTest(unittest.TestCase):
             db.execute("UPDATE tasks SET session_id='native'")
             db.execute("UPDATE events SET native_session='native',native_turn='turn-1' WHERE run_id=?", (run.id,))
         with self.assertRaises(WorkerToolDeferred):
-            self.tools.call(run.task, "workspace_request", {"repository_id": "web", "access": "write", "reason": "需修复前端"}, "deferred")
+            self.tools.call(
+                run.task,
+                "workspace_request",
+                {"repository_id": "web", "access": "write", "reason": "需修复前端"},
+                "deferred",
+            )
         self.store.close()
         reopened = Store(self.root / "state")
         try:

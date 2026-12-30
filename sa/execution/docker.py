@@ -222,8 +222,9 @@ class DockerExecutor:
         finally:
             stream.close()
 
-    def _run(self, args: list[str], *, input_text: str | None = None,
-             timeout: int = 30, output_limit: int = 131072) -> CommandResult:
+    def _run(
+        self, args: list[str], *, input_text: str | None = None, timeout: int = 30, output_limit: int = 131072
+    ) -> CommandResult:
         """运行 Docker CLI，独立读写管道以限制输出并处理超时。
 
         Args:
@@ -238,13 +239,32 @@ class DockerExecutor:
         Raises:
             BackendError: 无法启动 Docker CLI。
         """
-        keys = ("PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA",
-                "LOCALAPPDATA", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "LANG")
+        keys = (
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_CONFIG",
+            "LANG",
+        )
         env = {key: os.environ[key] for key in keys if key in os.environ}
         try:
-            proc = subprocess.Popen([self.docker_bin, *args], stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False, env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            proc = subprocess.Popen(
+                [self.docker_bin, *args],
+                stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                shell=False,
+                env=env,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
         except OSError as error:
             raise BackendError("无法启动 Docker CLI，请检查 Docker Desktop 和执行文件配置") from error
         buffers = [bytearray(), bytearray()]
@@ -272,8 +292,13 @@ class DockerExecutor:
             reader.join(timeout=5)
         if writer:
             writer.join(timeout=2)
-        return CommandResult(proc.returncode, buffers[0].decode("utf-8", "replace"),
-                             buffers[1].decode("utf-8", "replace"), timed_out, truncated.is_set())
+        return CommandResult(
+            proc.returncode,
+            buffers[0].decode("utf-8", "replace"),
+            buffers[1].decode("utf-8", "replace"),
+            timed_out,
+            truncated.is_set(),
+        )
 
     @staticmethod
     def _check(result: CommandResult, operation: str) -> str:
@@ -330,8 +355,14 @@ class DockerExecutor:
                 raise ValueError("Docker 工作区路径包含不支持的字符")
             if any(_paths_overlap(source, Path(entry["source"])) for entry in checked):
                 raise ValueError("仓库挂载路径不能相同或嵌套")
-            checked.append({"repositoryId": mount.repository_id, "source": str(source),
-                            "target": "/workspace/" + mount.repository_id, "access": mount.access})
+            checked.append(
+                {
+                    "repositoryId": mount.repository_id,
+                    "source": str(source),
+                    "target": "/workspace/" + mount.repository_id,
+                    "access": mount.access,
+                }
+            )
         checked.sort(key=lambda m: m["repositoryId"])
         masked = {mount.repository_id for mount in mounts if mount.hide_git}
         if not masked:
@@ -364,12 +395,14 @@ class DockerExecutor:
             if entry["repositoryId"] not in masked:
                 continue
             for alias in _git_names():
-                bindings.append({
-                    "repositoryId": entry["repositoryId"],
-                    "source": str(mask),
-                    "target": f"{entry['target']}/{alias}",
-                    "access": "read",
-                })
+                bindings.append(
+                    {
+                        "repositoryId": entry["repositoryId"],
+                        "source": str(mask),
+                        "target": f"{entry['target']}/{alias}",
+                        "access": "read",
+                    }
+                )
         return bindings
 
     def _inspect(self, reference: str) -> _ContainerInfo | None:
@@ -399,9 +432,14 @@ class DockerExecutor:
 
     def _owned(self, data: _ContainerInfo, task_id: str, environment_id: str) -> bool:
         labels = data.get("Config", {}).get("Labels") or {}
-        return all(labels.get(key) == value for key, value in {
-            "io.lazyhz.sa.owner": self._owner, "io.lazyhz.sa.task": task_id,
-            "io.lazyhz.sa.environment": environment_id}.items())
+        return all(
+            labels.get(key) == value
+            for key, value in {
+                "io.lazyhz.sa.owner": self._owner,
+                "io.lazyhz.sa.task": task_id,
+                "io.lazyhz.sa.environment": environment_id,
+            }.items()
+        )
 
     @staticmethod
     def _source_equal(actual: str, expected: str) -> bool:
@@ -410,8 +448,11 @@ class DockerExecutor:
         expected = expected.replace("\\", "/").rstrip("/")
         if re.match(r"^[A-Za-z]:/", expected):
             drive, tail = expected[0].lower(), expected[2:]
-            options = [expected.lower(), f"/run/desktop/mnt/host/{drive}{tail}".lower(),
-                       f"/host_mnt/{drive}{tail}".lower()]
+            options = [
+                expected.lower(),
+                f"/run/desktop/mnt/host/{drive}{tail}".lower(),
+                f"/host_mnt/{drive}{tail}".lower(),
+            ]
             return actual.lower() in options
         return actual == expected
 
@@ -439,9 +480,12 @@ class DockerExecutor:
         if not self._has_expected_isolation(host):
             return False
         memory_bytes = profile["memory_mb"] * 1024 * 1024
-        if (host.get("NanoCpus") != int(profile["cpus"] * 1_000_000_000)
-                or host.get("Memory") != memory_bytes or host.get("MemorySwap") != memory_bytes
-                or host.get("PidsLimit") != profile["pids_limit"]):
+        if (
+            host.get("NanoCpus") != int(profile["cpus"] * 1_000_000_000)
+            or host.get("Memory") != memory_bytes
+            or host.get("MemorySwap") != memory_bytes
+            or host.get("PidsLimit") != profile["pids_limit"]
+        ):
             return False
 
         tmpfs = host.get("Tmpfs") or {}
@@ -459,12 +503,19 @@ class DockerExecutor:
         Returns:
             隔离设置符合创建要求时返回 True。
         """
-        if (host.get("ReadonlyRootfs") is not True or host.get("Privileged") is True
-                or host.get("NetworkMode") != "none" or host.get("PidMode", "")
-                or host.get("IpcMode") not in ("private", "")):
+        if (
+            host.get("ReadonlyRootfs") is not True
+            or host.get("Privileged") is True
+            or host.get("NetworkMode") != "none"
+            or host.get("PidMode", "")
+            or host.get("IpcMode") not in ("private", "")
+        ):
             return False
-        if (host.get("Init") is not True or host.get("CapAdd")
-                or {str(cap).upper() for cap in host.get("CapDrop") or []} != {"ALL"}):
+        if (
+            host.get("Init") is not True
+            or host.get("CapAdd")
+            or {str(cap).upper() for cap in host.get("CapDrop") or []} != {"ALL"}
+        ):
             return False
         options = host.get("SecurityOpt") or []
         allowed = ("no-new-privileges", "no-new-privileges:true")
@@ -492,8 +543,11 @@ class DockerExecutor:
             if len(choices) != 1:
                 return False
             mount = choices[0]
-            if (mount.get("Type") != "bind" or not self._source_equal(mount.get("Source", ""), expected["source"])
-                    or mount.get("RW") != (expected["access"] == "write")):
+            if (
+                mount.get("Type") != "bind"
+                or not self._source_equal(mount.get("Source", ""), expected["source"])
+                or mount.get("RW") != (expected["access"] == "write")
+            ):
                 return False
         return True
 
@@ -550,17 +604,52 @@ class DockerExecutor:
             不含 Docker 可执行文件的参数列表。
         """
         profile = spec["profile"]
-        args = ["container", "create", "--name", name, "--pull", "never", "--read-only", "--init",
-                "--network", "none", "--ipc", "private", "--user", environment.user,
-                "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--cpus", str(environment.cpus), "--memory", str(environment.memory_mb * 1024 * 1024),
-                "--memory-swap", str(environment.memory_mb * 1024 * 1024), "--pids-limit", str(environment.pids_limit),
-                "--tmpfs", "/tmp:" + self._tmpfs(profile), "--workdir", "/tmp",
-                "--env", "HOME=/tmp", "--env", "TMPDIR=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
-                "--label", "io.lazyhz.sa.owner=" + self._owner,
-                "--label", "io.lazyhz.sa.task=" + spec["taskId"],
-                "--label", "io.lazyhz.sa.environment=" + spec["environmentId"],
-                "--label", "io.lazyhz.sa.spec=" + spec["fingerprint"]]
+        args = [
+            "container",
+            "create",
+            "--name",
+            name,
+            "--pull",
+            "never",
+            "--read-only",
+            "--init",
+            "--network",
+            "none",
+            "--ipc",
+            "private",
+            "--user",
+            environment.user,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--cpus",
+            str(environment.cpus),
+            "--memory",
+            str(environment.memory_mb * 1024 * 1024),
+            "--memory-swap",
+            str(environment.memory_mb * 1024 * 1024),
+            "--pids-limit",
+            str(environment.pids_limit),
+            "--tmpfs",
+            "/tmp:" + self._tmpfs(profile),
+            "--workdir",
+            "/tmp",
+            "--env",
+            "HOME=/tmp",
+            "--env",
+            "TMPDIR=/tmp",
+            "--env",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "--label",
+            "io.lazyhz.sa.owner=" + self._owner,
+            "--label",
+            "io.lazyhz.sa.task=" + spec["taskId"],
+            "--label",
+            "io.lazyhz.sa.environment=" + spec["environmentId"],
+            "--label",
+            "io.lazyhz.sa.spec=" + spec["fingerprint"],
+        ]
         for mount in spec["mounts"]:
             value = f"type=bind,source={mount['source']},target={mount['target']}"
             if mount["access"] == "read":
@@ -586,8 +675,13 @@ class DockerExecutor:
         environment = self.catalog.get(environment_id)
         checked = self._mounts(mounts)
         image_id = self.image_id(environment.image)
-        settings = {"taskId": task_id, "environmentId": environment_id, "imageId": image_id,
-                    "profile": asdict(environment), "mounts": checked}
+        settings = {
+            "taskId": task_id,
+            "environmentId": environment_id,
+            "imageId": image_id,
+            "profile": asdict(environment),
+            "mounts": checked,
+        }
         fingerprint = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
         spec = _ContainerSpec(**settings, fingerprint=fingerprint)
         manifest_path = self._manifest_path(task_id, environment_id)
@@ -619,8 +713,9 @@ class DockerExecutor:
         temporary.replace(manifest_path)
         return info["Id"], environment
 
-    def _verify_git_masks(self, container: str, environment: Environment, task_id: str,
-                          mounts: list[WorkspaceMount]) -> None:
+    def _verify_git_masks(
+        self, container: str, environment: Environment, task_id: str, mounts: list[WorkspaceMount]
+    ) -> None:
         """从容器内检查工作树管理入口是否已被遮蔽，无法确认时移除容器。
 
         Args:
@@ -651,8 +746,10 @@ for root in roots:
             if name == '.git':
                 raise SystemExit(1)
 """
-        result = self._run(["container", "exec", container, environment.python, "-I", "-c",
-                            check, json.dumps([roots, names])], timeout=15)
+        result = self._run(
+            ["container", "exec", container, environment.python, "-I", "-c", check, json.dumps([roots, names])],
+            timeout=15,
+        )
         if result.code or result.timed_out:
             self._remove(container, task_id, environment.id)
             raise BackendError("Docker 未能隔离 worktree 的 Git 管理入口，任务容器已停止")
@@ -677,8 +774,12 @@ for root in roots:
             if self._closed or self._epochs.get(task_id, 0) != epoch:
                 self._remove(container, task_id, environment_id)
                 raise BackendError("Task 环境已停止")
-            return {"status": "ready", "containerId": container, "environmentId": environment.id,
-                    "paths": {m.repository_id: "/workspace/" + m.repository_id for m in mounts}}
+            return {
+                "status": "ready",
+                "containerId": container,
+                "environmentId": environment.id,
+                "paths": {m.repository_id: "/workspace/" + m.repository_id for m in mounts},
+            }
 
     @staticmethod
     def _cwd(value: str, mounts: list[WorkspaceMount]) -> str:
@@ -687,13 +788,26 @@ for root in roots:
         path = PurePosixPath(value)
         if not path.is_absolute() or ".." in path.parts:
             raise ValueError("执行目录不能越出工作区")
-        if value != "/tmp" and not any(path == PurePosixPath("/workspace", m.repository_id)
-                or PurePosixPath("/workspace", m.repository_id) in path.parents for m in mounts):
+        if value != "/tmp" and not any(
+            path == PurePosixPath("/workspace", m.repository_id)
+            or PurePosixPath("/workspace", m.repository_id) in path.parents
+            for m in mounts
+        ):
             raise ValueError("执行目录不属于获准仓库")
         return str(path)
 
-    def execute(self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], argv: list[str],
-                *, cwd: str, timeout: int = 60, _input: str | None = None, report: bool = False) -> ExecutionResult:
+    def execute(
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        argv: list[str],
+        *,
+        cwd: str,
+        timeout: int = 60,
+        _input: str | None = None,
+        report: bool = False,
+    ) -> ExecutionResult:
         """在任务锁内核对容器与挂载后执行命令，区分超时、取消和进程失败。
 
         Args:
@@ -713,9 +827,14 @@ for root in roots:
             ValueError: 参数、路径、超时或挂载无效。
             BackendError: 环境已停止或容器无法使用。
         """
-        if (not isinstance(argv, list) or not argv or len(argv) > 128 or any(
-                not isinstance(a, str) or "\x00" in a or len(a) > 100000 for a in argv)
-                or not argv[0] or sum(len(a) for a in argv) > 150000):
+        if (
+            not isinstance(argv, list)
+            or not argv
+            or len(argv) > 128
+            or any(not isinstance(a, str) or "\x00" in a or len(a) > 100000 for a in argv)
+            or not argv[0]
+            or sum(len(a) for a in argv) > 150000
+        ):
             raise ValueError("命令需要有效参数数组")
         if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
             raise ValueError("超时需要正整数秒")
@@ -731,8 +850,12 @@ for root in roots:
                 args.append("--interactive")
             args.extend(("--workdir", cwd, container, *argv))
             start = time.monotonic()
-            result = self._run(args, input_text=_input, timeout=min(timeout, environment.timeout_seconds),
-                               **({"output_limit": 16 * 1024 * 1024} if report else {}))
+            result = self._run(
+                args,
+                input_text=_input,
+                timeout=min(timeout, environment.timeout_seconds),
+                **({"output_limit": 16 * 1024 * 1024} if report else {}),
+            )
             if result.timed_out:
                 self._remove(container, task_id, environment_id)
                 status = "timed_out"
@@ -740,13 +863,24 @@ for root in roots:
                 status = "cancelled"
             else:
                 status = "completed" if result.code == 0 else "failed"
-            return {"status": status, "exitCode": None if result.timed_out else result.code,
-                    "stdout": result.stdout, "stderr": result.stderr, "truncated": result.truncated,
-                    "durationSeconds": round(time.monotonic() - start, 3), "containerId": container}
+            return {
+                "status": status,
+                "exitCode": None if result.timed_out else result.code,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "truncated": result.truncated,
+                "durationSeconds": round(time.monotonic() - start, 3),
+                "containerId": container,
+            }
 
     def _file(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
-        path: str, operation: dict[str, str | int],
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
+        path: str,
+        operation: dict[str, str | int],
     ) -> dict[str, object]:
         """在指定挂载内执行固定的文件程序，调用参数通过标准输入传入。
 
@@ -780,10 +914,15 @@ for root in roots:
             if selected[0].access != "read":
                 raise ValueError("源码检索仅使用受测提交的只读导出")
             program = Path(__file__).with_name("source_search.py").read_text(encoding="utf-8")
-        response = self.execute(task_id, environment_id, mounts, [environment.python, "-I", "-c", program],
-                                cwd="/workspace/" + repository_id,
-                                timeout=90 if operation["op"] == "search" or operation.get("snapshot") else 30,
-                                _input=json.dumps(data, ensure_ascii=False))
+        response = self.execute(
+            task_id,
+            environment_id,
+            mounts,
+            [environment.python, "-I", "-c", program],
+            cwd="/workspace/" + repository_id,
+            timeout=90 if operation["op"] == "search" or operation.get("snapshot") else 30,
+            _input=json.dumps(data, ensure_ascii=False),
+        )
         if operation.get("snapshot") and response["status"] == "timed_out":
             raise ValueError("只读搜索超时，请使用 path_filter 缩小文件范围")
         if response["status"] in ("timed_out", "cancelled") or response["truncated"]:
@@ -799,8 +938,14 @@ for root in roots:
         return dict(result["result"], containerId=response["containerId"])
 
     def read_file(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
-        path: str, offset: int = 0, limit: int = 12000,
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
+        path: str,
+        offset: int = 0,
+        limit: int = 12000,
     ) -> dict[str, object]:
         """在授权仓库内按字符分页读取 UTF-8 文本。
 
@@ -820,15 +965,29 @@ for root in roots:
             ValueError: 范围、路径或文件无效。
             BackendError: 容器未返回有效回执。
         """
-        if (isinstance(offset, bool) or not isinstance(offset, int) or offset < 0
-                or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 24000):
+        if (
+            isinstance(offset, bool)
+            or not isinstance(offset, int)
+            or offset < 0
+            or isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= 24000
+        ):
             raise ValueError("文件读取范围无效，每次最多读取 24000 字符")
-        return self._file(task_id, environment_id, mounts, repository_id, path,
-                          {"op": "read", "offset": offset, "limit": limit})
+        return self._file(
+            task_id, environment_id, mounts, repository_id, path, {"op": "read", "offset": offset, "limit": limit}
+        )
 
     def search_source(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
-        query: str, path_filter: str, *, frozen: bool = False,
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
+        query: str,
+        path_filter: str,
+        *,
+        frozen: bool = False,
     ) -> dict[str, object]:
         """在只读容器内搜索项目符号或标识，调用方不能指定命令。
 
@@ -851,19 +1010,35 @@ for root in roots:
         return self._file(task_id, environment_id, mounts, repository_id, ".", operation)
 
     def explore_source(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
-        path_filter: str, offset: int, path: str,
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
+        path_filter: str,
+        offset: int,
+        path: str,
     ) -> dict:
         """由固定容器程序分页列出仓库文件或读取代码行。"""
         validate_query("files", path_filter)
         if type(offset) is not int or not 0 <= offset <= 2**31 or not isinstance(path, str) or len(path) > 1024:
             raise ValueError("源码路径或偏移无效")
-        return self._file(task_id, environment_id, mounts, repository_id, ".",
-                          {"op": "explore", "snapshot": task_id, "source_path": path,
-                           "path_filter": path_filter, "offset": offset})
+        return self._file(
+            task_id,
+            environment_id,
+            mounts,
+            repository_id,
+            ".",
+            {"op": "explore", "snapshot": task_id, "source_path": path, "path_filter": path_filter, "offset": offset},
+        )
 
     def source_context(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str, location: dict,
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
+        location: dict,
     ) -> dict:
         """在只读容器内核对文件摘要并读取一个证据点附近的源码。
 
@@ -877,11 +1052,14 @@ for root in roots:
         Returns:
             可分配新证据编号的源码行和截断标志。
         """
-        return self._file(task_id, environment_id, mounts, repository_id, ".",
-                          {"op": "context", "location": location})
+        return self._file(task_id, environment_id, mounts, repository_id, ".", {"op": "context", "location": location})
 
     def source_digests(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
         paths: list[str],
     ) -> dict[str, str]:
         """复核历史本体依赖的文件，无需将整份源码交给模型。
@@ -896,14 +1074,19 @@ for root in roots:
         Returns:
             本次仍能读取的文件摘要。
         """
-        result = self._file(task_id, environment_id, mounts, repository_id, ".",
-                            {"op": "digests", "paths": paths})
+        result = self._file(task_id, environment_id, mounts, repository_id, ".", {"op": "digests", "paths": paths})
         result.pop("containerId", None)
         return result
 
     def apply_patch(
-        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
-        path: str, old_text: str, new_text: str,
+        self,
+        task_id: str,
+        environment_id: str,
+        mounts: list[WorkspaceMount],
+        repository_id: str,
+        path: str,
+        old_text: str,
+        new_text: str,
     ) -> dict[str, object]:
         """核对写权限后在容器内新建文件或替换唯一匹配的原文。
 
@@ -923,12 +1106,16 @@ for root in roots:
             ValueError: 缺少写权限、文本超限或文件程序拒绝修改。
             BackendError: 无法核对容器执行结果。
         """
-        if (not isinstance(old_text, str) or not isinstance(new_text, str)
-                or len(old_text.encode("utf-8")) > 1024 * 1024
-                or len(new_text.encode("utf-8")) > 1024 * 1024):
+        if (
+            not isinstance(old_text, str)
+            or not isinstance(new_text, str)
+            or len(old_text.encode("utf-8")) > 1024 * 1024
+            or len(new_text.encode("utf-8")) > 1024 * 1024
+        ):
             raise ValueError("替换文本必须是各不超过 1 MiB 的 UTF-8 文本")
-        return self._file(task_id, environment_id, mounts, repository_id, path,
-                          {"op": "patch", "old": old_text, "new": new_text})
+        return self._file(
+            task_id, environment_id, mounts, repository_id, path, {"op": "patch", "old": old_text, "new": new_text}
+        )
 
     def stop_task(self, task_id: str) -> StopResult:
         """先推进任务取消版本，再清理经归属核对的容器。

@@ -16,8 +16,14 @@ from sa.workers.worker import Workers
 
 
 def issue(code, assignee=7, status=1):
-    return {"Code": code, "IssueStatusId": status, "AssigneeId": assignee,
-            "Name": f"BUG {code}", "Description": "重新载入后退出", "Labels": []}
+    return {
+        "Code": code,
+        "IssueStatusId": status,
+        "AssigneeId": assignee,
+        "Name": f"BUG {code}",
+        "Description": "重新载入后退出",
+        "Labels": [],
+    }
 
 
 def comment(identifier, created, text, author=7):
@@ -29,8 +35,9 @@ class CodingTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
-        self.config = CodingConfig("https://example.coding.net/open-api", "novel", "7",
-                                   frozenset({"7", "8"}), frozenset({"3"}), "local-test")
+        self.config = CodingConfig(
+            "https://example.coding.net/open-api", "novel", "7", frozenset({"7", "8"}), frozenset({"3"}), "local-test"
+        )
         self.open_source()
 
     def open_source(self):
@@ -54,6 +61,7 @@ class CodingTests(unittest.TestCase):
             self.assertEqual(action, "DescribeIssueCommentList")
             self.assertEqual(type(params["IssueCode"]), int)
             return {"CommentList": comments[params["IssueCode"]]}
+
         with patch.object(self.source, "_call", side_effect=call) as request:
             self.source.poll()
         return request
@@ -63,12 +71,15 @@ class CodingTests(unittest.TestCase):
         now = int(since * 1000) + 5000
         pages = [[issue(11)], [issue(12, 8), issue(13, 9)]]
         comments = {
-            11: [comment(3, now, "@SA 排查新指令"), comment(2, now, "@SA 别人的要求", 8),
-                 comment(1, now-6000, "@SA 历史指令")],
+            11: [
+                comment(3, now, "@SA 排查新指令"),
+                comment(2, now, "@SA 别人的要求", 8),
+                comment(1, now - 6000, "@SA 历史指令"),
+            ],
             12: [comment(4, now, "普通文字提及 @SA"), comment(5, now, "@SAC 旧口令")],
         }
         self.scan(pages, comments)
-        first, = self.service.list_tasks()
+        (first,) = self.service.list_tasks()
         self.assertEqual((first["issue"], first["instruction"]), ("11", "排查新指令"))
         self.store.close()
         self.open_source()
@@ -87,8 +98,10 @@ class CodingTests(unittest.TestCase):
 
     def test_closed_and_reassigned_issue(self):
         since = self.store.listening_since(self.config.source_instance)
-        comments = {11: [comment(1, int(since * 1000) + 3000, "@SA 排查关闭的单")],
-                    12: [comment(2, int(since * 1000) + 3000, "@SA 排查开放的单")]}
+        comments = {
+            11: [comment(1, int(since * 1000) + 3000, "@SA 排查关闭的单")],
+            12: [comment(2, int(since * 1000) + 3000, "@SA 排查开放的单")],
+        }
         self.scan([[issue(11, status=3), issue(12)]], comments)
         changed = {"Code": 12, "Assignee": {"Id": 9}, "IssueStatusId": 1}
         self.scan([[issue(11, status=3)]], comments, details={12: changed})
@@ -102,10 +115,13 @@ class CodingTests(unittest.TestCase):
         now = int(self.store.listening_since(self.config.source_instance) * 1000) + 5000
         self.scan([[issue(12)]], {12: [comment(1, now, "@SA 排查")]})
         status = self.service.list_tasks()[0]["status"]
-        for invalid in (RuntimeError("CODING DescribeIssue HTTP 404"),
-                        RuntimeError("CODING DescribeIssue HTTP 403"),
-                        {"Code": 13, "IssueStatusId": 1, "Assignee": None},
-                        {"Code": 12, "IssueStatusId": 1}, {"Code": 12, "IssueStatusId": 1, "Assignee": {}}):
+        for invalid in (
+            RuntimeError("CODING DescribeIssue HTTP 404"),
+            RuntimeError("CODING DescribeIssue HTTP 403"),
+            {"Code": 13, "IssueStatusId": 1, "Assignee": None},
+            {"Code": 12, "IssueStatusId": 1},
+            {"Code": 12, "IssueStatusId": 1, "Assignee": {}},
+        ):
             with self.subTest(invalid=invalid):
                 with self.assertRaises((RuntimeError, ValueError)):
                     self.scan([[]], {}, details={12: invalid})
@@ -115,8 +131,9 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(self.service.list_tasks()[0]["status"], status)
         still_eligible = {"Code": 12, "Assignee": {"Id": 7}, "IssueStatusId": 1}
         request = self.scan([[]], {}, details={12: still_eligible})
-        self.assertEqual([call.args[0] for call in request.call_args_list],
-                         ["DescribeIssueListWithPage", "DescribeIssue"])
+        self.assertEqual(
+            [call.args[0] for call in request.call_args_list], ["DescribeIssueListWithPage", "DescribeIssue"]
+        )
         self.assertEqual(self.service.list_tasks()[0]["status"], status)
         self.scan([[]], {}, details={12: {"Code": 12, "Assignee": None, "IssueStatusId": 1}})
         self.assertTrue(all(task["status"] == "paused" for task in self.service.list_tasks()))
@@ -145,7 +162,7 @@ class CodingTests(unittest.TestCase):
         with patch.object(self.source, "_call", return_value={"Issue": confirmed}) as call:
             task_id = self.source.approve("11", None, "先复现，别修改代码")
             call.assert_called_once_with("DescribeIssue", IssueCode=11)
-        task, = self.store.tasks()
+        (task,) = self.store.tasks()
         self.assertEqual((task["id"], task["issue"], task["instruction"]), (task_id, "11", "先复现，别修改代码"))
         self.assertEqual(self.source.inbox.snapshot(instance, "11")[0]["taskId"], task_id)
 
@@ -159,7 +176,9 @@ class CodingTests(unittest.TestCase):
         connect.assert_called_once_with("example.coding.net", timeout=15)
         method, path, body, headers = connection.request.call_args.args
         self.assertEqual((method, path), ("POST", "/open-api"))
-        self.assertEqual(json.loads(body), {"Action": "DescribeIssueCommentList", "ProjectName": "novel", "IssueCode": 123})
+        self.assertEqual(
+            json.loads(body), {"Action": "DescribeIssueCommentList", "ProjectName": "novel", "IssueCode": 123}
+        )
         self.assertEqual(headers["Authorization"], "token local-test")
         self.assertEqual(payload["CommentList"], [])
         connection.close.assert_called_once()
@@ -178,13 +197,17 @@ class AccountSettingsTests(unittest.TestCase):
         self.project = Path(temp.name)
         self.store = Store(self.project / "state")
         self.addCleanup(self.store.close)
-        self.pipeline = SourcePipeline(TaskService(self.store, DemoRouter(), Workers(lambda identity, tools: DemoWorkerRuntime())))
+        self.pipeline = SourcePipeline(
+            TaskService(self.store, DemoRouter(), Workers(lambda identity, tools: DemoWorkerRuntime()))
+        )
 
     def write_settings(self, author, assignees):
         (self.project / ".env.local").write_text(
             f"CODING_PROJECT=novel\nCODING_AUTHOR_ID={author}\nCODING_ASSIGNEE_IDS={assignees}\n"
             "CODING_ENDPOINT=https://example.coding.net/open-api\nCODING_CLOSED_STATUS_IDS=3\n"
-            "CODING_TOKEN=fixture-personal\n", encoding="utf-8")
+            "CODING_TOKEN=fixture-personal\n",
+            encoding="utf-8",
+        )
 
     def source(self, env=None):
         return CodingSource.from_env(env or {}, self.store, self.pipeline, project_root=self.project)
@@ -194,8 +217,14 @@ class AccountSettingsTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.write_settings("7", value)
                 self.assertEqual(self.source().config.assignees, expected)
-        for author, value in [("7", ""), ("7", "8"), ("7", "7,8,9"), ("", "7"),
-                              ("self@example.org", "self@example.org"), ("7", "7,colleague")]:
+        for author, value in [
+            ("7", ""),
+            ("7", "8"),
+            ("7", "7,8,9"),
+            ("", "7"),
+            ("self@example.org", "self@example.org"),
+            ("7", "7,colleague"),
+        ]:
             with self.subTest(author=author, value=value):
                 self.write_settings(author, value)
                 with self.assertRaises(ValueError):
@@ -203,8 +232,14 @@ class AccountSettingsTests(unittest.TestCase):
 
     def test_nonempty_environment_overrides_file_per_setting(self):
         self.write_settings("7", "7,8")
-        source = self.source({"CODING_AUTHOR_ID": "8", "CODING_ASSIGNEE_IDS": " ",
-                              "CODING_PROJECT": "another-project", "CODING_TOKEN": "process-token"})
+        source = self.source(
+            {
+                "CODING_AUTHOR_ID": "8",
+                "CODING_ASSIGNEE_IDS": " ",
+                "CODING_PROJECT": "another-project",
+                "CODING_TOKEN": "process-token",
+            }
+        )
         self.assertEqual((source.config.project, source.config.author), ("another-project", "8"))
         self.assertEqual(source.config.assignees, {"7", "8"})
         self.assertEqual(source.config.token, "process-token")
@@ -226,10 +261,8 @@ class AccountSettingsTests(unittest.TestCase):
                 return {"Data": {"List": [issue(17, assignee=7)], "TotalPage": 1}}
             self.assertEqual(action, "DescribeIssueCommentList")
             if len(filters) == 1:
-                return {"CommentList": [comment(1, created, "@SA first", 7),
-                                        comment(2, created, "@SA ignore", 8)]}
-            return {"CommentList": [comment(3, created + 1, "@SA ignore", 7),
-                                    comment(4, created + 1, "@SA second", 8)]}
+                return {"CommentList": [comment(1, created, "@SA first", 7), comment(2, created, "@SA ignore", 8)]}
+            return {"CommentList": [comment(3, created + 1, "@SA ignore", 7), comment(4, created + 1, "@SA second", 8)]}
 
         with patch.object(source, "_call", side_effect=platform) as api:
             source.poll()

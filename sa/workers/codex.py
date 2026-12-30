@@ -49,16 +49,36 @@ if TYPE_CHECKING:
 
 
 # 禁用原生执行入口；工作区操作只通过显式注册的 SA 工具。
-DISABLED_FEATURES = ("shell_tool", "unified_exec", "view_image", "image_generation",
-                     "apps", "plugins", "hooks", "multi_agent", "multi_agent_v2",
-                     "browser_use", "computer_use", "code_mode")
+DISABLED_FEATURES = (
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "image_generation",
+    "apps",
+    "plugins",
+    "hooks",
+    "multi_agent",
+    "multi_agent_v2",
+    "browser_use",
+    "computer_use",
+    "code_mode",
+)
 
 
 class CodexWorkerRuntime:
-    def __init__(self, binary: str, home: Path, workspace: Path, tools: WorkerTools | None = None,
-                 *, auth: "SiwcAuth | None" = None, model: str | None = None,
-                 reasoning_effort: str | None = None,
-                 trace: TraceSink | None = None, rollout_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        binary: str,
+        home: Path,
+        workspace: Path,
+        tools: WorkerTools | None = None,
+        *,
+        auth: "SiwcAuth | None" = None,
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        trace: TraceSink | None = None,
+        rollout_root: Path | None = None,
+    ) -> None:
         """创建隔离的登录目录与工作目录，实际进程在执行回合时启动。
 
         Args:
@@ -125,8 +145,13 @@ class CodexWorkerRuntime:
         if isinstance(rpc, StdioSession):
             rpc.trace_bind(self._process.trace, task, "permission_interpreter" if permission else "worker")
             if rpc.trace_rollout_status is not None:
-                trace_emit_safe(self._process.trace, "diagnostic.status", **rpc.trace_scope, source="codex_rollout",
-                          data=rpc.trace_rollout_status)
+                trace_emit_safe(
+                    self._process.trace,
+                    "diagnostic.status",
+                    **rpc.trace_scope,
+                    source="codex_rollout",
+                    data=rpc.trace_rollout_status,
+                )
                 rpc.trace_rollout_status = None
 
     def set_tools(self, tools: WorkerTools | None) -> None:
@@ -149,18 +174,41 @@ class CodexWorkerRuntime:
         Returns:
             传给独立子进程的参数数组，不含访问令牌。
         """
-        args = [self.binary, "app-server", "--listen", "stdio://", "--strict-config",
-                "-c", f'model_provider="{self.provider}"', "-c", 'web_search="disabled"',
-                "-c", "mcp_servers={}", "--enable", "skip_host_skill_discovery"]
+        args = [
+            self.binary,
+            "app-server",
+            "--listen",
+            "stdio://",
+            "--strict-config",
+            "-c",
+            f'model_provider="{self.provider}"',
+            "-c",
+            'web_search="disabled"',
+            "-c",
+            "mcp_servers={}",
+            "--enable",
+            "skip_host_skill_discovery",
+        ]
         if self.auth is not None:
             # 整体替换服务商配置，防止已有设置为本次凭据指定其他 URL、请求头或认证方式。
-            args.extend(("-c", ('model_providers.openai_chatgpt_plan={'
-                         'name="ChatGPT plan",base_url="https://api.openai.com/v1",'
-                         'env_key="ACCESS_TOKEN",wire_api="responses",requires_openai_auth=false,'
-                         'supports_websockets=false,request_max_retries=0,stream_max_retries=0}'),
-                         "-c", ('otel={exporter="none",metrics_exporter="none",trace_exporter="none",'
-                         'log_user_prompt=false,log_agent_responses=false}'),
-                         "-c", "analytics.enabled=false"))
+            args.extend(
+                (
+                    "-c",
+                    (
+                        "model_providers.openai_chatgpt_plan={"
+                        'name="ChatGPT plan",base_url="https://api.openai.com/v1",'
+                        'env_key="ACCESS_TOKEN",wire_api="responses",requires_openai_auth=false,'
+                        "supports_websockets=false,request_max_retries=0,stream_max_retries=0}"
+                    ),
+                    "-c",
+                    (
+                        'otel={exporter="none",metrics_exporter="none",trace_exporter="none",'
+                        "log_user_prompt=false,log_agent_responses=false}"
+                    ),
+                    "-c",
+                    "analytics.enabled=false",
+                )
+            )
             for feature in ("tool_search", "tool_search_always_defer_mcp_tools", "unbounded_connection_retries"):
                 args.extend(("--disable", feature))
         for feature in DISABLED_FEATURES:
@@ -170,8 +218,14 @@ class CodexWorkerRuntime:
         args.extend(("--enable" if self.tools is not None and not permission_only else "--disable", "code_mode_host"))
         if permission_only:
             # 权限解释和公共领域建模均不应加载工作区指令或其他项目记忆。
-            args.extend(("-c", "project_doc_max_bytes=0", "-c",
-                         "memories={use_memories=false,generate_memories=false,dedicated_tools=false}"))
+            args.extend(
+                (
+                    "-c",
+                    "project_doc_max_bytes=0",
+                    "-c",
+                    "memories={use_memories=false,generate_memories=false,dedicated_tools=false}",
+                )
+            )
         return args
 
     def _connection(self, *, permission_only: bool = False) -> AbstractAsyncContextManager[StdioSession]:
@@ -187,7 +241,11 @@ class CodexWorkerRuntime:
         return self._process.connection(build_argv, permission_only=permission_only)
 
     def run_turn(
-        self, task: WorkerInput, text: str, session_id: str | None, save_session: SessionRecorder,
+        self,
+        task: WorkerInput,
+        text: str,
+        session_id: str | None,
+        save_session: SessionRecorder,
     ) -> WorkerOutput:
         """运行一次 Codex 回合，区分启动失败和投递结果不确定。
 
@@ -210,7 +268,10 @@ class CodexWorkerRuntime:
             raise BackendError("无法启动或恢复 Codex 执行会话，请核对独立 CLI、登录及协议") from error
 
     def interpret_permissions(
-        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+        self,
+        task: WorkerBinding,
+        context: PermissionContext,
+        save_session: SessionRecorder,
     ) -> PermissionResult:
         """在独立、无工具的会话中解释权限指令。
 
@@ -232,7 +293,10 @@ class CodexWorkerRuntime:
             raise BackendError("无法启动权限意图解析，请核对独立 CLI、授权及协议") from error
 
     async def _interpret_permissions(
-        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+        self,
+        task: WorkerBinding,
+        context: PermissionContext,
+        save_session: SessionRecorder,
     ) -> PermissionResult:
         """在独立只读会话中解析权限，先固定上下文和会话，再发送一次输入。
 
@@ -250,8 +314,13 @@ class CodexWorkerRuntime:
         """
         async with self._connection(permission_only=True) as rpc:
             self._trace_bind(rpc, task, permission=True)
-            options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
-                       "approvalPolicy": "never", "developerInstructions": PERMISSION_INSTRUCTIONS}
+            options = {
+                "cwd": str(self.workspace),
+                "modelProvider": self.provider,
+                "sandbox": "read-only",
+                "approvalPolicy": "never",
+                "developerInstructions": PERMISSION_INSTRUCTIONS,
+            }
             if self.model:
                 options["model"] = self.model
             # 永远新建权限线程，不把执行线程的 BUG、代码、工具结果当作授权依据。
@@ -272,18 +341,24 @@ class CodexWorkerRuntime:
                 await asyncio.to_thread(rpc.check_auth)
             try:
                 async with asyncio.timeout(180):
-                    started = await rpc.rpc("turn/start", {
-                        "threadId": thread_id,
-                        "input": [{"type": "text", "text": json.dumps(context, ensure_ascii=False), "text_elements": []}],
-                        "outputSchema": permission_schema(context),
-                        **self._turn_options,
-                    })
+                    started = await rpc.rpc(
+                        "turn/start",
+                        {
+                            "threadId": thread_id,
+                            "input": [
+                                {"type": "text", "text": json.dumps(context, ensure_ascii=False), "text_elements": []}
+                            ],
+                            "outputSchema": permission_schema(context),
+                            **self._turn_options,
+                        },
+                    )
                     turn_id = started["turn"]["id"]
                     if not isinstance(turn_id, str) or not turn_id:
                         raise ValueError("缺少权限解析 Turn ID")
                     save_session(thread_id, turn_id)
-                    return await rpc.output(thread_id, turn_id,
-                        parse_output=lambda text: validate_interpretation(context, json.loads(text)))
+                    return await rpc.output(
+                        thread_id, turn_id, parse_output=lambda text: validate_interpretation(context, json.loads(text))
+                    )
             except AccessBlocked as error:
                 raise DeliveryUncertain(f"{error} 已保留权限解析会话和投递记录，请核对原回合。") from error
             except (RequestRejected, DeliveryUncertain):
@@ -312,7 +387,10 @@ class CodexWorkerRuntime:
             raise BackendError("无法核对权限解析历史，请保留原任务与投递记录") from error
 
     def _find_history_turn(
-        self, history: dict[str, object], session_id: str, turn_id: str,
+        self,
+        history: dict[str, object],
+        session_id: str,
+        turn_id: str,
     ) -> HistoryTurn | None:
         """先核对会话和服务商，再要求目标回合唯一，避免恢复其他投递的结果。
 
@@ -339,7 +417,11 @@ class CodexWorkerRuntime:
         return cast(HistoryTurn, matches[0]) if len(matches) == 1 else None
 
     async def _read_permissions(
-        self, task: WorkerBinding, session_id: str, turn_id: str, context: PermissionContext,
+        self,
+        task: WorkerBinding,
+        session_id: str,
+        turn_id: str,
+        context: PermissionContext,
     ) -> PermissionResult | None:
         """在独立连接中读取已完成的权限回合，按原上下文重新校验。
 
@@ -367,7 +449,10 @@ class CodexWorkerRuntime:
         return None
 
     async def _open_thread(
-        self, rpc: StdioSession, session_id: str | None, instructions: str,
+        self,
+        rpc: StdioSession,
+        session_id: str | None,
+        instructions: str,
         definitions: list[ToolDefinition],
     ) -> str:
         """新建或恢复只读会话，检查会话归属、订阅模式与 MCP 状态。
@@ -384,8 +469,13 @@ class CodexWorkerRuntime:
         Raises:
             BackendError: 会话、订阅模式或 MCP 隔离不符合要求。
         """
-        options = {"cwd": str(self.workspace), "modelProvider": self.provider, "sandbox": "read-only",
-                   "approvalPolicy": "never", "developerInstructions": instructions}
+        options = {
+            "cwd": str(self.workspace),
+            "modelProvider": self.provider,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "developerInstructions": instructions,
+        }
         if self.model:
             options["model"] = self.model
         if session_id:
@@ -404,7 +494,11 @@ class CodexWorkerRuntime:
         return thread_id
 
     async def _run_turn(
-        self, task: WorkerInput, text: str, session_id: str | None, save_session: SessionRecorder,
+        self,
+        task: WorkerInput,
+        text: str,
+        session_id: str | None,
+        save_session: SessionRecorder,
     ) -> WorkerOutput:
         """核对绑定后发送一次输入，在会话创建和回合确认时分别保存回执。
 
@@ -426,15 +520,18 @@ class CodexWorkerRuntime:
         if session_id:
             self._bindings.check_tools(task, session_id, definitions)
         # 只向模型提供职责信息，宿主路径、远端与分支始终由 SA 解析。
-        catalog = [{key: repo[key] for key in ("id", "description", "role") if key in repo}
-                   for repo in task.get("repositoryCatalog", [])]
+        catalog = [
+            {key: repo[key] for key in ("id", "description", "role") if key in repo}
+            for repo in task.get("repositoryCatalog", [])
+        ]
         instructions = REPOSITORY_INSTRUCTIONS if catalog else WORKER_INSTRUCTIONS
         schema = OUTPUT_SCHEMA
         if tools is not None:
             instructions = WORKSPACE_INSTRUCTIONS
         elif catalog:
             schema = {
-                "type": "object", "additionalProperties": False,
+                "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "kind": {"type": "string", "enum": ["question", "result", "repository_request"]},
                     "text": {"type": "string"},
@@ -463,9 +560,15 @@ class CodexWorkerRuntime:
             try:
                 # 项目构建在同一回合内完成多次只读源码检索与整图输出。
                 async with asyncio.timeout(900 if build == "project" or task.get("vacRole") else 300):
-                    started = await rpc.rpc("turn/start", {
-                        "threadId": thread_id, "input": inputs, "outputSchema": schema, **self._turn_options,
-                    })
+                    started = await rpc.rpc(
+                        "turn/start",
+                        {
+                            "threadId": thread_id,
+                            "input": inputs,
+                            "outputSchema": schema,
+                            **self._turn_options,
+                        },
+                    )
                     turn_id = started["turn"]["id"]
                     if not isinstance(turn_id, str) or not turn_id:
                         raise ValueError("缺少 Codex Turn ID")
@@ -537,9 +640,14 @@ class CodexWorkerRuntime:
         if turn is None:
             return False
         items = turn.get("items")
-        return (turn.get("status") == "interrupted" and turn.get("itemsView") == "full"
-                and turn.get("error") is None and isinstance(items, list) and bool(items)
-                and all(isinstance(item, dict) and item.get("type") == "userMessage" for item in items))
+        return (
+            turn.get("status") == "interrupted"
+            and turn.get("itemsView") == "full"
+            and turn.get("error") is None
+            and isinstance(items, list)
+            and bool(items)
+            and all(isinstance(item, dict) and item.get("type") == "userMessage" for item in items)
+        )
 
     async def _read_turn(self, task: WorkerInput, session_id: str, turn_id: str) -> WorkerOutput | None:
         """读取完成回合的最终答复，必要时核对已经落库的工作区申请。

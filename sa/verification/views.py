@@ -99,7 +99,8 @@ class VerificationViews:
                 catalog = self.environment.workspaces._repositories(task)
                 data["testPaths"] = [
                     {"id": k, "patterns": list(catalog[k].test_paths), "directories": [], "writable": False}
-                    for k in dbs.ready_repositories(db, task) if k in catalog
+                    for k in dbs.ready_repositories(db, task)
+                    if k in catalog
                 ]
             else:
                 data["testPaths"] = build_test_paths(repos, steps)
@@ -144,9 +145,15 @@ class VerificationViews:
             repos = candidates(self.environment.workspace, db, dbs.get_task_row(db, task_id), keys)
             versions = {
                 key: ontology_dao.get_latest(db, "project", get_ontology_scope(scope[0], scope[1][key]))
-                for key in keys if key in scope[1] and any(s.get("ontology") and s["repository_id"] == key for s in steps)
+                for key in keys
+                if key in scope[1] and any(s.get("ontology") and s["repository_id"] == key for s in steps)
             }
         frozen = self.plans.confirmed_steps(*scope, steps)
         busy = self.plans.preview_resources(frozen)
-        return {"commits": {key: repos[key].head() for key in keys}, "planRevision": revision,
-                "knowledgeVersions": versions, "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}
+        return {
+            "commits": {key: repos[key].head() for key in keys},
+            "planRevision": revision,
+            "knowledgeVersions": versions,
+            "skipped": [key for key in scope[1] if key not in keys],
+            "busyDevices": busy,
+        }

@@ -13,8 +13,13 @@ from sa.workers.worker import Workers
 
 
 def task(name="a", session=None):
-    return {"id": "task-" + name, "workerId": "worker-" + name,
-            "assignmentId": "assignment-" + name, "runId": "run-" + name, "threadId": session}
+    return {
+        "id": "task-" + name,
+        "workerId": "worker-" + name,
+        "assignmentId": "assignment-" + name,
+        "runId": "run-" + name,
+        "threadId": session,
+    }
 
 
 class WorkerTests(unittest.TestCase):
@@ -22,11 +27,13 @@ class WorkerTests(unittest.TestCase):
         self.created = []
         self.host = Mock()
         self.host.definitions.return_value = [{"name": "read"}]
+
         def factory(identity, tools):
             runtime = Mock()
             runtime.run_turn.return_value = WorkerOutput("result", identity.worker_id)
             self.created.append((runtime, tools))
             return runtime
+
         self.workers = Workers(factory, self.host)
         self.addCleanup(self.workers.close)
 
@@ -90,9 +97,11 @@ class WorkerTests(unittest.TestCase):
         view = task(session="session-a")
         worker = self.workers.get(view)
         runtime = self.created[0][0]
+
         def execute(snapshot, text, session, record):
             self.assertEqual(session, "session-a")
             record("wrong-session")
+
         runtime.run_turn.side_effect = execute
         saved = Mock()
         with self.assertRaisesRegex(BackendError, "不一致"):
@@ -107,11 +116,13 @@ class WorkerTests(unittest.TestCase):
     def test_concurrent_workers_are_independent_and_close_interrupts(self):
         a, b = self.workers.get(task()), self.workers.get(task("b"))
         started, stop = threading.Event(), threading.Event()
+
         def execute(*args):
             started.set()
             if not stop.wait(5):
                 raise AssertionError("runtime was not closed")
             return WorkerOutput("result", "stopped")
+
         runtime = self.created[0][0]
         runtime.run_turn.side_effect = execute
         runtime.close.side_effect = stop.set
@@ -130,10 +141,12 @@ class WorkerTests(unittest.TestCase):
         view = task(session="execution") | {"description": "untrusted", "permissions": []}
         worker = self.workers.get(view)
         runtime = self.created[0][0]
+
         def interpret(identity, context, record):
             self.assertEqual(set(identity), {"id", "workerId", "assignmentId"})
             record("permission", "permission-turn")
             return {"decisions": []}
+
         runtime.interpret_permissions.side_effect = interpret
         saved = Mock()
         worker.interpret_permissions(view, {"messages": []}, saved)
@@ -175,14 +188,14 @@ class WorkerTests(unittest.TestCase):
 
     def test_acp_available_when_codex_missing_but_cannot_share_codex_or_siwc_login(self) -> None:
         from sa.app import Application
+
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         binary = root / "agent.exe"
         binary.touch()
         protected = root / "custom-codex"
         config = root / ".sa" / "workers.toml"
         config.parent.mkdir()
-        entry = ('[types.other]\nname="Other"\nruntime="acp"\nisolation_verified=true\n'
-                 f"command='{binary}'\n")
+        entry = f'[types.other]\nname="Other"\nruntime="acp"\nisolation_verified=true\ncommand=\'{binary}\'\n'
         config.write_text(entry, encoding="utf-8")
         env = {"SA_CODEX_HOME": str(protected), "DEEPSEEK_API_KEY": "test"}
         with patch("sa.app.probe_acp") as probe, patch("sa.app.state_root", return_value=root / "app"):
@@ -198,18 +211,25 @@ class WorkerTests(unittest.TestCase):
 
     def test_application_factory_creates_distinct_codex_runtimes_lazily(self):
         from sa.app import Application
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             binary = root / "codex.exe"
             binary.touch()
-            env = {"SA_CODEX_BIN": str(binary), "SA_CODEX_HOME": str(root / "home"),
-                   "SA_CODEX_AUTH_MODE": "cli", "SA_WORKSPACE_EXECUTION": "disabled",
-                   "DEEPSEEK_API_KEY": "test"}
+            env = {
+                "SA_CODEX_BIN": str(binary),
+                "SA_CODEX_HOME": str(root / "home"),
+                "SA_CODEX_AUTH_MODE": "cli",
+                "SA_WORKSPACE_EXECUTION": "disabled",
+                "DEEPSEEK_API_KEY": "test",
+            }
             instances = []
+
             def create(*args, **kwargs):
                 runtime = Mock()
                 instances.append(runtime)
                 return runtime
+
             with patch("sa.app.CodexWorkerRuntime", side_effect=create) as constructor:
                 app = Application("live", root / "state", env, project_root=root)
                 try:

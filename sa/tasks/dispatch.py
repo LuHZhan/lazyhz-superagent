@@ -36,13 +36,16 @@ def _check_worker_choice(draft: sqlite3.Row, existing: sqlite3.Row, decision: Ro
         配置相容时沿用原决定，否则改为请求澄清。
     """
     different_type = existing["worker_type_id"] != draft["worker_type_id"]
-    different_config = (existing["worker_config_id"] is not None and draft["worker_config_id"] is not None
-                        and existing["worker_config_id"] != draft["worker_config_id"])
+    different_config = (
+        existing["worker_config_id"] is not None
+        and draft["worker_config_id"] is not None
+        and existing["worker_config_id"] != draft["worker_config_id"]
+    )
     if different_type or different_config:
-        difference = (f"与你选择的 {draft['worker_type_id']} 不同" if different_type
-                      else "与本次选择的执行配置不同")
+        difference = f"与你选择的 {draft['worker_type_id']} 不同" if different_type else "与本次选择的执行配置不同"
         return RoutingDecision(
-            "clarify", None,
+            "clarify",
+            None,
             f"已有任务「{existing['title']}」使用 {existing['worker_type_id']}，"
             f"{difference}。是否独立新建任务？"
             "如需沿用原类型，请在已有任务中补充指令。",
@@ -114,15 +117,34 @@ class TaskDispatcher:
         started = monotonic()
         routing_id = identifier()
         routed_event = json.loads(events[-1]["data"])
-        self.trace_timing.claimed(self.trace, task_id, routing_id, phase="route",
-                            source_instance=routed_event["source_instance"], event_id=routed_event["event_id"])
-        trace_emit_safe(self.trace, "router.started", component="router", task_id=task_id, run_id=routing_id,
-                  data={"instruction": request.content, "title": request.title, "candidates": candidates,
-                        "backend": type(router).__name__})
+        self.trace_timing.claimed(
+            self.trace,
+            task_id,
+            routing_id,
+            phase="route",
+            source_instance=routed_event["source_instance"],
+            event_id=routed_event["event_id"],
+        )
+        trace_emit_safe(
+            self.trace,
+            "router.started",
+            component="router",
+            task_id=task_id,
+            run_id=routing_id,
+            data={
+                "instruction": request.content,
+                "title": request.title,
+                "candidates": candidates,
+                "backend": type(router).__name__,
+            },
+        )
         try:
             observed = getattr(type(router), "route_observed", None)
-            decision = (observed(router, request, candidates, self.trace, task_id) if callable(observed)
-                        else router.route(request, candidates))
+            decision = (
+                observed(router, request, candidates, self.trace, task_id)
+                if callable(observed)
+                else router.route(request, candidates)
+            )
             if decision.action not in {"new", "existing", "clarify"}:
                 raise ValueError("Router 返回了无效的任务分派")
             if decision.action == "existing" and decision.task_id not in {c["id"] for c in candidates}:
@@ -135,23 +157,48 @@ class TaskDispatcher:
         except Exception as error:  # noqa: BLE001 - Router failures become durable task failures.
             with self.store.transaction() as db:
                 TaskDAO.mark_routing_failed(db, task_id, str(error))
-            trace_emit_safe(self.trace, "router.failed", component="router", task_id=task_id, run_id=routing_id,
-                      data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)})
+            trace_emit_safe(
+                self.trace,
+                "router.failed",
+                component="router",
+                task_id=task_id,
+                run_id=routing_id,
+                data={"errorType": type(error).__name__, "durationMs": round((monotonic() - started) * 1000)},
+            )
             self.trace_timing.observe(self.store, self.trace, task_id, reason="router_failed")
             return True
         reply = (routed_event["source_instance"], routed_event["event_id"]) if len(events) > 1 else None
         target, applied, decision = self._apply_routing(
-            task_id, decision, request.content, reply, explicit_worker=original.worker_type_id is not None,
+            task_id,
+            decision,
+            request.content,
+            reply,
+            explicit_worker=original.worker_type_id is not None,
         )
-        trace_emit_safe(self.trace, "router.completed", component="router", task_id=task_id, run_id=routing_id,
-                  data={"decision": asdict(decision), "applied": applied, "targetTaskId": target,
-                        "durationMs": round((monotonic() - started) * 1000)})
+        trace_emit_safe(
+            self.trace,
+            "router.completed",
+            component="router",
+            task_id=task_id,
+            run_id=routing_id,
+            data={
+                "decision": asdict(decision),
+                "applied": applied,
+                "targetTaskId": target,
+                "durationMs": round((monotonic() - started) * 1000),
+            },
+        )
         self.trace_timing.observe(self.store, self.trace, target, reason="router_completed")
         return True
 
     def _apply_routing(
-        self, task_id: str, decision: RoutingDecision, content: str, reply: tuple[str, str] | None,
-        *, explicit_worker: bool,
+        self,
+        task_id: str,
+        decision: RoutingDecision,
+        content: str,
+        reply: tuple[str, str] | None,
+        *,
+        explicit_worker: bool,
     ) -> tuple[str, bool, RoutingDecision]:
         """在路由返回后重新核对任务状态，再等待澄清、合并输入或分配 Worker。
 

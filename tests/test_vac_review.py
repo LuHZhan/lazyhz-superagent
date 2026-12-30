@@ -18,12 +18,16 @@ from sa.verification.tools import Device
 from sa.verification.vac_review import _decision
 from sa.verification.vac_targets import bind_targets
 
-PAGE = ('<hierarchy><node package="demo" resource-id="root" bounds="[0,0][400,800]">'
-        '<node package="demo" content-desc="入口" bounds="[10,10][100,60]" clickable="true" enabled="true"/>'
-        '{}</node></hierarchy>')
-OPEN = ('<node package="demo" content-desc="当前 节点 一" selected="true" bounds="[0,80][120,160]"/>'
-        '<node package="demo" resource-id="sheet" bounds="[0,450][400,800]">'
-        '<node package="demo" text="一" bounds="[0,470][40,540]"/></node>')
+PAGE = (
+    '<hierarchy><node package="demo" resource-id="root" bounds="[0,0][400,800]">'
+    '<node package="demo" content-desc="入口" bounds="[10,10][100,60]" clickable="true" enabled="true"/>'
+    "{}</node></hierarchy>"
+)
+OPEN = (
+    '<node package="demo" content-desc="当前 节点 一" selected="true" bounds="[0,80][120,160]"/>'
+    '<node package="demo" resource-id="sheet" bounds="[0,450][400,800]">'
+    '<node package="demo" text="一" bounds="[0,470][40,540]"/></node>'
+)
 
 
 class ReviewTests(unittest.TestCase):
@@ -45,22 +49,35 @@ class ReviewTests(unittest.TestCase):
 
     def verify(self, markup: str) -> dict:
         """运行完整预检、采集、断言和报告路径，保留实际操作次数。"""
-        targets = {"page": {"id": "root"}, "entry": {"description": "入口"},
-                   "panel": {"id": "sheet"}, "current": {"description_prefix": "当前 节点", "compare_to": "panel"}}
+        targets = {
+            "page": {"id": "root"},
+            "entry": {"description": "入口"},
+            "panel": {"id": "sheet"},
+            "current": {"description_prefix": "当前 节点", "compare_to": "panel"},
+        }
         config = bind_targets("demo", "page", targets)
         closed, opened = PAGE.format(""), PAGE.format(markup)
         call = Mock(side_effect=[closed, closed, "", opened, opened])
         evidence = VaCEvidenceManager("AC-1", lambda kind, data, key: key or kind)
         driver = AndroidDriver(config, call, lambda: None, evidence)
-        program = {"steps": [{"target": "panel", "action": "read_visibility"},
-                             {"target": "entry", "action": "tap_element"}],
-                   "expect": [{"target": target, "property": prop, "expected": True} for target, prop in
-                              (("current", "selected"), ("panel", "appeared"), ("panel", "lower_half"),
-                               ("current", "same_label"))]}
+        program = {
+            "steps": [{"target": "panel", "action": "read_visibility"}, {"target": "entry", "action": "tap_element"}],
+            "expect": [
+                {"target": target, "property": prop, "expected": True}
+                for target, prop in (
+                    ("current", "selected"),
+                    ("panel", "appeared"),
+                    ("panel", "lower_half"),
+                    ("current", "same_label"),
+                )
+            ],
+        }
         with patch("sa.vac.VaCAndroid.POLL_SECONDS", 0):
             report = run_check(program, driver, evidence)
-        self.assertEqual([c.args[1] for c in call.call_args_list if c.args[0] == "device_action"],
-                         [{"action": "tap", "coordinates": [55, 35]}])
+        self.assertEqual(
+            [c.args[1] for c in call.call_args_list if c.args[0] == "device_action"],
+            [{"action": "tap", "coordinates": [55, 35]}],
+        )
         return report
 
     def test_observation(self) -> None:
@@ -103,9 +120,16 @@ class ReviewTests(unittest.TestCase):
             driver.actions["tap_element"](step, {})
             with self.assertRaisesRegex(PreconditionNotMet, "未找到 entry"):
                 driver.actions["tap_element"](step, {})
-        self.assertEqual([c.args[0] for c in call.call_args_list], [
-            "device_ui_tree", "device_ui_tree", "device_ui_tree", "device_action", "device_ui_tree",
-        ])
+        self.assertEqual(
+            [c.args[0] for c in call.call_args_list],
+            [
+                "device_ui_tree",
+                "device_ui_tree",
+                "device_ui_tree",
+                "device_action",
+                "device_ui_tree",
+            ],
+        )
 
     def test_initial_target_timeout(self) -> None:
         """首个控件缺失时不能点击，超时后保留待定。"""
@@ -113,8 +137,10 @@ class ReviewTests(unittest.TestCase):
         call = Mock(return_value=PAGE.format(""))
         evidence = VaCEvidenceManager("AC-1", lambda kind, data, key: key or kind)
         driver = AndroidDriver(config, call, lambda: None, evidence)
-        program = {"steps": [{"action": "tap_element", "target": "entry"}],
-                   "expect": [{"target": "entry", "property": "visible", "expected": True}]}
+        program = {
+            "steps": [{"action": "tap_element", "target": "entry"}],
+            "expect": [{"target": "entry", "property": "visible", "expected": True}],
+        }
         with patch("sa.vac.VaCAndroid.VISIBLE_WAIT_SECONDS", 0):
             self.assertEqual(run_check(program, driver, evidence)["result"], "inconclusive")
         call.assert_called_once_with("device_ui_tree", {})
@@ -141,24 +167,33 @@ class ReviewTests(unittest.TestCase):
 
     def test_tree_scope(self) -> None:
         """层级观察能区分平行布局和真实祖先，隐藏密码和跨包控件。"""
-        body = ('<node package="demo" resource-id="background" bounds="[0,0][400,800]"/>'
-                '<node package="demo"><node package="demo" text="正文"/></node>'
-                '<node package="demo" password="true" text="不要显示"/>'
-                '<node package="system" text="系统控件"/>')
-        config = bind_targets("demo", "page", {"page": {"id": "root"}, "layer": {"id": "background"},
-                                              "item": {"text": "正文", "container": "layer"}})
+        body = (
+            '<node package="demo" resource-id="background" bounds="[0,0][400,800]"/>'
+            '<node package="demo"><node package="demo" text="正文"/></node>'
+            '<node package="demo" password="true" text="不要显示"/>'
+            '<node package="system" text="系统控件"/>'
+        )
+        config = bind_targets(
+            "demo",
+            "page",
+            {"page": {"id": "root"}, "layer": {"id": "background"}, "item": {"text": "正文", "container": "layer"}},
+        )
         view = Page(PAGE.format(body), config)
-        self.assertEqual(view.describe_nodes(3), {"total": 4, "nodes": [
-            {"index": 3, "parent_index": 0, "text": "正文"}]})
+        self.assertEqual(
+            view.describe_nodes(3), {"total": 4, "nodes": [{"index": 3, "parent_index": 0, "text": "正文"}]}
+        )
         self.assertFalse(view.visible("item"))
 
     def test_nested_labels(self) -> None:
         """只接受包含同名后代的唯一容器，排除自身、跨包和多处命中。"""
-        targets = {"page": {"id": "root"}, "panel": {"description": "项目", "has": "tab"},
-                   "tab": {"description": "项目"}}
+        targets = {
+            "page": {"id": "root"},
+            "panel": {"description": "项目", "has": "tab"},
+            "tab": {"description": "项目"},
+        }
         config = bind_targets("demo", "page", targets)
         tab = '<node package="demo" content-desc="项目" bounds="[0,400][70,460]"/>'
-        panel = '<node package="demo" content-desc="项目" bounds="[0,400][400,800]">' + tab + '</node>'
+        panel = '<node package="demo" content-desc="项目" bounds="[0,400][400,800]">' + tab + "</node>"
         self.assertEqual(Page(PAGE.format(panel), config).find("panel").get("bounds"), "[0,400][400,800]")
         self.assertFalse(Page(PAGE.format(tab), config).visible("panel"))
         self.assertFalse(Page(PAGE.format(panel.replace(tab, tab.replace("demo", "other"))), config).visible("panel"))
@@ -188,9 +223,10 @@ class ReviewTests(unittest.TestCase):
         """仅在已核验的动态窗口等待失败时切换采集方式，不重放点击。"""
         device = Device("emulator")
         device.verify = Mock()
-        with patch("sa.verification.tools.subprocess.run") as run, patch(
-            "sa.verification.tools.capture_hierarchy", return_value=PAGE.format("").encode()
-        ) as capture:
+        with (
+            patch("sa.verification.tools.subprocess.run") as run,
+            patch("sa.verification.tools.capture_hierarchy", return_value=PAGE.format("").encode()) as capture,
+        ):
             run.return_value.stdout = b"ERROR: could not get idle state."
             for _ in range(2):
                 self.assertEqual(device.call("device_ui_tree", {}), PAGE.format(""))

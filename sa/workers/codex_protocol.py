@@ -41,9 +41,13 @@ permissions 是 SA 校验保存的各仓库 read/write 权限，repositoryReques
 缺少关键材料时问一个具体问题；有结论时返回结果。输出 JSON，字段为 kind（question 或 result）和 text（中文正文）。"""
 
 OUTPUT_SCHEMA = {
-    "type": "object", "properties": {
-        "kind": {"type": "string", "enum": ["question", "result"]}, "text": {"type": "string"},
-    }, "required": ["kind", "text"], "additionalProperties": False,
+    "type": "object",
+    "properties": {
+        "kind": {"type": "string", "enum": ["question", "result"]},
+        "text": {"type": "string"},
+    },
+    "required": ["kind", "text"],
+    "additionalProperties": False,
 }
 
 
@@ -68,8 +72,7 @@ class AccessBlocked(BackendError):
             "access_blocked": "接入状态无法确认，请核对授权状态",
         }
         self.reason = reason if reason in details else "access_blocked"
-        super().__init__(f"ChatGPT {details[self.reason]}（{self.reason}）；"
-                         "SA 已停止后续请求，原输入不会自动重发。")
+        super().__init__(f"ChatGPT {details[self.reason]}（{self.reason}）；SA 已停止后续请求，原输入不会自动重发。")
 
 
 def _protocol_error(message: dict[str, object]) -> dict[str, object] | None:
@@ -108,8 +111,10 @@ def get_auth_problem(message: dict[str, object]) -> str | None:
         return None
     categories = {
         "unauthorized": "auth_required",
-        "usageLimitExceeded": "rate_limited", "rateLimitExceeded": "rate_limited",
-        "cyberPolicy": "access_denied", "misalignmentPolicyViolation": "access_denied",
+        "usageLimitExceeded": "rate_limited",
+        "rateLimitExceeded": "rate_limited",
+        "cyberPolicy": "access_denied",
+        "misalignmentPolicyViolation": "access_denied",
         "tooManyDenials": "access_denied",
         "subscription_sharing_user_not_eligible": "access_denied",
         "subscription_sharing_usage_limit_exceeded": "rate_limited",
@@ -117,8 +122,10 @@ def get_auth_problem(message: dict[str, object]) -> str | None:
         "subscription_sharing_route_not_supported": "access_denied",
         "chatpass_v2_scope_not_authorized": "access_denied",
         "chatpass_v2_invalid_authorization_context": "access_denied",
-        "insufficient_scope": "access_denied", "access_denied": "access_denied",
-        "invalid_token": "auth_required", "insufficient_quota": "rate_limited",
+        "insufficient_scope": "access_denied",
+        "access_denied": "access_denied",
+        "invalid_token": "auth_required",
+        "insufficient_quota": "rate_limited",
         "rate_limit_exceeded": "rate_limited",
     }
     statuses = {401: "auth_required", 403: "access_denied", 429: "rate_limited"}
@@ -136,8 +143,12 @@ def get_auth_problem(message: dict[str, object]) -> str | None:
         if isinstance(info, str) and info in categories:
             return categories[info]
         if isinstance(info, dict):
-            for variant in ("httpConnectionFailed", "responseStreamConnectionFailed",
-                            "responseStreamDisconnected", "responseTooManyFailedAttempts"):
+            for variant in (
+                "httpConnectionFailed",
+                "responseStreamConnectionFailed",
+                "responseStreamDisconnected",
+                "responseTooManyFailedAttempts",
+            ):
                 detail = info.get(variant)
                 if isinstance(detail, dict):
                     status = detail.get("httpStatusCode")
@@ -197,7 +208,11 @@ def parse_output(text: str | None) -> WorkerOutput:
 
 
 def build_turn_text(
-    task: WorkerInput, text: str, catalog: list[dict[str, str]], *, resuming: bool,
+    task: WorkerInput,
+    text: str,
+    catalog: list[dict[str, str]],
+    *,
+    resuming: bool,
 ) -> str:
     """构建模型可见的任务快照，保留无附加上下文时的纯文本续聊。
 
@@ -211,7 +226,9 @@ def build_turn_text(
         原始续聊正文，或带材料、标签和仓库上下文的 JSON 文本。
     """
     snapshot: dict[str, object] = {
-        "issue": task["issue"], "title": task["title"], "description": task.get("description", ""),
+        "issue": task["issue"],
+        "title": task["title"],
+        "description": task.get("description", ""),
         "instruction": text,
     }
     if "labels" in task:
@@ -220,14 +237,20 @@ def build_turn_text(
     attachments = task.get("attachments", [])
     if attachments:
         snapshot["attachments"] = attachments
-        snapshot["materialNotice"] = "仅本轮附带的图片可作为视觉证据；failed/unsupported/pending 材料尚未读取，不得声称已查看。"
+        snapshot["materialNotice"] = (
+            "仅本轮附带的图片可作为视觉证据；failed/unsupported/pending 材料尚未读取，不得声称已查看。"
+        )
     if catalog:
         snapshot["taskInstruction"] = task.get("instruction", text)
         snapshot["repositoryCatalog"] = catalog
         snapshot["repositoryRequests"] = [
-            {"repositoryId": row["repositoryId"], "status": row["status"],
-             "access": row.get("access"), "grantedAccess": row.get("grantedAccess"),
-             **({"reason": row["reason"]} if "reason" in row else {})}
+            {
+                "repositoryId": row["repositoryId"],
+                "status": row["status"],
+                "access": row.get("access"),
+                "grantedAccess": row.get("grantedAccess"),
+                **({"reason": row["reason"]} if "reason" in row else {}),
+            }
             for row in task.get("repositoryRequests", [])
         ]
         snapshot["permissions"] = task.get("permissions", [])

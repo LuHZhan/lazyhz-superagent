@@ -7,6 +7,13 @@ from .sources import SourceIndex
 from .versions import VersionCatalog
 
 __all__ = [
-    "Instance", "Ontology", "OntologyClass", "SemanticSnapshot", "SourceIndex", "VersionCatalog",
-    "build_domains", "build_ontology", "ground_project",
+    "Instance",
+    "Ontology",
+    "OntologyClass",
+    "SemanticSnapshot",
+    "SourceIndex",
+    "VersionCatalog",
+    "build_domains",
+    "build_ontology",
+    "ground_project",
 ]

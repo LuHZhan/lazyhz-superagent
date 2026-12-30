@@ -29,8 +29,7 @@ class WorktreeLockBusy(RuntimeError):
     """Another preparation currently owns the base clone's file lock."""
 
 
-def _git(directory: Path, *args: str, input_text: str | None = None,
-         missing_ok: bool = False) -> str:
+def _git(directory: Path, *args: str, input_text: str | None = None, missing_ok: bool = False) -> str:
     """在限定环境中执行 Git，不向工作台转发可能包含凭据的诊断正文。
 
     Args:
@@ -45,20 +44,49 @@ def _git(directory: Path, *args: str, input_text: str | None = None,
     Raises:
         ValueError: 执行超时或返回未允许的退出码。
     """
-    env = {key: os.environ[key] for key in (
-        "PATH", "SystemRoot", "WINDIR", "COMSPEC", "HOME", "USERPROFILE", "APPDATA",
-        "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR", "SSH_AUTH_SOCK", "PROGRAMFILES",
-        "PROGRAMFILES(X86)", "PROGRAMDATA"
-    ) if key in os.environ}
-    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never",
-               GIT_ALLOW_PROTOCOL="file:https:ssh", LC_ALL="C")
-    command = ["git", "-C", str(directory), "-c", "core.hooksPath=/dev/null",
-               "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false",
-               "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args]
+    env = {
+        key: os.environ[key]
+        for key in (
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "COMSPEC",
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+            "SSH_AUTH_SOCK",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMDATA",
+        )
+        if key in os.environ
+    }
+    env.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never", GIT_ALLOW_PROTOCOL="file:https:ssh", LC_ALL="C")
+    command = [
+        "git",
+        "-C",
+        str(directory),
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "submodule.recurse=false",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
+        *args,
+    ]
     try:
         # update-ref is a line protocol. Keep LF bytes on Windows as well.
-        proc = subprocess.run(command, input=(input_text or "").encode("utf-8"),
-                              capture_output=True, env=env, timeout=90, check=False)
+        proc = subprocess.run(
+            command, input=(input_text or "").encode("utf-8"), capture_output=True, env=env, timeout=90, check=False
+        )
     except subprocess.TimeoutExpired:
         raise ValueError("准备工作区时 Git 超时，请核对网络和仓库状态后重试") from None
     if proc.returncode == 0:
@@ -71,12 +99,29 @@ def _git(directory: Path, *args: str, input_text: str | None = None,
         raise ValueError("该仓库的文件需要外部 Git 过滤器，SA 无法在本机安全地准备完整工作区")
     if b"couldn't find remote ref" in error:
         raise ValueError("远端缺少已配置的开发分支，请核对分支名称或先推送该分支")
-    operation = next((arg for arg in args if arg in {
-        "fetch", "worktree", "show-ref", "remote", "rev-parse", "check-ref-format",
-        "config", "update-ref", "symbolic-ref", "ls-files"
-    }), "git")
-    raise ValueError(f"准备工作区时 git {operation} 失败（退出码 {proc.returncode}），"
-                     "请核对专用 clone、远端开发分支和当前工作区状态")
+    operation = next(
+        (
+            arg
+            for arg in args
+            if arg
+            in {
+                "fetch",
+                "worktree",
+                "show-ref",
+                "remote",
+                "rev-parse",
+                "check-ref-format",
+                "config",
+                "update-ref",
+                "symbolic-ref",
+                "ls-files",
+            }
+        ),
+        "git",
+    )
+    raise ValueError(
+        f"准备工作区时 git {operation} 失败（退出码 {proc.returncode}），请核对专用 clone、远端开发分支和当前工作区状态"
+    )
 
 
 def _remote_identity(location: str, directory: Path) -> str:
@@ -125,6 +170,7 @@ def _clone_lock(git_dir: Path, *, blocking: bool = True) -> Iterator[None]:
     with (git_dir / "sa-worktrees.lock").open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
+
             # Byte-range locks can extend past EOF, so no lock-file write is needed.
             handle.seek(0)
             try:
@@ -135,6 +181,7 @@ def _clone_lock(git_dir: Path, *, blocking: bool = True) -> Iterator[None]:
                 raise
         else:
             import fcntl
+
             try:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
@@ -145,12 +192,16 @@ def _clone_lock(git_dir: Path, *, blocking: bool = True) -> Iterator[None]:
 def _checkout_options(clone: Path) -> list[str]:
     # gitattributes may select locally installed filters. These would otherwise execute on
     # the SA host during checkout. A repository that really uses one must fail explicitly.
-    keys = _git(clone, "config", "-z", "--name-only", "--get-regexp",
-                r"^filter\..*\.(process|smudge|clean)$", missing_ok=True)
+    keys = _git(
+        clone, "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(process|smudge|clean)$", missing_ok=True
+    )
     filters = {key.rsplit(".", 1)[0] for key in keys.split("\0") if key}
-    return [arg for name in sorted(filters)
-            for setting in ("process=", "smudge=", "clean=", "required=true")
-            for arg in ("-c", f"{name}.{setting}")]
+    return [
+        arg
+        for name in sorted(filters)
+        for setting in ("process=", "smudge=", "clean=", "required=true")
+        for arg in ("-c", f"{name}.{setting}")
+    ]
 
 
 class ChangeReport(TypedDict):
@@ -239,16 +290,24 @@ def _reserve_branch(repo: Repository, branch: str, base_ref: str, path: Path) ->
         raise ValueError(f"已有同名修复分支或目录，无法核对归属：{branch}")
     source = f"refs/heads/{repo.base_branch}"
     tracking = f"refs/remotes/origin/{repo.base_branch}"
-    _git(clone, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-         "--", repo.remote_url, f"+{source}:{tracking}")
+    _git(
+        clone,
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        repo.remote_url,
+        f"+{source}:{tracking}",
+    )
     base_sha = _git(clone, "rev-parse", "--verify", tracking + "^{commit}")
-    _git(clone, "update-ref", "--stdin",
-         input_text=f"create {base_ref} {base_sha}\ncreate {branch_ref} {base_sha}\n")
+    _git(clone, "update-ref", "--stdin", input_text=f"create {base_ref} {base_sha}\ncreate {branch_ref} {base_sha}\n")
     return base_sha
 
 
-def prepare_worktree(repo: Repository, task_id: str, issue: str, *,
-                     on_locked: Callable[[], None] | None = None) -> Worktree:
+def prepare_worktree(
+    repo: Repository, task_id: str, issue: str, *, on_locked: Callable[[], None] | None = None
+) -> Worktree:
     """在专用 clone 中创建或核验当前任务的工作树，调用前由任务服务核对权限。
 
     Args:
@@ -279,8 +338,10 @@ def prepare_worktree(repo: Repository, task_id: str, issue: str, *,
     with _clone_lock(git_dir, blocking=False):
         if on_locked is not None:
             on_locked()
-        if (Path(_git(clone, "rev-parse", "--show-toplevel")).resolve() != clone
-                or Path(_git(clone, "rev-parse", "--absolute-git-dir")).resolve() != git_dir):
+        if (
+            Path(_git(clone, "rev-parse", "--show-toplevel")).resolve() != clone
+            or Path(_git(clone, "rev-parse", "--absolute-git-dir")).resolve() != git_dir
+        ):
             raise ValueError(f"{repo.id} 的 clone_path 未指向预期的专用 clone 根目录")
         _git(clone, "check-ref-format", f"refs/heads/{repo.base_branch}")
         origin = _git(clone, "remote", "get-url", "origin")
@@ -295,9 +356,12 @@ def prepare_worktree(repo: Repository, task_id: str, issue: str, *,
             common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
             linked_git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir")).resolve()
             actual = _git(path, "symbolic-ref", "--quiet", "HEAD", missing_ok=True)
-            if (Path(root).resolve() != path or Path(common).resolve() != git_dir
-                    or linked_git_dir.parent != git_dir / "worktrees"
-                    or actual != f"refs/heads/{branch}"):
+            if (
+                Path(root).resolve() != path
+                or Path(common).resolve() != git_dir
+                or linked_git_dir.parent != git_dir / "worktrees"
+                or actual != f"refs/heads/{branch}"
+            ):
                 raise ValueError(f"任务目录、仓库或分支归属不符：{branch}")
             lock = linked_git_dir / "locked"
             if lock.exists() and lock.read_bytes().strip() == b"initializing":

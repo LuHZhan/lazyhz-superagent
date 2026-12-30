@@ -35,8 +35,9 @@ def request(server, path, data=None, headers=None):
     arguments = {"Content-Type": "application/json"}
     arguments.update(headers or {})
     try:
-        client.request("GET" if data is None else "POST", path,
-                       None if data is None else json.dumps(data).encode(), arguments)
+        client.request(
+            "GET" if data is None else "POST", path, None if data is None else json.dumps(data).encode(), arguments
+        )
         response = client.getresponse()
         raw = response.read()
         if response.getheader("Content-Type", "").startswith("application/json"):
@@ -74,24 +75,53 @@ class WorkbenchTest(unittest.TestCase):
     def test_verification_draft(self):
         """验收项和计划按任务隔离，浏览清单不会启动测试或补造验证结论。"""
         with tempfile.TemporaryDirectory() as directory, workbench(Path(directory)) as server:
-            status, task = request(server, "/api/demo", {
-                "issue": "10", "title": "界面检查", "instruction": "排查", "eventId": "verify-draft",
-                "criteria": "标题可见\n\n按钮可点击",
-            })
+            status, task = request(
+                server,
+                "/api/demo",
+                {
+                    "issue": "10",
+                    "title": "界面检查",
+                    "instruction": "排查",
+                    "eventId": "verify-draft",
+                    "criteria": "标题可见\n\n按钮可点击",
+                },
+            )
             self.assertEqual(status, 200)
             base = "/api/tasks/" + task["taskId"]
-            for asset in ("/verification", "/verification.css", "/verification.js",
-                          "/verification-knowledge.js", "/api/verification/skills"):
+            for asset in (
+                "/verification",
+                "/verification.css",
+                "/verification.js",
+                "/verification-knowledge.js",
+                "/api/verification/skills",
+            ):
                 self.assertEqual(request(server, asset)[0], 200)
             draft = request(server, base + "/verification")[1]
             self.assertIsNone(draft["run"])
             self.assertFalse(draft["confirmed"])
-            self.assertEqual(request(server, base + "/verification/ontology", {
-                "repository_id": "app", "domains": ["react"],
-            })[0], 400)
-            self.assertEqual(request(server, base + "/verification/ontology/domains", {
-                "domains": ["react"], "previous": {"react": None}, "terms": {},
-            })[0], 400)
+            self.assertEqual(
+                request(
+                    server,
+                    base + "/verification/ontology",
+                    {
+                        "repository_id": "app",
+                        "domains": ["react"],
+                    },
+                )[0],
+                400,
+            )
+            self.assertEqual(
+                request(
+                    server,
+                    base + "/verification/ontology/domains",
+                    {
+                        "domains": ["react"],
+                        "previous": {"react": None},
+                        "terms": {},
+                    },
+                )[0],
+                400,
+            )
             self.assertEqual([c["id"] for c in draft["criteria"]], ["AC-1", "AC-2"])
             self.assertEqual(request(server, base + "/verification/start", {})[0], 400)
             self.assertEqual(request(server, base + "/verification/steps/code/retry", {"attemptId": "old"})[0], 400)
@@ -99,8 +129,11 @@ class WorkbenchTest(unittest.TestCase):
             self.assertEqual(draft["steps"], [])
             steps = [{"role": "coding_test", "id": "code"}]
             self.assertEqual(request(server, base + "/verification/plan", {"steps": steps, "revision": 0})[0], 400)
-            status, data = request(server, base + "/acceptance-criteria",
-                                   {"criteria": draft["criteria"][1:], "confirm": True, "revision": draft["revision"]})
+            status, data = request(
+                server,
+                base + "/acceptance-criteria",
+                {"criteria": draft["criteria"][1:], "confirm": True, "revision": draft["revision"]},
+            )
             self.assertEqual(status, 200)
             self.assertTrue(data["confirmed"])
             self.assertEqual(data["criteria"], [{"id": "AC-2", "description": "按钮可点击"}])
@@ -121,9 +154,16 @@ class WorkbenchTest(unittest.TestCase):
 
     def test_image_reply_validates_and_stores_material_with_the_original_question(self):
         with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
-            status, created = request(server, "/api/demo", {
-                "issue": "3", "title": "图片回复", "instruction": "排查", "eventId": "image-test",
-            })
+            status, created = request(
+                server,
+                "/api/demo",
+                {
+                    "issue": "3",
+                    "title": "图片回复",
+                    "instruction": "排查",
+                    "eventId": "image-test",
+                },
+            )
             self.assertEqual(status, 200)
             task_id = created["taskId"]
             task = await_task(server, "waiting", task_id)
@@ -138,9 +178,10 @@ class WorkbenchTest(unittest.TestCase):
             for _ in range(2):
                 self.assertEqual(request(server, path, body), (200, {"taskId": task_id}))
             finished = await_task(server, "completed", task_id)
-            material, = finished["attachments"]
-            self.assertEqual((material["name"], material["mimeType"], material["status"]),
-                             ("expected.png", "image/png", "ready"))
+            (material,) = finished["attachments"]
+            self.assertEqual(
+                (material["name"], material["mimeType"], material["status"]), ("expected.png", "image/png", "ready")
+            )
             self.assertTrue(material["url"].startswith(f"/api/tasks/{task_id}/attachments/"))
             self.assertNotIn(encoded, json.dumps(finished))
 
@@ -156,8 +197,7 @@ class WorkbenchTest(unittest.TestCase):
                 self.assertEqual(state["inboxSources"], [])
                 self.assertIs(state["routerThinking"], True)
                 self.assertEqual(request(server, path, {"thinking": "false"})[0], 400)
-                self.assertEqual(request(server, path, {"thinking": False},
-                                         {"Origin": "https://example.org"})[0], 403)
+                self.assertEqual(request(server, path, {"thinking": False}, {"Origin": "https://example.org"})[0], 403)
                 self.assertEqual(request(server, path, {"thinking": False}), (200, {"thinking": False}))
             with workbench(directory) as server:
                 server.app.mode = "live"
@@ -167,8 +207,7 @@ class WorkbenchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, workbench(Path(temp)) as server:
             for body in ([], "text", 42, True):
                 with self.subTest(body=body):
-                    self.assertEqual(request(server, "/api/demo", body),
-                                     (400, {"error": "请求正文应为 JSON 对象"}))
+                    self.assertEqual(request(server, "/api/demo", body), (400, {"error": "请求正文应为 JSON 对象"}))
             self.assertEqual(server.app.store.tasks(), [])
 
     def test_clarification_response_identifies_the_assigned_task(self):
@@ -187,8 +226,7 @@ class WorkbenchTest(unittest.TestCase):
             self.assertEqual(status, 200)
             task = await_task(server, "waiting", draft["taskId"])
             answer = {"text": "是", "questionId": task["questionId"]}
-            status, result = request(server, f"/api/tasks/{task['id']}/reply",
-                                     answer)
+            status, result = request(server, f"/api/tasks/{task['id']}/reply", answer)
             self.assertEqual((status, result["taskId"]), (200, draft["taskId"]))
             # The answer identifies the target; the actual reproduction steps
             # must continue the original Worker session, without asking again.
@@ -222,7 +260,12 @@ class WorkbenchTest(unittest.TestCase):
                 self.assertEqual(request(server, "/api/state", headers={"Origin": "null"})[0], 403)
                 self.assertEqual(request(server, "/api/state", headers={"Host": "other.local"})[0], 403)
                 self.assertIn('id="module-flow"', request(server, "/architecture")[1])
-                payload = {"issue": "123", "title": "读档后角色位置错误", "instruction": "排查复现条件", "eventId": "c1"}
+                payload = {
+                    "issue": "123",
+                    "title": "读档后角色位置错误",
+                    "instruction": "排查复现条件",
+                    "eventId": "c1",
+                }
                 self.assertEqual(request(server, "/api/demo", payload)[0], 200)
                 self.assertEqual(request(server, "/api/demo", payload)[0], 200)
                 before = await_task(server, "waiting")
@@ -241,12 +284,18 @@ class WorkbenchTest(unittest.TestCase):
                 self.assertIn(answer["text"], done["messages"][-1]["text"])
                 self.assertEqual(sum(m["role"] == "assistant" for m in done["messages"]), 2)
 
-
     def test_demo_distinguishes_two_tasks_in_the_same_thread(self):
         def submit(server, event_id, instruction):
-            code, result = request(server, "/api/demo", {
-                "issue": "17", "title": "读档", "instruction": instruction, "eventId": event_id,
-            })
+            code, result = request(
+                server,
+                "/api/demo",
+                {
+                    "issue": "17",
+                    "title": "读档",
+                    "instruction": instruction,
+                    "eventId": event_id,
+                },
+            )
             self.assertEqual(code, 200)
             return result["taskId"]
 
@@ -270,8 +319,9 @@ class WorkbenchTest(unittest.TestCase):
             draft = submit(server, "third", "补充操作系统信息")
             tasks = wait_for(server, lambda ts: draft in ts and ts[draft]["status"] == "waiting")
             self.assertIn(second, tasks[draft]["messages"][-1]["text"])
-            code, _ = request(server, f"/api/tasks/{draft}/reply",
-                              {"text": second, "questionId": tasks[draft]["questionId"]})
+            code, _ = request(
+                server, f"/api/tasks/{draft}/reply", {"text": second, "questionId": tasks[draft]["questionId"]}
+            )
             self.assertEqual(code, 200)
             tasks = wait_for(server, lambda ts: draft in ts[second]["mergedTaskIds"])
             self.assertEqual(set(tasks), {first, second})
@@ -284,8 +334,10 @@ class WorkbenchTest(unittest.TestCase):
                 self.assertEqual(request(server, path, {}), (502, {"error": "请先登录专用 CLI"}))
             for error_type in (RuntimeError, TypeError):
                 with self.subTest(error_type=error_type):
-                    with self.assertLogs("sa.web", level="ERROR") as logs, patch.object(
-                            server.app.service, "reconcile", side_effect=error_type("internal detail")):
+                    with (
+                        self.assertLogs("sa.web", level="ERROR") as logs,
+                        patch.object(server.app.service, "reconcile", side_effect=error_type("internal detail")),
+                    ):
                         status, response = request(server, path, {})
                     self.assertEqual(status, 500)
                     self.assertNotIn("internal detail", response["error"])

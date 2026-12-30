@@ -110,11 +110,15 @@ class TaskMaterials:
         Returns:
             与上传顺序一致的引用，包含用于去重的内容摘要。
         """
-        return [{"name": name, "origin": "localhost", "kind": "image",
-                 "sha256": hashlib.sha256(content).hexdigest()} for name, _, content in uploads]
+        return [
+            {"name": name, "origin": "localhost", "kind": "image", "sha256": hashlib.sha256(content).hexdigest()}
+            for name, _, content in uploads
+        ]
 
     @staticmethod
-    def add_uploads(db: sqlite3.Connection, task_id: str, refs: list[dict[str, object]], uploads: list[LocalImage]) -> list[str]:
+    def add_uploads(
+        db: sqlite3.Connection, task_id: str, refs: list[dict[str, object]], uploads: list[LocalImage]
+    ) -> list[str]:
         """去重并保存本地图片，已存在的图片不重复占用配额。
 
         Args:
@@ -183,15 +187,29 @@ class TaskMaterials:
             if count >= MAX_ATTACHMENTS:
                 if "overflow" not in keys:
                     AttachmentDAO.insert_reference(
-                        db, task_id, instance, key="overflow", reference="{}", name="其余附件",
-                        kind="file", status="unsupported", error="单个任务最多自动读取 8 个附件，其余材料尚未读取",
+                        db,
+                        task_id,
+                        instance,
+                        key="overflow",
+                        reference="{}",
+                        name="其余附件",
+                        kind="file",
+                        status="unsupported",
+                        error="单个任务最多自动读取 8 个附件，其余材料尚未读取",
                     )
                 linked.append("overflow")
                 break
             name = str(reference.get("name") or "附件")[:240]
             kind: AttachmentKind = "image" if reference.get("kind") == "image" else "file"
             AttachmentDAO.insert_reference(
-                db, task_id, instance, key=key, reference=serialized, name=name, kind=kind, status="pending",
+                db,
+                task_id,
+                instance,
+                key=key,
+                reference=serialized,
+                name=name,
+                kind=kind,
+                status="pending",
             )
             keys.add(key)
             linked.append(key)
@@ -211,8 +229,13 @@ class TaskMaterials:
         """
         return [
             {
-                "id": row["id"], "name": row["name"], "kind": row["kind"], "status": row["status"],
-                "mimeType": row["mime_type"], "size": row["size"], "error": row["error"],
+                "id": row["id"],
+                "name": row["name"],
+                "kind": row["kind"],
+                "status": row["status"],
+                "mimeType": row["mime_type"],
+                "size": row["size"],
+                "error": row["error"],
             }
             for row in AttachmentDAO.list_metadata(db, task_id)
         ]
@@ -306,7 +329,13 @@ class TaskMaterials:
                     status = "ready"
             with self.store.transaction() as db:
                 AttachmentDAO.finish_pending(
-                    db, task_id, row["id"], status=status, mime=mime, content=content, error=error,
+                    db,
+                    task_id,
+                    row["id"],
+                    status=status,
+                    mime=mime,
+                    content=content,
+                    error=error,
                 )
 
     def worker_input(self, task_id: str) -> tuple[list[AttachmentMetadata], list[InputImage]]:
@@ -320,8 +349,10 @@ class TaskMaterials:
         """
         with self.store.transaction() as db:
             manifest = self._list_metadata(db, task_id)
-            images: list[InputImage] = [{"id": row["id"], "mimeType": row["mime_type"], "data": row["content"]}
-                      for row in AttachmentDAO.list_images(db, task_id)]
+            images: list[InputImage] = [
+                {"id": row["id"], "mimeType": row["mime_type"], "data": row["content"]}
+                for row in AttachmentDAO.list_images(db, task_id)
+            ]
         return manifest, images
 
     def read(self, task_id: str, attachment_id: str) -> tuple[str, bytes] | None:

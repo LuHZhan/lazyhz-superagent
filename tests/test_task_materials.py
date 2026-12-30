@@ -23,8 +23,14 @@ PNG = b"\x89PNG\r\n\x1a\nimage-fixture"
 
 
 def reference(index=1):
-    return {"name": f"image-{index}.png", "kind": "image", "sourceUrl": f"/private/image/{index}",
-            "origin": "description", "issueCode": "4617", "imageCount": 1}
+    return {
+        "name": f"image-{index}.png",
+        "kind": "image",
+        "sourceUrl": f"/private/image/{index}",
+        "origin": "description",
+        "issueCode": "4617",
+        "imageCount": 1,
+    }
 
 
 class CaptureRuntime:
@@ -55,11 +61,20 @@ class TaskMaterialsTests(unittest.TestCase):
         self.service.materials.loaders["coding:test"] = self.loader
 
     def accept(self, event_id="1", attachments=None):
-        return self.service.accept(Trigger(
-            source="coding", source_instance="coding:test", event_id=event_id,
-            thread_id="coding:test/bugs/4617", issue="4617", title="BUG", actor_id="owner",
-            content="分析图片", description="![图片](/private/image/1)",
-            attachments=[reference()] if attachments is None else attachments))
+        return self.service.accept(
+            Trigger(
+                source="coding",
+                source_instance="coding:test",
+                event_id=event_id,
+                thread_id="coding:test/bugs/4617",
+                issue="4617",
+                title="BUG",
+                actor_id="owner",
+                content="分析图片",
+                description="![图片](/private/image/1)",
+                attachments=[reference()] if attachments is None else attachments,
+            )
+        )
 
     def test_ingress_is_immediate_and_worker_receives_bytes_not_credentials(self) -> None:
         """只有本轮 Worker 输入携带图片字节，已领取的任务仍保留原始附件视图。"""
@@ -94,13 +109,22 @@ class TaskMaterialsTests(unittest.TestCase):
         task_id = self.accept(attachments=[])
         self.service.route_next()
         self.service.execute(self.service.claim(True))
-        trigger = Trigger("localhost", "localhost", "follow-up:photo", f"localhost:{task_id}",
-                          "", "", "owner", "请按截图核对", task_id=task_id)
+        trigger = Trigger(
+            "localhost",
+            "localhost",
+            "follow-up:photo",
+            f"localhost:{task_id}",
+            "",
+            "",
+            "owner",
+            "请按截图核对",
+            task_id=task_id,
+        )
         uploads = [("expected.png", "image/png", PNG)]
         for _ in range(2):
             self.assertEqual(self.service.accept(trigger, uploads=uploads), task_id)
-        task, = self.service.list_tasks()
-        material, = task["attachments"]
+        (task,) = self.service.list_tasks()
+        (material,) = task["attachments"]
         self.assertEqual((material["name"], material["status"]), ("expected.png", "ready"))
         self.assertNotIn("attachmentIds", task["messages"][0])
         self.assertEqual(task["messages"][-1]["attachmentIds"], [material["id"]])
@@ -120,15 +144,24 @@ class TaskMaterialsTests(unittest.TestCase):
         self.service.route_next()
         self.service.execute(self.service.claim(True))
         for index in range(2):
-            trigger = Trigger("localhost", "localhost", f"event:{index}", f"localhost:{task_id}",
-                              "", "", "owner", f"对照图片 {index}", task_id=task_id)
+            trigger = Trigger(
+                "localhost",
+                "localhost",
+                f"event:{index}",
+                f"localhost:{task_id}",
+                "",
+                "",
+                "owner",
+                f"对照图片 {index}",
+                task_id=task_id,
+            )
             self.service.accept(trigger, uploads=[("expected.png", "image/png", PNG)])
             self.service.execute(self.service.claim(True))
         self.store.close()
         reopened = Store(self.directory)
         self.addCleanup(reopened.close)
-        task, = reopened.tasks()
-        file, = task["attachments"]
+        (task,) = reopened.tasks()
+        (file,) = task["attachments"]
         links = [msg["attachmentIds"] for msg in task["messages"] if "attachmentIds" in msg]
         self.assertEqual(links, [[file["id"]], [file["id"]]])
 
@@ -148,15 +181,29 @@ class TaskMaterialsTests(unittest.TestCase):
         with patch.object(self.runtime, "run_turn", return_value=WorkerOutput("question", "版本？")):
             self.service.execute(self.service.claim(True))
         question_id = self.service.list_tasks()[0]["questionId"]
-        reply = Trigger("localhost", "localhost", question_id, f"localhost:{task_id}", "", "", "owner", "v1",
-                        task_id=task_id, reply_to=question_id)
+        reply = Trigger(
+            "localhost",
+            "localhost",
+            question_id,
+            f"localhost:{task_id}",
+            "",
+            "",
+            "owner",
+            "v1",
+            task_id=task_id,
+            reply_to=question_id,
+        )
         self.service.accept(reply)
         with self.store.transaction() as db:
-            event = db.execute("SELECT data FROM events WHERE source_instance='localhost' AND event_id=?", (question_id,)).fetchone()
+            event = db.execute(
+                "SELECT data FROM events WHERE source_instance='localhost' AND event_id=?", (question_id,)
+            ).fetchone()
             value = json.loads(event["data"])
             value.pop("attachments")
-            db.execute("UPDATE events SET data=? WHERE source_instance='localhost' AND event_id=?",
-                       (json.dumps(value), question_id))
+            db.execute(
+                "UPDATE events SET data=? WHERE source_instance='localhost' AND event_id=?",
+                (json.dumps(value), question_id),
+            )
         self.assertEqual(self.service.accept(reply), task_id)
 
     def test_private_exception_details_are_not_exposed(self):
@@ -176,8 +223,7 @@ class TaskMaterialsTests(unittest.TestCase):
         self.assertEqual(material["status"], "unsupported")
 
     def test_bad_type_and_size_do_not_reach_worker(self):
-        for mime, value in (("text/html", b"<script>bad</script>"),
-                            ("image/png", b"a" * (MAX_ATTACHMENT_BYTES + 1))):
+        for mime, value in (("text/html", b"<script>bad</script>"), ("image/png", b"a" * (MAX_ATTACHMENT_BYTES + 1))):
             with self.subTest(mime=mime):
                 self.loader.return_value = mime, value
                 task_id = self.accept(str(len(self.service.list_tasks()) + 1))
@@ -210,7 +256,9 @@ class TaskMaterialsTests(unittest.TestCase):
         self.assertEqual(len(self.service.list_tasks()), 1)
         self.assertEqual(len(self.service.list_tasks()[0]["attachments"]), 2)
         with self.store.transaction() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM task_attachments WHERE task_id=?", (draft,)).fetchone()[0], 0)
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM task_attachments WHERE task_id=?", (draft,)).fetchone()[0], 0
+            )
         self.store.close()
         reopened = Store(self.directory)
         self.addCleanup(reopened.close)
@@ -226,9 +274,11 @@ class TaskMaterialsTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
             thread.start()
             try:
-                for path, status, headers in ((attachment["url"], 200, {}),
-                                             (attachment["url"].replace(task_id, "other"), 404, {}),
-                                             (attachment["url"], 403, {"Origin": "https://evil.example"})):
+                for path, status, headers in (
+                    (attachment["url"], 200, {}),
+                    (attachment["url"].replace(task_id, "other"), 404, {}),
+                    (attachment["url"], 403, {"Origin": "https://evil.example"}),
+                ):
                     connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
                     try:
                         connection.request("GET", path, headers=headers)

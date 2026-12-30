@@ -60,8 +60,11 @@ def _installations(devices: dict[str, dict[str, object]]) -> dict[str, tuple[Pat
         选项 ID 对应的本地目录和展示标签。
     """
     candidates = [(root, "Windows 安装记录") for root in _windows_roots()]
-    candidates.extend((Path(row["root"]), f"已登记 · {key}") for key, row in devices.items()
-                      if row.get("type") == "android_mumu" and isinstance(row.get("root"), str))
+    candidates.extend(
+        (Path(row["root"]), f"已登记 · {key}")
+        for key, row in devices.items()
+        if row.get("type") == "android_mumu" and isinstance(row.get("root"), str)
+    )
     options = {}
     for root, source in candidates:
         if not root.is_absolute() or (os.name == "nt" and len(root.drive) != 2):
@@ -87,9 +90,11 @@ def inventory(path: Path, *, busy: AbstractSet[tuple[str, int]] = frozenset()) -
     """
     raw = path.read_bytes() if path.exists() else b""
     data = tomllib.loads(raw.decode("utf-8-sig"))
-    allowed = {"environments": ("image", "cpus", "memory_mb", "network", "python", "enabled"),
-               "services": ("environment", "driver", "container_port", "publish_host", "allow_outbound", "enabled"),
-               "devices": ("type", "vm_index", "adb_server_port", "enabled")}
+    allowed = {
+        "environments": ("image", "cpus", "memory_mb", "network", "python", "enabled"),
+        "services": ("environment", "driver", "container_port", "publish_host", "allow_outbound", "enabled"),
+        "devices": ("type", "vm_index", "adb_server_port", "enabled"),
+    }
     tables = {}
     for table, fields in allowed.items():
         rows = data.get(table, {})
@@ -112,13 +117,19 @@ def inventory(path: Path, *, busy: AbstractSet[tuple[str, int]] = frozenset()) -
             manager = Path(root) / "nx_main" / "MuMuManager.exe"
             if (str(manager).casefold(), device["vm_index"]) in busy:
                 occupied.append(key)
-    return {"resourceRevision": hashlib.sha256(raw).hexdigest(), "resourceToml": preview,
-            "resources": tables, "busyDevices": occupied,
-            "installations": {key: label for key, (_, label) in options.items()}}
+    return {
+        "resourceRevision": hashlib.sha256(raw).hexdigest(),
+        "resourceToml": preview,
+        "resources": tables,
+        "busyDevices": occupied,
+        "installations": {key: label for key, (_, label) in options.items()},
+    }
 
 
 def _values(
-    kind: str, fields: dict[str, object], data: dict[str, dict[str, dict[str, object]]],
+    kind: str,
+    fields: dict[str, object],
+    data: dict[str, dict[str, dict[str, object]]],
 ) -> dict[str, object]:
     """校验工作台表单并构造受控字段，不允许指定可执行路径或开放网络。
 
@@ -136,32 +147,56 @@ def _values(
     check(isinstance(fields, dict) and type(fields.get("enabled")) is bool, "请选择资源启用状态")
     enabled = fields["enabled"]
     if kind == "environments":
-        check(fields.keys() == {"image", "cpus", "memory_mb", "enabled"}, "Docker 环境只允许设置镜像、CPU、内存和启用状态")
-        check(isinstance(fields["image"], str) and type(fields["cpus"]) in (int, float)
-              and type(fields["memory_mb"]) is int, "请填写镜像名、CPU 数量和整数内存配额")
+        check(
+            fields.keys() == {"image", "cpus", "memory_mb", "enabled"}, "Docker 环境只允许设置镜像、CPU、内存和启用状态"
+        )
+        check(
+            isinstance(fields["image"], str)
+            and type(fields["cpus"]) in (int, float)
+            and type(fields["memory_mb"]) is int,
+            "请填写镜像名、CPU 数量和整数内存配额",
+        )
         return fields
     if kind == "devices":
-        check(fields.keys() == {"installation", "vm_index", "adb_server_port", "enabled"},
-              "只能选择本机已发现或已登记的 MuMu 安装，不能指定路径")
+        check(
+            fields.keys() == {"installation", "vm_index", "adb_server_port", "enabled"},
+            "只能选择本机已发现或已登记的 MuMu 安装，不能指定路径",
+        )
         options = _installations(data.get("devices", {}))
         key = fields["installation"]
         check(isinstance(key, str) and key in options, "MuMu 安装已失效，请刷新后重新选择")
         index, port = fields["vm_index"], fields["adb_server_port"]
         check(type(index) is int and index >= 0, "实例编号必须是非负整数")
         check(type(port) is int and 1 <= port <= 65535, "ADB 服务端口必须在 1 到 65535 之间")
-        return {"type": "android_mumu", "root": str(options[key][0]), "vm_index": index,
-                "adb_server_port": port, "enabled": enabled}
+        return {
+            "type": "android_mumu",
+            "root": str(options[key][0]),
+            "vm_index": index,
+            "adb_server_port": port,
+            "enabled": enabled,
+        }
     check(fields.keys() == {"environment", "container_port", "enabled"}, "Metro 只接受环境、端口和启用状态")
     env, port = fields["environment"], fields["container_port"]
     check(isinstance(env, str) and env in data.get("environments", {}), "请选择已登记的 Docker 环境")
     check(not enabled or data["environments"][env].get("enabled", True) is True, f"Docker 环境 {env} 已停用")
     check(type(port) is int and 1 <= port <= 65535, "Metro 端口必须在 1 到 65535 之间")
-    return {"driver": "expo_metro", "environment": env, "container_port": port,
-            "publish_host": "127.0.0.1", "allow_outbound": False, "enabled": enabled}
+    return {
+        "driver": "expo_metro",
+        "environment": env,
+        "container_port": port,
+        "publish_host": "127.0.0.1",
+        "allow_outbound": False,
+        "enabled": enabled,
+    }
 
 
 def _render_update(
-    text: str, kind: str, key: str, values: dict[str, object], *, create: bool,
+    text: str,
+    kind: str,
+    key: str,
+    values: dict[str, object],
+    *,
+    create: bool,
 ) -> str:
     """在原 TOML 文档中更新指定表，保留其他配置和注释。
 
@@ -217,8 +252,10 @@ def save(path: Path, request: dict[str, object], *, catalog: EnvironmentCatalog 
     text = raw.decode("utf-8-sig")
     data = tomllib.loads(text)
     table = data.get(kind, {})
-    check(isinstance(table, dict) and (key not in table if create else key in table),
-          "资源 ID 已存在" if create else "资源已不存在，请刷新")
+    check(
+        isinstance(table, dict) and (key not in table if create else key in table),
+        "资源 ID 已存在" if create else "资源已不存在，请刷新",
+    )
     existing = table.get(key, {})
     if kind == "environments":
         check(catalog is not None, "当前未配置 Docker 执行器")

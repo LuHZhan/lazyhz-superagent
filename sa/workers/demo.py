@@ -20,7 +20,10 @@ class DemoWorkerRuntime:
         self._permission_results: dict[tuple[str, str], PermissionResult] = {}
 
     def interpret_permissions(
-        self, task: WorkerBinding, context: PermissionContext, save_session: SessionRecorder,
+        self,
+        task: WorkerBinding,
+        context: PermissionContext,
+        save_session: SessionRecorder,
     ) -> PermissionResult:
         """用演示规则逐条解释指令，记录可恢复的回合结果。
 
@@ -45,8 +48,7 @@ class DemoWorkerRuntime:
                 read, write = self._permission_change(text, repo, state)
                 if read == "keep" and write == "keep":
                     continue
-                changes.append({"repository_id": repo["id"], "read": read, "write": write,
-                                "evidence": message["text"]})
+                changes.append({"repository_id": repo["id"], "read": read, "write": write, "evidence": message["text"]})
                 if read != "keep":
                     state["read"] = read
                 if write != "keep":
@@ -58,7 +60,9 @@ class DemoWorkerRuntime:
 
     @staticmethod
     def _permission_change(
-        text: str, repo: PermissionRepository, current: dict[str, str],
+        text: str,
+        repo: PermissionRepository,
+        current: dict[str, str],
     ) -> tuple[PermissionAction, PermissionAction]:
         """依据演示指令计算单个仓库的读写意图，普通修复指令不解除已有禁止。
 
@@ -72,7 +76,9 @@ class DemoWorkerRuntime:
         """
         role_name = {"frontend": "前端", "backend": "后端"}.get(repo.get("role"))
         names = [repo["id"]] + ([role_name] if role_name else [])
-        selected = any(name in text for name in names) or any(name in text for name in ("所有仓库", "任何仓库", "全部仓库"))
+        selected = any(name in text for name in names) or any(
+            name in text for name in ("所有仓库", "任何仓库", "全部仓库")
+        )
         if selected and re.search(r"禁止(?:读取|访问)|不要(?:读取|访问)|不许(?:读|访问)|不能(?:读|访问)", text):
             return "deny", "deny"
         if selected and re.search(r"保持不动|保持原样|禁止修改|不要修改|不许修改|先别改", text):
@@ -95,7 +101,11 @@ class DemoWorkerRuntime:
         return self._permission_results.get((session_id, turn_id))
 
     def run_turn(
-        self, task: WorkerInput, text: str, session_id: str | None, save_session: SessionRecorder,
+        self,
+        task: WorkerInput,
+        text: str,
+        session_id: str | None,
+        save_session: SessionRecorder,
     ) -> WorkerOutput:
         """按演示规则模拟回执、仓库申请和问答。
 

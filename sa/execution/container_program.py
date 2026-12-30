@@ -200,9 +200,12 @@ def run(request: ReadRequest | PatchRequest) -> ReadResult | PatchResult:
         start = request["offset"]
         end = min(len(text), start + request["limit"])
         return {
-            "path": request["path"], "text": text[start:end], "offset": start,
+            "path": request["path"],
+            "text": text[start:end],
+            "offset": start,
             "nextOffset": end if end < len(text) else None,
-            "totalCharacters": len(text), "truncated": end < len(text),
+            "totalCharacters": len(text),
+            "truncated": end < len(text),
         }
     finally:
         os.close(parent)

@@ -102,7 +102,14 @@ class SourceSearchTests(unittest.TestCase):
         programs = []
 
         def isolated(
-            task: str, environment: str, mounts: list, argv: list[str], *, cwd: str, timeout: int, _input: str,
+            task: str,
+            environment: str,
+            mounts: list,
+            argv: list[str],
+            *,
+            cwd: str,
+            timeout: int,
+            _input: str,
         ) -> dict:
             """保持检索协议，仅将容器工作区映射到临时目录。
 
@@ -125,18 +132,29 @@ class SourceSearchTests(unittest.TestCase):
             self.assertEqual(request["root"], cwd)
             request["root"] = str(self.root)
             completed = subprocess.run(
-                [sys.executable, "-X", "utf8", *argv[1:]], cwd=self.root,
-                input=json.dumps(request), capture_output=True, encoding="utf8", check=True, timeout=timeout,
+                [sys.executable, "-X", "utf8", *argv[1:]],
+                cwd=self.root,
+                input=json.dumps(request),
+                capture_output=True,
+                encoding="utf8",
+                check=True,
+                timeout=timeout,
             )
-            return {"exitCode": 0, "status": "completed", "stdout": completed.stdout,
-                    "truncated": False, "containerId": "container"}
+            return {
+                "exitCode": 0,
+                "status": "completed",
+                "stdout": completed.stdout,
+                "truncated": False,
+                "containerId": "container",
+            }
 
         self.executor.execute = isolated
         args = ("attempt", "default", self.mounts, "app")
         result = self.executor.search_source(*args, "chapters.*", "章节")
         self.assertEqual(result["matches"][0]["line"], 2)
-        self.assertEqual(self.executor.source_digests(*args, ["章节.tsx"]),
-                         {"章节.tsx": result["matches"][0]["sha256"]})
+        self.assertEqual(
+            self.executor.source_digests(*args, ["章节.tsx"]), {"章节.tsx": result["matches"][0]["sha256"]}
+        )
         self.assertEqual(self.executor.search_source(*args, '$(echo "x")', "")["matches"], [])
         anchor = {k: result["matches"][0][k] for k in ("path", "line", "sha256")}
         window = self.executor.source_context(*args, anchor)

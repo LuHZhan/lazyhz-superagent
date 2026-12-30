@@ -35,8 +35,10 @@ def get_bound_attempt(db: Connection, task_id: str, attempt: str, status: str) -
     """
     run = dbs.get_latest_run(db, task_id)
     step = dbs.get_latest_attempt(db, run["id"]) if run else None
-    check(step and step["id"] == attempt and step["status"] == status and run["status"] == "running",
-          "本次验证已结束或尝试已失效")
+    check(
+        step and step["id"] == attempt and step["status"] == status and run["status"] == "running",
+        "本次验证已结束或尝试已失效",
+    )
     return run, step
 
 
@@ -75,7 +77,11 @@ class VerificationSessions:
 
     @contextmanager
     def worker(
-        self, task_id: str, attempt: str, prompt: str, tools: WorkerTools | None = None,
+        self,
+        task_id: str,
+        attempt: str,
+        prompt: str,
+        tools: WorkerTools | None = None,
     ) -> Iterator[tuple[Worker, WorkerInput]]:
         """每次创建独立的身份及 Runtime，退出时关闭会话并释放占用。
 
@@ -98,9 +104,15 @@ class VerificationSessions:
             self.active[attempt] = registry
         try:
             task: WorkerInput = {
-                "id": task_id, "workerId": identifier(), "assignmentId": attempt, "runId": attempt,
-                "workerTypeId": type_id, "workerConfigId": config_id,
-                "issue": task_id, "title": "任务验证", "verificationPrompt": prompt,
+                "id": task_id,
+                "workerId": identifier(),
+                "assignmentId": attempt,
+                "runId": attempt,
+                "workerTypeId": type_id,
+                "workerConfigId": config_id,
+                "issue": task_id,
+                "title": "任务验证",
+                "verificationPrompt": prompt,
             }
             yield registry.get(task), task
         finally:
@@ -132,8 +144,12 @@ class VerificationSessions:
         Returns:
             新的 Worker 及隔离的会话输入，继承宿主选择的 Worker 类型和配置。
         """
-        reviewer: WorkerInput = {**author, "workerId": identifier(), "vacRole": "reviewer",
-                                 "verificationPrompt": prompt}
+        reviewer: WorkerInput = {
+            **author,
+            "workerId": identifier(),
+            "vacRole": "reviewer",
+            "verificationPrompt": prompt,
+        }
         with self.guard:
             registry = self.active.get(author["assignmentId"])
             check(registry and not self.closed, "验证会话已关闭")

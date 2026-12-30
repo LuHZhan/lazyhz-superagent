@@ -45,10 +45,19 @@ PLAN_SCOPE = "chatgpt.tokens.use.direct"
 APP_NAME = "lazyhz-superagent"
 # 只容忍签发方与本机之间少量 iat/nbf 时差；不用于延长凭据有效期。
 ID_TOKEN_CLOCK_SKEW_SECONDS = 30
-TERMINAL_REFRESH = frozenset({"invalid_grant", "invalid_refresh_token", "token_expired",
-                            "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"})
-SUSPENSIONS = frozenset({"auth_required", "access_denied", "rate_limited", "refresh_uncertain",
-                        "invalid_client", "invalid_response"})
+TERMINAL_REFRESH = frozenset(
+    {
+        "invalid_grant",
+        "invalid_refresh_token",
+        "token_expired",
+        "refresh_token_expired",
+        "refresh_token_invalidated",
+        "refresh_token_reused",
+    }
+)
+SUSPENSIONS = frozenset(
+    {"auth_required", "access_denied", "rate_limited", "refresh_uncertain", "invalid_client", "invalid_response"}
+)
 STOP_MESSAGES = {
     "auth_required": "ChatGPT 授权已失效，请主动重新登录 SA。",
     "access_denied": "ChatGPT 权限或账号策略拒绝了请求，已暂停；请核对授权与官方限制。",
@@ -113,7 +122,11 @@ class _LogoutStatus(AuthStatus):
 
 class _AuthRequest(Protocol):
     def __call__(
-        self, method: str, path: str, fields: dict[str, str] | None = None, /,
+        self,
+        method: str,
+        path: str,
+        fields: dict[str, str] | None = None,
+        /,
     ) -> dict[str, object]: ...
 
 
@@ -177,16 +190,25 @@ def _request(method: str, path: str, fields: dict[str, str] | None = None) -> di
     connection = http.client.HTTPSConnection("auth.openai.com", timeout=20)
     try:
         body = urlencode(fields).encode("utf-8") if fields else None
-        connection.request(method, path, body=body, headers={
-            "Accept": "application/json", "User-Agent": "lazyhz-superagent/0.2.0",
-            **({"Content-Type": "application/x-www-form-urlencoded"} if body else {}),
-        })
+        connection.request(
+            method,
+            path,
+            body=body,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "lazyhz-superagent/0.2.0",
+                **({"Content-Type": "application/x-www-form-urlencoded"} if body else {}),
+            },
+        )
         response = connection.getresponse()
         # 多读一个字节用于判断是否超限，避免把异常大响应全部放入内存。
         raw = response.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
-            raise AuthError("OpenAI 授权响应超过安全上限。", code="invalid_response",
-                            diagnostic={"stage": "http_response", "reason": "size_limit"})
+            raise AuthError(
+                "OpenAI 授权响应超过安全上限。",
+                code="invalid_response",
+                diagnostic={"stage": "http_response", "reason": "size_limit"},
+            )
         try:
             value = json.loads(raw) if raw else {}
         except (ValueError, UnicodeError):
@@ -197,8 +219,11 @@ def _request(method: str, path: str, fields: dict[str, str] | None = None) -> di
                 code = code.get("code")
             raise _HttpFailure(response.status, code if isinstance(code, str) else "")
         if not isinstance(value, dict):
-            raise AuthError("OpenAI 授权响应格式无效。", code="invalid_response",
-                            diagnostic={"stage": "http_response", "reason": "json_object"})
+            raise AuthError(
+                "OpenAI 授权响应格式无效。",
+                code="invalid_response",
+                diagnostic={"stage": "http_response", "reason": "json_object"},
+            )
         return value
     except (OSError, http.client.HTTPException):
         # 网络中断时无法确定授权码或 refresh token 是否已被服务端消费。
@@ -222,8 +247,11 @@ def _token(value: object, *, field: str | None = None) -> str:
         AuthError: 凭据为空、过长或包含非法字符。
     """
     if not isinstance(value, str) or not value or len(value) > 65536 or any(not 33 <= ord(c) <= 126 for c in value):
-        raise AuthError("OpenAI 返回的凭据格式无效。", code="invalid_response",
-                        diagnostic={"stage": "token_response", "reason": field} if field else None)
+        raise AuthError(
+            "OpenAI 返回的凭据格式无效。",
+            code="invalid_response",
+            diagnostic={"stage": "token_response", "reason": field} if field else None,
+        )
     return value
 
 
@@ -239,8 +267,13 @@ def _registration(value: object) -> str:
     Raises:
         AuthError: 标识的前缀、长度或字符范围不合法。
     """
-    if (not isinstance(value, str) or not value.startswith("oaiapp_") or len(value) > 256
-            or not value.isascii() or not all(c.isalnum() or c in "_-" for c in value)):
+    if (
+        not isinstance(value, str)
+        or not value.startswith("oaiapp_")
+        or len(value) > 256
+        or not value.isascii()
+        or not all(c.isalnum() or c in "_-" for c in value)
+    ):
         raise AuthError("OpenAI 未返回有效的客户端注册 ID。", code="invalid_response")
     return value
 
@@ -268,13 +301,19 @@ def _identity_error(error: Exception, stage: str) -> AuthError:
         if isinstance(error, error_type):
             reason = category
             break
-    return AuthError(f"OpenAI 身份校验失败 [{reason}]，未激活此账号。"
-                    "此错误仅表示本次身份校验未通过，请勿关闭校验后重试。",
-                    code="invalid_identity", diagnostic={"stage": "id_token", "reason": reason})
+    return AuthError(
+        f"OpenAI 身份校验失败 [{reason}]，未激活此账号。此错误仅表示本次身份校验未通过，请勿关闭校验后重试。",
+        code="invalid_identity",
+        diagnostic={"stage": "id_token", "reason": reason},
+    )
 
 
 def _validate_id(
-    token: str, client_id: str, *, nonce: str | None = None, subject: str | None = None,
+    token: str,
+    client_id: str,
+    *,
+    nonce: str | None = None,
+    subject: str | None = None,
     request: _AuthRequest = _request,
 ) -> dict[str, object]:
     """按固定的官方密钥来源和算法验证 ID token，再核对账号绑定。
@@ -304,18 +343,30 @@ def _validate_id(
         if not isinstance(keys, list) or not 1 <= len(keys) <= 64:
             raise ValueError("keys")
         reason = "signing_key_match"
-        matching = [key for key in keys if isinstance(key, dict) and key.get("kid") == header["kid"]
-                    and key.get("kty") == "RSA" and key.get("use", "sig") == "sig"
-                    and key.get("alg", "RS256") == "RS256"]
+        matching = [
+            key
+            for key in keys
+            if isinstance(key, dict)
+            and key.get("kid") == header["kid"]
+            and key.get("kty") == "RSA"
+            and key.get("use", "sig") == "sig"
+            and key.get("alg", "RS256") == "RS256"
+        ]
         if len(matching) != 1:
             raise ValueError("key")
         reason = "signing_key_format"
         key = jwt.PyJWK.from_dict(matching[0], algorithm="RS256").key
         reason = "claims_format"
         # PyJWT 同时验证签名、签发方、接收方及时间字段，不能只做 JWT 解码。
-        claims = jwt.decode(token, key, algorithms=["RS256"], audience=client_id, issuer=ISSUER,
-                            leeway=ID_TOKEN_CLOCK_SKEW_SECONDS,
-                            options={"require": ["iss", "sub", "aud", "exp", "iat"]})
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=["RS256"],
+            audience=client_id,
+            issuer=ISSUER,
+            leeway=ID_TOKEN_CLOCK_SKEW_SECONDS,
+            options={"require": ["iss", "sub", "aud", "exp", "iat"]},
+        )
         # PyJWT 的 leeway 同时作用于 exp，因此在签名与 claims 校验后再次严格核对
         # exp。只接受尚未过期的身份令牌，iat/nbf 容差不能成为延长有效期的理由。
         if int(claims["exp"]) <= time.time():
@@ -331,8 +382,9 @@ def _validate_id(
         if not isinstance(claims["sub"], str) or not claims["sub"]:
             raise ValueError("subject")
         reason = "nonce"
-        if nonce is not None and (not isinstance(claims.get("nonce"), str)
-                                  or not hmac.compare_digest(claims["nonce"], nonce)):
+        if nonce is not None and (
+            not isinstance(claims.get("nonce"), str) or not hmac.compare_digest(claims["nonce"], nonce)
+        ):
             raise ValueError("nonce")
         reason = "account_match"
         if subject is not None and not hmac.compare_digest(claims["sub"], subject):
@@ -365,7 +417,9 @@ def _parse_callback_query(query: str, expected_state: str) -> dict[str, str] | N
 
 
 def _callback_parameters(
-    request: BaseHTTPRequestHandler, expected_state: str, received: bool,
+    request: BaseHTTPRequestHandler,
+    expected_state: str,
+    received: bool,
 ) -> dict[str, str] | None:
     """仅解析首次有效的本机回调，拒绝绝对 URL 和端口不匹配的请求。
 
@@ -383,7 +437,9 @@ def _callback_parameters(
         request.client_address[0] == "127.0.0.1"
         and request.headers.get("Host") == expected_host
         and parts.path == "/auth/callback"
-        and not parts.scheme and not parts.netloc and not parts.fragment
+        and not parts.scheme
+        and not parts.netloc
+        and not parts.fragment
         and len(request.path) < 16384
     )
     if not local_callback or received:
@@ -392,7 +448,10 @@ def _callback_parameters(
 
 
 def _wait_callback(
-    parameters: dict[str, str], *, open_browser: Callable[[str], bool], timeout: float,
+    parameters: dict[str, str],
+    *,
+    open_browser: Callable[[str], bool],
+    timeout: float,
 ) -> dict[str, str]:
     """启动本机回调服务并等待一次有效授权结果，此时尚未验证身份。
 
@@ -421,8 +480,9 @@ def _wait_callback(
             if params is not None:
                 result.update(params)
             # 浏览器收到 200 只代表回调已接收，身份验证与凭据保存仍由 login() 继续完成。
-            body = ("授权回调已收到，SA 将继续校验身份；最终登录结果请查看启动 SA 的终端。"
-                    if valid else "无效的授权回调。").encode("utf-8")
+            body = (
+                "授权回调已收到，SA 将继续校验身份；最终登录结果请查看启动 SA 的终端。" if valid else "无效的授权回调。"
+            ).encode("utf-8")
             self.send_response(200 if valid else 400)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -469,7 +529,11 @@ class SiwcAuth:
     """管理受保护的账号注册记录，串行修改凭据并向调用方提供授权状态。"""
 
     def __init__(
-        self, root: Path, *, request: _AuthRequest | None = None, clock: Callable[[], float] = time.time,
+        self,
+        root: Path,
+        *,
+        request: _AuthRequest | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         # 网络请求与时间可注入，使回归测试不依赖真实账号，也无需等待令牌自然到期。
         self.store = CredentialStore(root)
@@ -488,30 +552,48 @@ class SiwcAuth:
         state = self.store.read()
         if state is None:
             # host_id 随首次状态一起持久化；后续登录复用，不能每次启动都生成新主机身份。
-            state = {"version": 1, "host_id": "urn:uuid:" + str(uuid.uuid4()), "registrations": {},
-                     "active": None, "suspended": None, "auth_epoch": 0}
+            state = {
+                "version": 1,
+                "host_id": "urn:uuid:" + str(uuid.uuid4()),
+                "registrations": {},
+                "active": None,
+                "suspended": None,
+                "auth_epoch": 0,
+            }
             self.store.write(state)
-        if (not isinstance(state.get("registrations"), dict) or not isinstance(state.get("auth_epoch"), int)
-                or isinstance(state["auth_epoch"], bool) or state["auth_epoch"] < 0
-                or not isinstance(state.get("host_id"), str) or not state["host_id"].startswith("urn:uuid:")
-                or state.get("suspended") not in (None, *SUSPENSIONS)):
+        if (
+            not isinstance(state.get("registrations"), dict)
+            or not isinstance(state.get("auth_epoch"), int)
+            or isinstance(state["auth_epoch"], bool)
+            or state["auth_epoch"] < 0
+            or not isinstance(state.get("host_id"), str)
+            or not state["host_id"].startswith("urn:uuid:")
+            or state.get("suspended") not in (None, *SUSPENSIONS)
+        ):
             raise AuthError("SIWC 凭据状态无效，已停止使用。", code="storage_error")
         try:
             uuid.UUID(state["host_id"][9:])
             pending = state.get("pending_registration")
             if pending is not None:
-                if (not isinstance(pending, dict) or set(pending) != {"client_id", "host_id"}
-                        or pending["host_id"] != state["host_id"]):
+                if (
+                    not isinstance(pending, dict)
+                    or set(pending) != {"client_id", "host_id"}
+                    or pending["host_id"] != state["host_id"]
+                ):
                     raise ValueError("pending registration")
                 _registration(pending["client_id"])
             if state.get("active") is not None and state["active"] not in state["registrations"]:
                 raise ValueError("registration")
             for client, record in state["registrations"].items():
                 _registration(client)
-                if (not isinstance(record, dict) or not isinstance(record.get("subject"), str)
-                        or not record["subject"] or not isinstance(record.get("email"), str)
-                        or not isinstance(record.get("scopes"), list)
-                        or not all(isinstance(scope, str) for scope in record["scopes"])):
+                if (
+                    not isinstance(record, dict)
+                    or not isinstance(record.get("subject"), str)
+                    or not record["subject"]
+                    or not isinstance(record.get("email"), str)
+                    or not isinstance(record.get("scopes"), list)
+                    or not all(isinstance(scope, str) for scope in record["scopes"])
+                ):
                     raise ValueError("record")
                 if record.get("access_token"):
                     for key in ("access_token", "refresh_token", "id_token"):
@@ -543,13 +625,18 @@ class SiwcAuth:
             当前账号的本地授权摘要。
         """
         record = state["registrations"].get(state.get("active"), {})
-        return {"authenticated": bool(record.get("access_token")),
-                "planAuthorized": PLAN_SCOPE in record.get("scopes", []),
-                "suspended": bool(state.get("suspended")), "reason": state.get("suspended"),
-                "diagnostic": safe_diagnostic(state.get("suspension_diagnostic")) if state.get("suspended") else None,
-                "email": record.get("email", ""), "subject": record.get("subject", ""),
-                "registrationId": state.get("active"), "expiresAt": record.get("expires_at"),
-                "authEpoch": state["auth_epoch"]}
+        return {
+            "authenticated": bool(record.get("access_token")),
+            "planAuthorized": PLAN_SCOPE in record.get("scopes", []),
+            "suspended": bool(state.get("suspended")),
+            "reason": state.get("suspended"),
+            "diagnostic": safe_diagnostic(state.get("suspension_diagnostic")) if state.get("suspended") else None,
+            "email": record.get("email", ""),
+            "subject": record.get("subject", ""),
+            "registrationId": state.get("active"),
+            "expiresAt": record.get("expires_at"),
+            "authEpoch": state["auth_epoch"],
+        }
 
     def status(self) -> AuthStatus:
         """查看本地授权状态，不访问网络，首次读取时可能初始化元数据。
@@ -576,13 +663,21 @@ class SiwcAuth:
             current = self._summary(state)
             if state.get("suspended"):
                 raise _suspension_error(state)
-            if (not current["authenticated"] or not current["planAuthorized"]
-                    or current["registrationId"] != registration_id or current["subject"] != subject
-                    or (authorization_epoch is not None and current["authEpoch"] != authorization_epoch)):
+            if (
+                not current["authenticated"]
+                or not current["planAuthorized"]
+                or current["registrationId"] != registration_id
+                or current["subject"] != subject
+                or (authorization_epoch is not None and current["authEpoch"] != authorization_epoch)
+            ):
                 raise AuthError("运行期间 SA 授权或账号已改变，已停止使用旧会话。", code="auth_changed")
 
     def _record(
-        self, response: dict[str, object], client: str, *, nonce: str | None = None,
+        self,
+        response: dict[str, object],
+        client: str,
+        *,
+        nonce: str | None = None,
         previous: _Registration | None = None,
     ) -> _Registration:
         """校验令牌响应并构建新记录，交由调用方在锁内保存。
@@ -601,50 +696,77 @@ class SiwcAuth:
         """
         previous = previous or {}
         if not isinstance(response, dict):
-            raise AuthError("OpenAI 授权响应格式无效。", code="invalid_response",
-                            diagnostic={"stage": "token_response", "reason": "json_object"})
+            raise AuthError(
+                "OpenAI 授权响应格式无效。",
+                code="invalid_response",
+                diagnostic={"stage": "token_response", "reason": "json_object"},
+            )
         access = _token(response.get("access_token"), field="access_token")
         refresh = _token(response.get("refresh_token"), field="refresh_token")
         token_type = response.get("token_type")
         if not isinstance(token_type, str) or token_type.lower() != "bearer":
-            raise AuthError("OpenAI 未返回 Bearer 凭据。", code="invalid_response",
-                            diagnostic={"stage": "token_response", "reason": "token_type"})
+            raise AuthError(
+                "OpenAI 未返回 Bearer 凭据。",
+                code="invalid_response",
+                diagnostic={"stage": "token_response", "reason": "token_type"},
+            )
         expires = response.get("expires_in")
         if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not 0 < expires <= 86400:
-            raise AuthError("OpenAI 返回的凭据有效期无效。", code="invalid_response",
-                            diagnostic={"stage": "token_response", "reason": "expires_in"})
+            raise AuthError(
+                "OpenAI 返回的凭据有效期无效。",
+                code="invalid_response",
+                diagnostic={"stage": "token_response", "reason": "expires_in"},
+            )
         scope = response.get("scope", " ".join(previous.get("scopes", [])))
         if not isinstance(scope, str):
-            raise AuthError("OpenAI 返回的授权范围无效。", code="invalid_response",
-                            diagnostic={"stage": "token_response", "reason": "scope"})
+            raise AuthError(
+                "OpenAI 返回的授权范围无效。",
+                code="invalid_response",
+                diagnostic={"stage": "token_response", "reason": "scope"},
+            )
         claims = None
         if response.get("id_token") is not None:
             id_token = _token(response["id_token"], field="id_token")
-            claims = _validate_id(id_token, client, nonce=nonce, subject=previous.get("subject"),
-                                  request=self._request)
+            claims = _validate_id(id_token, client, nonce=nonce, subject=previous.get("subject"), request=self._request)
         elif nonce is not None or not previous.get("subject"):
-            raise AuthError("OpenAI 未返回可验证的账号身份。", code="invalid_identity",
-                            diagnostic={"stage": "token_response", "reason": "identity_missing"})
+            raise AuthError(
+                "OpenAI 未返回可验证的账号身份。",
+                code="invalid_identity",
+                diagnostic={"stage": "token_response", "reason": "identity_missing"},
+            )
         else:
             # 续期未返回新的 ID token 时，保留先前验证的身份和重登提示；
             # 首次登录缺少 ID token 已由上一分支拒绝，不能借此跳过身份校验。
             id_token = previous["id_token"]
         earliest = response.get("earliest_refresh_at", 0)
         if isinstance(earliest, bool) or not isinstance(earliest, (int, float)) or not math.isfinite(earliest):
-            raise AuthError("OpenAI 返回的续期时间无效。", code="invalid_response",
-                            diagnostic={"stage": "token_response", "reason": "earliest_refresh_at"})
+            raise AuthError(
+                "OpenAI 返回的续期时间无效。",
+                code="invalid_response",
+                diagnostic={"stage": "token_response", "reason": "earliest_refresh_at"},
+            )
         email = claims.get("email", "") if claims else previous.get("email", "")
         if not isinstance(email, str) or len(email) > 512 or any(ord(c) < 32 for c in email):
             email = ""
         # 本地最多缓存一小时，并尊重更短的服务端有效期，不延长凭据寿命。
-        return {"subject": claims["sub"] if claims else previous["subject"], "email": email,
-                "access_token": access, "refresh_token": refresh, "id_token": id_token,
-                "scopes": sorted(set(scope.split())), "expires_at": self._clock() + min(expires, 3600),
-                "earliest_refresh_at": earliest, "refresh_pending": False}
+        return {
+            "subject": claims["sub"] if claims else previous["subject"],
+            "email": email,
+            "access_token": access,
+            "refresh_token": refresh,
+            "id_token": id_token,
+            "scopes": sorted(set(scope.split())),
+            "expires_at": self._clock() + min(expires, 3600),
+            "earliest_refresh_at": earliest,
+            "refresh_pending": False,
+        }
 
     def login(
-        self, open_browser: Callable[[str], bool] = webbrowser.open, *,
-        timeout: float = 300, new_account: bool = False,
+        self,
+        open_browser: Callable[[str], bool] = webbrowser.open,
+        *,
+        timeout: float = 300,
+        new_account: bool = False,
     ) -> AuthStatus:
         """完成一次用户主动授权；身份校验成功且本地状态未被其他操作改变后才激活账号。
 
@@ -679,10 +801,19 @@ class SiwcAuth:
             # nonce 用于核对 ID token；parameters 中的 state 用于核对浏览器回调。
             verifier = secrets.token_urlsafe(48)
             nonce = secrets.token_urlsafe(32)
-            parameters = {"client_id": client or "dynamic_agent_client", "ext_agent_host_id": host_id,
-                          "response_type": "code", "scope": SCOPES, "resource": RESOURCE,
-                          "state": secrets.token_urlsafe(32), "nonce": nonce, "code_challenge_method": "S256",
-                          "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()}
+            parameters = {
+                "client_id": client or "dynamic_agent_client",
+                "ext_agent_host_id": host_id,
+                "response_type": "code",
+                "scope": SCOPES,
+                "resource": RESOURCE,
+                "state": secrets.token_urlsafe(32),
+                "nonce": nonce,
+                "code_challenge_method": "S256",
+                "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+                .rstrip(b"=")
+                .decode(),
+            }
             if not client:
                 parameters["agent_name_hint"] = APP_NAME
             elif previous.get("id_token"):
@@ -704,9 +835,18 @@ class SiwcAuth:
                     # 失败后复用这个注册；不保存回调 code、token、claims，也不改已有 active。
                     state["pending_registration"] = {"client_id": issued, "host_id": host_id}
                     self.store.write(state)
-                response = self._request("POST", TOKEN, {"grant_type": "authorization_code", "client_id": issued,
-                    "code": _token(result["code"]), "code_verifier": verifier,
-                    "redirect_uri": parameters["redirect_uri"], "resource": RESOURCE})
+                response = self._request(
+                    "POST",
+                    TOKEN,
+                    {
+                        "grant_type": "authorization_code",
+                        "client_id": issued,
+                        "code": _token(result["code"]),
+                        "code_verifier": verifier,
+                        "redirect_uri": parameters["redirect_uri"],
+                        "resource": RESOURCE,
+                    },
+                )
                 record = self._record(response, issued, nonce=nonce, previous=previous)
                 existing = state["registrations"].get(issued)
                 if existing and existing.get("subject") != record["subject"]:
@@ -789,8 +929,16 @@ class SiwcAuth:
                 record["refresh_pending"] = True
                 self.store.write(state)
                 try:
-                    response = self._request("POST", TOKEN, {"grant_type": "refresh_token", "client_id": client,
-                        "refresh_token": record["refresh_token"], "resource": RESOURCE})
+                    response = self._request(
+                        "POST",
+                        TOKEN,
+                        {
+                            "grant_type": "refresh_token",
+                            "client_id": client,
+                            "refresh_token": record["refresh_token"],
+                            "resource": RESOURCE,
+                        },
+                    )
                     replacement = self._record(response, client, previous=record)
                 except AuthError as exc:
                     self._suspend_after_refresh_failure(state, record, exc)
@@ -882,7 +1030,9 @@ class SiwcAuth:
                     # 即使地址来自官方 discovery，也要求与已固定的 issuer/撤销入口一致。
                     if discovery.get("issuer") != ISSUER or discovery.get("revocation_endpoint") != ISSUER + REVOKE:
                         raise AuthError("OpenAI 撤销入口校验失败。", code="invalid_endpoint")
-                    self._request("POST", REVOKE, {"token": refresh, "token_type_hint": "refresh_token", "client_id": client})
+                    self._request(
+                        "POST", REVOKE, {"token": refresh, "token_type_hint": "refresh_token", "client_id": client}
+                    )
                     confirmed = True
                 except AuthError:
                     confirmed = False
@@ -890,6 +1040,10 @@ class SiwcAuth:
             for key in ("access_token", "refresh_token", "id_token", "refresh_pending", "expires_at"):
                 record.pop(key, None)
             self.store.write(state)
-            return {**self._summary(state), "remoteRevocationConfirmed": confirmed,
-                    "message": "已退出并撤销授权会话。" if confirmed else
-                    "已在本机退出，但未确认远端撤销；请在 ChatGPT 设置中断开 SA。"}
+            return {
+                **self._summary(state),
+                "remoteRevocationConfirmed": confirmed,
+                "message": "已退出并撤销授权会话。"
+                if confirmed
+                else "已在本机退出，但未确认远端撤销；请在 ChatGPT 设置中断开 SA。",
+            }

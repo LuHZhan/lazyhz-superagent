@@ -59,8 +59,9 @@ class _ChatRequest(TypedDict):
 
 
 class DeepSeekRouter:
-    def __init__(self, api_key: str, model: str = "deepseek-flash", *,
-                 thinking_enabled: Callable[[], bool] | None = None) -> None:
+    def __init__(
+        self, api_key: str, model: str = "deepseek-flash", *, thinking_enabled: Callable[[], bool] | None = None
+    ) -> None:
         if not api_key.strip() or not model.strip():
             raise ValueError("请配置 DeepSeek API Key 和 Router 模型")
         self.api_key = api_key
@@ -96,22 +97,26 @@ class DeepSeekRouter:
         context = {
             "title": trigger.title,
             "instruction": trigger.content,
-            "candidates": [
-                {key: task[key] for key in fields if key in task} for task in candidates
-            ],
+            "candidates": [{key: task[key] for key in fields if key in task} for task in candidates],
         }
         thinking = self._thinking_enabled is None or self._thinking_enabled()
         return {
             "model": self.model,
-            "messages": [{"role": "system", "content": ROUTER_INSTRUCTIONS},
-                         {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
+            "messages": [
+                {"role": "system", "content": ROUTER_INSTRUCTIONS},
+                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+            ],
             "thinking": {"type": "enabled" if thinking else "disabled"},
             "response_format": {"type": "json_object"},
             "max_tokens": 4096 if thinking else 800,
         }
 
     def route_observed(
-        self, trigger: Trigger, candidates: Sequence[RoutingCandidate], trace: object | None, task_id: str | None,
+        self,
+        trigger: Trigger,
+        candidates: Sequence[RoutingCandidate],
+        trace: object | None,
+        task_id: str | None,
     ) -> RoutingDecision:
         """请求 DeepSeek 分派任务，Trace 仅记录允许发送的候选摘要和模型响应。
 
@@ -130,12 +135,24 @@ class DeepSeekRouter:
         request = self._build_request(trigger, candidates)
         connection = http.client.HTTPSConnection("api.deepseek.com", timeout=45)
         started = monotonic()
-        trace_emit_safe(trace, "model.request", component="router", task_id=task_id,
-                  source="deepseek_api", data={"request": request})
+        trace_emit_safe(
+            trace,
+            "model.request",
+            component="router",
+            task_id=task_id,
+            source="deepseek_api",
+            data={"request": request},
+        )
         try:
-            connection.request("POST", "/chat/completions", json.dumps(request).encode(), {
-                "Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}",
-            })
+            connection.request(
+                "POST",
+                "/chat/completions",
+                json.dumps(request).encode(),
+                {
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.api_key}",
+                },
+            )
             response = connection.getresponse()
             if response.status != 200:
                 raise BackendError(f"DeepSeek 路由请求失败，HTTP {response.status}")
@@ -145,11 +162,20 @@ class DeepSeekRouter:
             data = json.loads(raw)
             choice = data["choices"][0]
             message = choice["message"]
-            trace_emit_safe(trace, "model.response", component="router", task_id=task_id, source="deepseek_api",
-                      data={"model": data.get("model", self.model), "usage": data.get("usage"),
-                            "message": {key: message[key] for key in ("role", "content") if key in message},
-                            "finishReason": choice.get("finish_reason"),
-                            "durationMs": round((monotonic() - started) * 1000)})
+            trace_emit_safe(
+                trace,
+                "model.response",
+                component="router",
+                task_id=task_id,
+                source="deepseek_api",
+                data={
+                    "model": data.get("model", self.model),
+                    "usage": data.get("usage"),
+                    "message": {key: message[key] for key in ("role", "content") if key in message},
+                    "finishReason": choice.get("finish_reason"),
+                    "durationMs": round((monotonic() - started) * 1000),
+                },
+            )
             if choice["finish_reason"] != "stop":
                 raise BackendError("DeepSeek 路由输出不完整")
             return _parse_decision(message["content"], candidates)

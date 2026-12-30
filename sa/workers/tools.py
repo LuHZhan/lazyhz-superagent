@@ -30,6 +30,7 @@ class WorkerIdentity:
         Raises:
             BackendError: 任一标识缺失或为空。
         """
+
         def required_id(key: str) -> str:
             """检查绑定字段，保留原始标识用于精确比对。
 
@@ -53,8 +54,13 @@ class WorkerIdentity:
             raise BackendError("Worker 类型标识无效")
         if config_id is not None and (not isinstance(config_id, str) or not config_id):
             raise BackendError("Worker 配置标识无效")
-        return cls(required_id("id"), required_id("workerId"), required_id("assignmentId"),
-                   worker_type_id=type_id, config_id=config_id)
+        return cls(
+            required_id("id"),
+            required_id("workerId"),
+            required_id("assignmentId"),
+            worker_type_id=type_id,
+            config_id=config_id,
+        )
 
     def as_binding(self) -> WorkerBinding:
         """构造仅含已核验身份的输入。
@@ -105,6 +111,7 @@ class WorkerTools(Protocol):
             当前任务可用的工具定义。
         """
         ...
+
     def call(self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
         """请求宿主执行工具，实际权限由宿主在使用时复核。
 
@@ -123,8 +130,9 @@ class WorkerTools(Protocol):
 class BoundWorkerTools:
     """限于单个 Worker 的工具视图，每次调用都重新核对身份。"""
 
-    def __init__(self, identity: WorkerIdentity, host: WorkerTools,
-                 ensure_active: Callable[[WorkerIdentity], None] | None = None) -> None:
+    def __init__(
+        self, identity: WorkerIdentity, host: WorkerTools, ensure_active: Callable[[WorkerIdentity], None] | None = None
+    ) -> None:
         """将工具限制在当前任务的委派内。
 
         Args:

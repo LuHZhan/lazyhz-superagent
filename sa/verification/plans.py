@@ -82,12 +82,17 @@ def selections(steps: list[PlanStep]) -> list[dict[str, str]]:
     """
     return [
         {k: step[k] for k in ("repository_id", "plan_id", "supplement")}
-        for step in steps if step.get("repository_id") and step["role"] == "coding_test"
+        for step in steps
+        if step.get("repository_id") and step["role"] == "coding_test"
     ]
 
 
 def _expand(
-    group: dict[str, str], document: _PlanDocument, repo: Repository, methods: dict[str, SkillDefinition], *,
+    group: dict[str, str],
+    document: _PlanDocument,
+    repo: Repository,
+    methods: dict[str, SkillDefinition],
+    *,
     freeze: bool = False,
 ) -> list[PlanStep]:
     """按仓库校验一次节点协议，并把调度字段与角色的指令分开。
@@ -140,13 +145,22 @@ def _expand(
             if not step["tools"] and "device" in binding:
                 raise UnconfiguredStep(step, "未声明设备工具，请重新保存节点配置")
         step.update(binding)
-        step.update(repository_id=repo.id, plan_id=key, plan_name=entry["name"], supplement=note,
-                    node_id=step["id"], id=f"{repo.id}:{step['id']}")
+        step.update(
+            repository_id=repo.id,
+            plan_id=key,
+            plan_name=entry["name"],
+            supplement=note,
+            node_id=step["id"],
+            id=f"{repo.id}:{step['id']}",
+        )
     return result
 
 
 def _decode(
-    content: bytes, project: str | None, repo: Repository, methods: dict[str, SkillDefinition],
+    content: bytes,
+    project: str | None,
+    repo: Repository,
+    methods: dict[str, SkillDefinition],
 ) -> _PlanDocument:
     """校验整个仓库文件，包括共享节点和默认引用。
 
@@ -167,18 +181,27 @@ def _decode(
     check(config.keys() <= {"project", "repository", "default_plan", "plans", "steps"}, "仓库方案包含未知字段")
     for table in ("plans", "steps"):
         rows = config.setdefault(table, {})
-        check(isinstance(rows, dict) and all(KEY.fullmatch(k) and isinstance(v, dict) for k, v in rows.items()),
-              f"{table} 需要有效的 ID 和配置表")
+        check(
+            isinstance(rows, dict) and all(KEY.fullmatch(k) and isinstance(v, dict) for k, v in rows.items()),
+            f"{table} 需要有效的 ID 和配置表",
+        )
     for node, fields in config["steps"].items():
         check("id" not in fields and all(isinstance(v, (str, bool)) for v in fields.values()), f"{node} 字段无效")
     for key, entry in config["plans"].items():
-        check(entry.keys() <= {"steps", "name", "enabled"} and nonempty(entry.get("name"))
-              and isinstance(entry.get("enabled", True), bool) and isinstance(entry.get("steps"), list),
-              f"{key} 方案需要名称、有序节点和有效的启用状态")
+        check(
+            entry.keys() <= {"steps", "name", "enabled"}
+            and nonempty(entry.get("name"))
+            and isinstance(entry.get("enabled", True), bool)
+            and isinstance(entry.get("steps"), list),
+            f"{key} 方案需要名称、有序节点和有效的启用状态",
+        )
         _expand({"plan_id": key}, config, repo, methods)
     default = config.get("default_plan", "")
-    check(isinstance(default, str) and (not default or default in config["plans"]
-          and config["plans"][default].get("enabled", True)), "默认方案不存在或已停用")
+    check(
+        isinstance(default, str)
+        and (not default or default in config["plans"] and config["plans"][default].get("enabled", True)),
+        "默认方案不存在或已停用",
+    )
     return config
 
 
@@ -186,7 +209,10 @@ class RepositoryPlans:
     """只在已注册仓库和 SA 自己的方案目录中读写。"""
 
     def __init__(
-        self, root: Path, workspaces: "TaskWorkspaces", workspace: "WorkspaceTools | None",
+        self,
+        root: Path,
+        workspaces: "TaskWorkspaces",
+        workspace: "WorkspaceTools | None",
         busy_instances: Callable[[], set[tuple[str, int]]],
     ) -> None:
         """连接方案目录与执行端的设备状态。
@@ -217,8 +243,11 @@ class RepositoryPlans:
             ValueError: 路径指向其他位置或使用保留名。
         """
         path = self.directory / f"{repo}.toml"
-        check(path.resolve() == path.absolute() and not re.fullmatch(
-            r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])", repo.split(".")[0]), "仓库方案路径无效")
+        check(
+            path.resolve() == path.absolute()
+            and not re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])", repo.split(".")[0]),
+            "仓库方案路径无效",
+        )
         return path
 
     def _read(self, project: str | None, repo: Repository, methods: dict[str, SkillDefinition]) -> _PlanFile:
@@ -248,13 +277,23 @@ class RepositoryPlans:
         """
         config = request.get("config")
         check("toml" not in request and isinstance(config, dict), "方案 TOML 只读，请通过表单修改")
-        check(isinstance(config.get("plans"), dict) and isinstance(config.get("steps"), dict),
-              "请提交完整的方案和节点")
-        return self.save(request["project"], request["repository"], tomlkit.dumps(config), request["revision"],
-                         sync_step=request.get("syncStep"))
+        check(isinstance(config.get("plans"), dict) and isinstance(config.get("steps"), dict), "请提交完整的方案和节点")
+        return self.save(
+            request["project"],
+            request["repository"],
+            tomlkit.dumps(config),
+            request["revision"],
+            sync_step=request.get("syncStep"),
+        )
 
     def save(
-        self, project: str, repository: str, content: str, revision: str, *, sync_step: str | None = None,
+        self,
+        project: str,
+        repository: str,
+        content: str,
+        revision: str,
+        *,
+        sync_step: str | None = None,
     ) -> _PlanFile:
         """校验后在同一目录内原子替换当前仓库方案。
 
@@ -272,8 +311,13 @@ class RepositoryPlans:
             ValueError: 仓库未登记、配置无效或已被其他窗口修改。
         """
         catalog = self.workspaces.catalog
-        check(isinstance(project, str) and isinstance(repository, str) and catalog
-              and repository in catalog.for_project(project), "未登记的仓库")
+        check(
+            isinstance(project, str)
+            and isinstance(repository, str)
+            and catalog
+            and repository in catalog.for_project(project),
+            "未登记的仓库",
+        )
         check(nonempty(content), "请输入仓库方案 TOML")
         repo = catalog.for_project(project)[repository]
         methods = skills(self.root)
@@ -284,8 +328,10 @@ class RepositoryPlans:
             check(revision == hashlib.sha256(current).hexdigest(), "方案已有更新，请刷新后重试")
             if current:
                 existing = tomllib.loads(current.decode("utf-8-sig"))
-                check(existing.get("project") == project and existing.get("repository") == repository,
-                      "同名仓库的方案归属不同，禁止覆盖")
+                check(
+                    existing.get("project") == project and existing.get("repository") == repository,
+                    "同名仓库的方案归属不同，禁止覆盖",
+                )
                 uses = Counter(step for plan in existing.get("plans", {}).values() for step in plan["steps"])
                 for step, count in uses.items():
                     if count > 1 and existing["steps"][step] != config["steps"].get(step):
@@ -328,8 +374,14 @@ class RepositoryPlans:
         for project in catalog.local_projects() if catalog else []:
             name = project["id"]
             for repo in catalog.for_project(name).values():
-                item = {"project": name, "id": repo.id, "name": repo.description, "branch": repo.base_branch,
-                        "environment": repo.environment, "test_paths": repo.test_paths}
+                item = {
+                    "project": name,
+                    "id": repo.id,
+                    "name": repo.description,
+                    "branch": repo.base_branch,
+                    "environment": repo.environment,
+                    "test_paths": repo.test_paths,
+                }
                 try:
                     item.update(self._read(name, repo, methods))
                 except ValueError as exc:
@@ -339,11 +391,11 @@ class RepositoryPlans:
         data["rolePrompts"] = {role: role_prompt(role) for role in ROLES if role != "human"}
         data["reviewPrompt"] = role_prompt("vac_reviewer")
         data["ontologyPrompts"] = {
-            "builder": BUILDER_SKILL.read_text(encoding="utf8"), "tester": role_prompt("ontology_test"),
+            "builder": BUILDER_SKILL.read_text(encoding="utf8"),
+            "tester": role_prompt("ontology_test"),
         }
         data["lockedResources"] = self._locked_resources()
-        data["resources"]["skills"] = {k: {f: v[f] for f in skill_files.VISIBLE if f in v}
-                                       for k, v in methods.items()}
+        data["resources"]["skills"] = {k: {f: v[f] for f in skill_files.VISIBLE if f in v} for k, v in methods.items()}
         return {"repositories": result, **data}
 
     def preview_skill(self, request: dict[str, object]) -> dict[str, object]:
@@ -374,7 +426,10 @@ class RepositoryPlans:
         with self.edit_lock:
             if kind == "environments":
                 # 保护当前 Worker 以及本机刚登记、重启后才会生效的开发仓库。
-                for catalog in (self.workspaces.catalog, RepositoryCatalog.load(self.root.parent / "repositories.toml")):
+                for catalog in (
+                    self.workspaces.catalog,
+                    RepositoryCatalog.load(self.root.parent / "repositories.toml"),
+                ):
                     for project in catalog.local_projects() if catalog else []:
                         for repo in catalog.for_project(project["id"]).values():
                             check(repo.environment != key, f"{repo.id} 的开发环境只读，请复制为测试环境")
@@ -382,8 +437,11 @@ class RepositoryPlans:
             if kind == "skills":
                 skill_files.configure(self.root, request, save=True)
             else:
-                resources.save(self.root.parent / "environments.toml", request,
-                               catalog=self.workspace.executor.catalog if self.workspace and kind == "environments" else None)
+                resources.save(
+                    self.root.parent / "environments.toml",
+                    request,
+                    catalog=self.workspace.executor.catalog if self.workspace and kind == "environments" else None,
+                )
         return self.inventory()
 
     def preview_resources(self, steps: list[PlanStep]) -> list[str]:
@@ -415,7 +473,11 @@ class RepositoryPlans:
         return sorted(waiting)
 
     def _choice(
-        self, config: _PlanDocument, key: str, repo: Repository, methods: dict[str, SkillDefinition],
+        self,
+        config: _PlanDocument,
+        key: str,
+        repo: Repository,
+        methods: dict[str, SkillDefinition],
     ) -> _PlanOption:
         """构建单个方案选项，资源缺失时保留选择及出错节点供用户修正。
 
@@ -430,9 +492,15 @@ class RepositoryPlans:
         """
         entry = config["plans"][key]
         nodes = [config["steps"][node] for node in entry["steps"]]
-        option: _PlanOption = {"id": key, "name": entry["name"], "busyDevices": [], "problem": "", "problemNode": None,
-                  "steps": [s.get("name", ROLES[s["role"]]).strip() for s in nodes],
-                  "vacSteps": [i for i, s in enumerate(nodes) if s["role"] == "real_test"]}
+        option: _PlanOption = {
+            "id": key,
+            "name": entry["name"],
+            "busyDevices": [],
+            "problem": "",
+            "problemNode": None,
+            "steps": [s.get("name", ROLES[s["role"]]).strip() for s in nodes],
+            "vacSteps": [i for i, s in enumerate(nodes) if s["role"] == "real_test"],
+        }
         try:
             steps = _expand({"plan_id": key}, config, repo, methods, freeze=True)
             option["busyDevices"] = self.preview_resources(steps)
@@ -464,7 +532,8 @@ class RepositoryPlans:
                     item["default_plan"] = config.get("default_plan", "")
                     item["plans"] = [
                         self._choice(config, name, repo, methods)
-                        for name, entry in config["plans"].items() if entry.get("enabled", True)
+                        for name, entry in config["plans"].items()
+                        if entry.get("enabled", True)
                     ]
             except ValueError as exc:
                 item["error"] = str(exc)
@@ -472,7 +541,10 @@ class RepositoryPlans:
         return result
 
     def confirmed_steps(
-        self, project: str | None, repositories: dict[str, Repository], steps: list[PlanStep],
+        self,
+        project: str | None,
+        repositories: dict[str, Repository],
+        steps: list[PlanStep],
     ) -> list[PlanStep]:
         """按当前仓库配置重新解析选择，确认范围和启动时都需检查。
 
@@ -488,13 +560,19 @@ class RepositoryPlans:
             ValueError: 配置无法解析或预览与已选节点不再一致。
         """
         frozen = self.resolve(project, repositories, selections(steps), freeze=True)
-        preview = [{k: v for k, v in step.items() if k not in ("instructions", "review_instructions", "tools", "vac")}
-                   for step in frozen]
+        preview = [
+            {k: v for k, v in step.items() if k not in ("instructions", "review_instructions", "tools", "vac")}
+            for step in frozen
+        ]
         check(preview == steps, "所选仓库方案已变化，请重新选择并确认")
         return frozen
 
     def resolve(
-        self, project: str | None, repositories: dict[str, Repository], groups: list[dict[str, str]], *,
+        self,
+        project: str | None,
+        repositories: dict[str, Repository],
+        groups: list[dict[str, str]],
+        *,
         freeze: bool = False,
     ) -> list[PlanStep]:
         """按确认顺序解析，每个仓库独立调用角色协议。
@@ -512,16 +590,20 @@ class RepositoryPlans:
         methods = skills(self.root)
         selected, steps = set(), []
         for group in groups:
-            check(isinstance(group, dict) and group.keys() <= {"repository_id", "plan_id", "supplement"},
-                  "选择只接受仓库、方案和补充说明")
+            check(
+                isinstance(group, dict) and group.keys() <= {"repository_id", "plan_id", "supplement"},
+                "选择只接受仓库、方案和补充说明",
+            )
             key, name = group.get("repository_id"), group.get("plan_id")
             check(isinstance(key, str) and key in repositories and key not in selected, "仓库未授权或重复选择")
             selected.add(key)
             repo = repositories[key]
             try:
                 doc = self._read(project, repo, methods)["config"]
-                check(isinstance(name, str) and name in doc["plans"] and doc["plans"][name].get("enabled", True),
-                      "方案不存在或已停用")
+                check(
+                    isinstance(name, str) and name in doc["plans"] and doc["plans"][name].get("enabled", True),
+                    "方案不存在或已停用",
+                )
                 steps.extend(_expand(group, doc, repo, methods, freeze=freeze))
             except ValueError as exc:
                 raise ValueError(f"{key} / {name} · {exc}") from exc

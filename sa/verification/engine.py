@@ -107,7 +107,10 @@ class Verification:
         return self.views.view(task_id, run_id)
 
     def initialize_domains(
-        self, task_id: str, domains: list[str], previous: dict[str, int | None],
+        self,
+        task_id: str,
+        domains: list[str],
+        previous: dict[str, int | None],
     ) -> dict[str, int]:
         """单独构建公共领域，模型只接收公共资料，不读取任何项目源码。
 
@@ -120,13 +123,19 @@ class Verification:
             每个领域的发布版本。
         """
         ensure_domains(domains)
-        check(isinstance(previous, dict) and previous.keys() == set(domains)
-              and all(v is None or type(v) is int and v > 0 for v in previous.values()), "请核对所选领域的基线版本")
+        check(
+            isinstance(previous, dict)
+            and previous.keys() == set(domains)
+            and all(v is None or type(v) is int and v > 0 for v in previous.values()),
+            "请核对所选领域的基线版本",
+        )
         with self.store.transaction() as db:
             dbs.ensure_editable(db, task_id)
             check(self.environment.get_scope(db, task_id)[1], "没有获准读取的项目仓库")
-            check(all(ontology_dao.get_latest(db, "domain", name) == previous[name] for name in domains),
-                  "领域基线版本已变化，请刷新")
+            check(
+                all(ontology_dao.get_latest(db, "domain", name) == previous[name] for name in domains),
+                "领域基线版本已变化，请刷新",
+            )
         documents = prepare_domains(self, task_id, previous)
         with self.store.transaction() as db:
             dbs.ensure_editable(db, task_id)
@@ -134,7 +143,12 @@ class Verification:
             return ontology_dao.publish_domains(db, documents, previous)
 
     def maintain_ontology(
-        self, task_id: str, repository_id: str, domains: list[str], previous: int | None, focus: str = "",
+        self,
+        task_id: str,
+        repository_id: str,
+        domains: list[str],
+        previous: int | None,
+        focus: str = "",
     ) -> KnowledgeManifest:
         """按工作台显式请求维护一份项目知识，不创建测试运行或设备会话。
 
@@ -167,8 +181,10 @@ class Verification:
         """
         key = config["repository_id"]
         project, catalog = self.environment.get_scope(db, task_id)
-        check(key in catalog and get_ontology_scope(project, catalog[key]) == config["ontology_scope"],
-              "项目知识归属或仓库权限发生变化")
+        check(
+            key in catalog and get_ontology_scope(project, catalog[key]) == config["ontology_scope"],
+            "项目知识归属或仓库权限发生变化",
+        )
 
     def verified_candidate(self, task_id: str) -> VerifiedCandidate:
         """只向交付方提供仍有效的已验证版本，不执行交付。
@@ -203,8 +219,11 @@ class Verification:
         Returns:
             可在工作台选择的 Skill 元数据。
         """
-        return [{k: entry[k] for k in ("id", "name", "roles", "tools", "requires_device")}
-                for entry in skills(self.root).values() if entry["enabled"]]
+        return [
+            {k: entry[k] for k in ("id", "name", "roles", "tools", "requires_device")}
+            for entry in skills(self.root).values()
+            if entry["enabled"]
+        ]
 
     def save_plan(self, task_id: str, steps: list[PlanStep], revision: int | None = None) -> None:
         """仅更新已有的旧版独立计划，新任务通过仓库方案选择节点。
@@ -252,7 +271,11 @@ class Verification:
             dbs.confirm_criteria(db, task_id, items, revision=revision)
 
     def worker(
-        self, task_id: str, attempt: str, prompt: str, tools: WorkerTools | None = None,
+        self,
+        task_id: str,
+        attempt: str,
+        prompt: str,
+        tools: WorkerTools | None = None,
     ) -> AbstractContextManager[tuple[Worker, WorkerInput]]:
         """每次创建独立的身份及 Runtime，退出时关闭会话并释放占用。
 
@@ -289,7 +312,11 @@ class Verification:
             return draft.annotated_items(output.text)
 
     def summarize(
-        self, task_id: str, attempt: str, ref: str, content: str,
+        self,
+        task_id: str,
+        attempt: str,
+        ref: str,
+        content: str,
     ) -> ReportSummary:
         """将已保存的长报告分段交给无工具的独立会话，再记录摘要或失败原因。
 
@@ -319,8 +346,14 @@ class Verification:
         return self.views.preview_commits(task_id)
 
     def start(
-        self, task_id: str, expected_revision: int | None = None, expected_plan: int | None = None,
-        expected_commits: dict[str, str] | None = None, *, clarify_run_id: str | None = None, clarification: str = "",
+        self,
+        task_id: str,
+        expected_revision: int | None = None,
+        expected_plan: int | None = None,
+        expected_commits: dict[str, str] | None = None,
+        *,
+        clarify_run_id: str | None = None,
+        clarification: str = "",
         knowledge_versions: dict[str, int] | None = None,
     ) -> str:
         """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
@@ -342,8 +375,13 @@ class Verification:
         """
         startup = VerificationStartup(self.environment, self.plans, self.service.materials, self.service.trace)
         return startup.start(
-            task_id, expected_revision, expected_plan, expected_commits,
-            clarify_run_id=clarify_run_id, clarification=clarification, knowledge_versions=knowledge_versions,
+            task_id,
+            expected_revision,
+            expected_plan,
+            expected_commits,
+            clarify_run_id=clarify_run_id,
+            clarification=clarification,
+            knowledge_versions=knowledge_versions,
         )
 
     @staticmethod
@@ -395,7 +433,11 @@ class Verification:
             job: 已由调度器领取的节点。
         """
         execution = VerificationExecution(
-            self.environment, self.sessions, self.service.materials, partial(TestTools, self), self.service.trace,
+            self.environment,
+            self.sessions,
+            self.service.materials,
+            partial(TestTools, self),
+            self.service.trace,
         )
         execution.execute(job)
 
@@ -414,14 +456,22 @@ class Verification:
             check(run and run["id"] == run_id, "验证运行已变化")
             attempt = dbs.get_latest_attempt(db, run_id)["id"]
         with self.sessions.wait_for_writes(attempt), self.store.transaction() as db:
-            check(dbs.is_verification_locked(db, task_id) and dbs.get_latest_run(db, task_id)["id"] == run_id, "验证已结束")
+            check(
+                dbs.is_verification_locked(db, task_id) and dbs.get_latest_run(db, task_id)["id"] == run_id,
+                "验证已结束",
+            )
             current = dbs.get_latest_attempt(db, run_id)
             dbs.cancel_run(db, run_id)
         if current["status"] == "waiting_human":
             config = json.loads(run["plan_snapshot_json"])[current["step_index"]]
             trace_step(self.service.trace, task_id, current, config, "cancelled")
-        trace_emit_safe(self.service.trace, "verification.run.finished", task_id=task_id, run_id=run_id,
-                  data={"status": "cancelled"})
+        trace_emit_safe(
+            self.service.trace,
+            "verification.run.finished",
+            task_id=task_id,
+            run_id=run_id,
+            data={"status": "cancelled"},
+        )
         if self.sessions.stop_worker(attempt):
             self.workspace.executor.stop_task(attempt)
 
@@ -459,23 +509,38 @@ class Verification:
         with self.plans.edit_lock, self.store.transaction() as db:
             if dbs.is_human_step_submitted(db, task_id, attempt, key):
                 return
-            check(dbs.get_latest_run(db, task_id) == run and dbs.get_latest_attempt(db, run["id"]) == step, "节点已变化")
+            check(
+                dbs.get_latest_run(db, task_id) == run and dbs.get_latest_attempt(db, run["id"]) == step, "节点已变化"
+            )
             self.bound(db, task_id, attempt, "waiting_human")
             situation = data.get("evidence")
             check(nonempty(situation) and data.get("result") in ("pass", "fail"), "需要人工结论和实际验收依据")
             ref = dbs.save_artifact(db, run, attempt, "human_record", situation, tool="human")
             items = json.loads(step["input_json"])["acceptance_criteria"]
             covered = data.get("covered", [])
-            check(isinstance(covered, list) and covered and all(k in [i["id"] for i in items] for k in covered), "请选择实测项")
+            check(
+                isinstance(covered, list) and covered and all(k in [i["id"] for i in items] for k in covered),
+                "请选择实测项",
+            )
             evidence = [
                 {"criterion_id": i["id"], "expected": i["description"], "observed": situation, "references": [ref]}
-                for i in items if i["id"] in covered
+                for i in items
+                if i["id"] in covered
             ]
-            state, waiting = dbs.accept_step_result(db, run, step, {
-                "result": data["result"], "description": situation, "summary": situation,
-                "evidence": evidence, "artifacts": [ref], "uncertainty": None,
-                "uncovered": [i["id"] for i in items if i["id"] not in covered],
-            })
+            state, waiting = dbs.accept_step_result(
+                db,
+                run,
+                step,
+                {
+                    "result": data["result"],
+                    "description": situation,
+                    "summary": situation,
+                    "evidence": evidence,
+                    "artifacts": [ref],
+                    "uncertainty": None,
+                    "uncovered": [i["id"] for i in items if i["id"] not in covered],
+                },
+            )
         trace_step(self.service.trace, task_id, step, config, data["result"], state, waiting)
 
     def close(self) -> None:

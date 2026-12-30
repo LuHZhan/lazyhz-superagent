@@ -17,9 +17,14 @@ class PreviewTests(unittest.TestCase):
         items = [
             {"role": "developer", "type": "message", "content": [{"type": "input_text", "text": "NO_DEVELOPER"}]},
             {"type": "reasoning", "encrypted_content": "NO_REASONING"},
-            {"role": "user", "type": "message", "content": [
-                {"type": "input_image", "image_url": "data:image/png;base64,NO_IMAGE"},
-                {"type": "input_text", "text": json.dumps({"instruction": "inspect", "secret": "NO_SECRET"})}]},
+            {
+                "role": "user",
+                "type": "message",
+                "content": [
+                    {"type": "input_image", "image_url": "data:image/png;base64,NO_IMAGE"},
+                    {"type": "input_text", "text": json.dumps({"instruction": "inspect", "secret": "NO_SECRET"})},
+                ],
+            },
             {"type": "custom_tool_call", "input": "read(password='NO_PASSWORD')"},
             {"type": "custom_tool_call_output", "output": [{"text": json.dumps(tool)}]},
         ]
@@ -45,19 +50,38 @@ class PreviewTests(unittest.TestCase):
         bundle = capture / "fixture"
         directory = bundle / "payloads"
         directory.mkdir(parents=True)
-        manifest = {"schema_version": 2, "rollout_id": "r", "root_thread_id": "s",
-                    "raw_event_log": "trace.jsonl", "payloads_dir": "payloads"}
+        manifest = {
+            "schema_version": 2,
+            "rollout_id": "r",
+            "root_thread_id": "s",
+            "raw_event_log": "trace.jsonl",
+            "payloads_dir": "payloads",
+        }
         (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf8")
-        event = {"schema_version": 2, "rollout_id": "r", "seq": 1, "thread_id": "s", "codex_turn_id": "t",
-                 "payload": {"type": "inference_started", "inference_call_id": "c",
-                             "request_payload": {"kind": {"type": "inference_request"}, "path": "payloads/1.json"}}}
+        event = {
+            "schema_version": 2,
+            "rollout_id": "r",
+            "seq": 1,
+            "thread_id": "s",
+            "codex_turn_id": "t",
+            "payload": {
+                "type": "inference_started",
+                "inference_call_id": "c",
+                "request_payload": {"kind": {"type": "inference_request"}, "path": "payloads/1.json"},
+            },
+        }
         (bundle / "trace.jsonl").write_text(json.dumps(event) + "\n", encoding="utf8")
         payload = {"ignored": "x" * 2_100_000, "input": [{"type": "custom_tool_call", "input": "read(24000)"}]}
         (directory / "1.json").write_text(json.dumps(payload), encoding="utf8")
         scope = {"component": "worker", "session_id": "s", "turn_id": "t", "run_id": "run"}
         self.assertEqual(diagnostics.import_capture(bundle, {**scope, "task_id": "one"}), 1)
-        recorder.emit("model.request", task_id="two", source="codex_rollout", **scope,
-                      data={"inferenceCallId": "c", "rawSequence": 1})
+        recorder.emit(
+            "model.request",
+            task_id="two",
+            source="codex_rollout",
+            **scope,
+            data={"inferenceCallId": "c", "rawSequence": 1},
+        )
         self.assertTrue(recorder.flush())
         first = recorder.query("one")["events"][0]
         self.assertTrue(first["data"]["truncated"])
