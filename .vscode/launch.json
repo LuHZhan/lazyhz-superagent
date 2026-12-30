@@ -1,0 +1,69 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "SA - Demo (4316)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "sa",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--mode", "demo",
+                "--port", "4316",
+                "--data-dir", "${workspaceFolder}/.sa/debug/demo",
+                "--open"
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "subProcess": false
+        },
+        {
+            "name": "SA - Worker (4317)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "sa",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--mode", "worker",
+                "--port", "4317",
+                "--data-dir", "${workspaceFolder}/.sa/debug/worker",
+                "--open"
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "subProcess": false
+        },
+        {
+            "name": "SA - Live (4318)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "sa",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--mode", "live",
+                "--port", "4318",
+                "--data-dir", "${workspaceFolder}/.sa/debug/live",
+                "--open"
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "subProcess": false
+        },
+        {
+            "name": "SA - Live (4315)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "sa",
+            "cwd": "${workspaceFolder}",
+            "args": [
+                "--mode", "live",
+                "--port", "4315",
+                "--data-dir", "${workspaceFolder}/.sa/checks/coding-live-20261204/data",
+                "--open"
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "subProcess": false
+        }
+    ]
+}
