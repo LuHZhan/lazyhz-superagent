@@ -58,6 +58,9 @@ def check_device_plan(steps: list[PlanStep]) -> None:
         steps: 本次尚待执行的冻结节点。
     """
     for step in steps:
+        if step.get("ontology"):
+            check(step.get("ontology_version") and step.get("ontology_scope"),
+                  "旧版建模计划需要重新确认已发布的项目版本")
         if step["role"] == "real_test" or step.get("tools"):
             check(step.get("repository_id") and step.get("runtime"), DEVICE_PLAN_REQUIRED)
 

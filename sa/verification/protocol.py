@@ -76,6 +76,8 @@ class PlanStep(TypedDict, total=False):
     ontology: bool
     ontology_scope: str
     builder_instructions: str
+    review_instructions: str
+    ontology_version: int
 
 
 class SkillDefinition(TypedDict):
@@ -106,6 +108,7 @@ class CriterionDraft(TypedDict):
     description: str
     id: NotRequired[str | None]
     guidance: NotRequired[Guidance | None]
+    vac: NotRequired[dict[str, object]]
 
 
 class Criterion(TypedDict):
@@ -114,6 +117,7 @@ class Criterion(TypedDict):
     id: str
     description: str
     guidance: NotRequired[Guidance]
+    vac: NotRequired[dict[str, object]]
 
 
 ROLES = {"coding_test": "编码测试", "real_test": "VaC 测试", "custom": "自定义 Agent", "human": "人工验收"}
@@ -342,7 +346,7 @@ def plan(
             if role == "real_test":
                 step["execute"] = False
                 if "ontology" in raw:
-                    check(type(raw["ontology"]) is bool, "构建并复用项目本体需要布尔值")
+                    check(type(raw["ontology"]) is bool, "使用已发布的项目知识需要布尔值")
                     step["ontology"] = raw["ontology"]
         if role == "coding_test":
             check(step["execute"], "编码测试必须开启「执行测试命令」，请在节点配置中确认")
@@ -353,6 +357,8 @@ def plan(
         check(not set(raw).difference(step) and not {"tools", "vac"}.intersection(raw), "包含角色不允许的配置")
         if freeze and role != "human":
             step["instructions"] = build_prompt(step, catalog)
+            if role == "real_test":
+                step["review_instructions"] = role_prompt("vac_reviewer")
         result.append(step)
     return result
 

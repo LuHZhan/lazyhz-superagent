@@ -118,6 +118,7 @@ def runtime_settings(env: Mapping[str, str], project_root: Path) -> dict[str, st
         合并后的配置副本，不修改进程环境。
     """
     names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
+             "SA_CODEX_REASONING_EFFORT",
              "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
              "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
     settings = dict(env)
@@ -333,7 +334,8 @@ class Application:
             self.auth_mode = auth_mode(env)
             self.auth = siwc_auth() if self.auth_mode == "siwc" else None
             self._codex = WorkerType("codex", "Codex", "codex", binary, home=home,
-                                     account_ref=self.auth_mode, model=env.get("SA_CODEX_MODEL") or None)
+                                     account_ref=self.auth_mode, model=env.get("SA_CODEX_MODEL") or None,
+                                     reasoning_effort=env.get("SA_CODEX_REASONING_EFFORT", "").strip() or None)
             self._protected_homes.add(home)
 
     def _configure_workspace(
@@ -461,6 +463,7 @@ class Application:
         rollout = self.trace.enabled and self._rollout
         return CodexWorkerRuntime(str(selected.command), selected.home, workspace, tools,
                                   auth=self.auth, model=selected.model, trace=self.trace,
+                                  reasoning_effort=selected.reasoning_effort,
                                   rollout_root=self._directory / "trace" / "codex-rollouts" / key if rollout else None)
 
     def _get_authentication(self) -> AuthenticationState:

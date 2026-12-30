@@ -264,6 +264,7 @@ class RepositoryPlanTests(unittest.TestCase):
         self.assertEqual(set(inventory["rolePrompts"]), {"coding_test", "custom", "real_test"})
         self.assertIn("test_write_tool", inventory["rolePrompts"]["coding_test"])
         self.assertIn("编写 VaC 规则", inventory["rolePrompts"]["real_test"])
+        self.assertIn("独立 VaC Reviewer", inventory["reviewPrompt"])
         self.assertEqual((repo["branch"], repo["environment"], repo["test_paths"]), ("main", "default", ("tests/**",)))
         self.assertEqual(repo["toml"], content)
 

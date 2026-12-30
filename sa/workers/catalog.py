@@ -44,12 +44,16 @@ class WorkerType:
     home: Path | None = field(default=None, repr=False)
     account_ref: str = field(default="", repr=False)
     model: str | None = None
+    reasoning_effort: str | None = None
 
     @property
     def config_id(self) -> str:
         """指纹绑定执行配置，改展示名或暂时禁用不改变原委派。"""
         settings = (self.id, self.runtime, str(self.command), self.args, self.env,
                     str(self.home), self.account_ref, self.model)
+        # 未指定推理强度时保留已保存委派的配置指纹。
+        if self.reasoning_effort:
+            settings += (self.reasoning_effort,)
         return hashlib.sha256(json.dumps(settings, ensure_ascii=False).encode()).hexdigest()
 
 

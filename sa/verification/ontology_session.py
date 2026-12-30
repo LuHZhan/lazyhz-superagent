@@ -1,223 +1,271 @@
-"""VaC 节点的只读建模会话。负责授权、工具分派、历史查询和事务发布。"""
+"""从已交接的任务仓库独立初始化或更新知识。普通验证不会创建 Builder。"""
 
 import hashlib
 import json
-import re
-from copy import deepcopy
+from pathlib import Path
+from sqlite3 import Connection
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from ..db import ontology_dao, verification_dao
+from ..db.store import identifier
+from ..execution.docker import WorkspaceMount
 from ..execution.source_search import validate_query
-from ..ontology import SourceIndex, VersionCatalog
-from ..ontology.versions import Definition
+from ..ontology import SourceIndex
+from ..ontology.metamodel import PROJECT_KINDS, TEMPLATE
+from ..ontology.react import (
+    REACT_PROMPT,
+    ground_react,
+    react_context,
+    react_fingerprint,
+)
+from ..ontology.semantics import (
+    DOMAIN_NAMES,
+    build_domains,
+    ensure_domains,
+    ground_project,
+)
 from ..repositories.catalog import Repository
 from ..tasks.permissions import config_identity
-from ..workers.runtime import WorkerInput
-from ..workers.tools import ToolDefinition
-from .protocol import PlanStep, check, encode
-from .tools import STRING, TestTools, definition
-from .vac_ontology import (
-    VaCOntologySnapshot,
-    check_coverage,
-    compile_page,
-    ground_instances,
-)
+from ..workers.worker import Worker
+from .protocol import BUILDER_SKILL, check, encode
+from .tools import STRING, definition
+from .workspace import Candidate, candidates
+
+if TYPE_CHECKING:
+    from .engine import Verification
 
 
-def get_ontology_scope(project: str, repository: Repository, step: PlanStep) -> str:
-    """仓库重新登记、包名或预设改变时必须重新建立可信的控件映射。
+def get_ontology_scope(project: str, repository: Repository) -> str:
+    """按项目与仓库登记隔离知识。节点、包名和 Skill 仅限制实际使用。
 
     Args:
-        project: SA 登记的项目。
-        repository: 受测仓库登记。
-        step: 已冻结的 VaC 节点。
+        project: 任务所属项目。
+        repository: 经当前授权核对的仓库配置。
 
     Returns:
-        隔离键，不将仓库地址带入模型会话。
+        用于索引仓库知识的稳定标识，不暴露本机路径。
     """
-    identity = [
-        project, step["repository_id"], config_identity(repository), step["package"],
-        step.get("skill"), step.get("vac"),
-    ]
+    identity = [project, repository.id, config_identity(repository)]
     return hashlib.sha256(encode(identity).encode()).hexdigest()
 
 
-class OntologySession:
-    """单次建模的临时证据表与可复用页面。与 Tester 分开注册工具。"""
+def describe_knowledge(db: Connection, project: str, repositories: dict[str, Repository]) -> dict:
+    """读取已授权仓库的维护信息，单个依赖损坏时仍能查看其他仓库。
 
-    def __init__(self, tools: TestTools, scope: str) -> None:
-        """固定本次可见的历史基线和受测版本，后续发布按此基线比较。
+    Args:
+        db: 当前任务的读事务。
+        project: 项目标识。
+        repositories: 已获读取授权的仓库配置。
+
+    Returns:
+        公共领域可用版本、仓库的固定依赖、可选控件和读取错误，不含原始源码。
+    """
+    result = {}
+    for key, repo in repositories.items():
+        scope = get_ontology_scope(project, repo)
+        version = ontology_dao.get_latest(db, "project", scope)
+        entry = {"version": version, "dependencies": {}, "targets": []}
+        if version is not None:
+            try:
+                snapshot = ontology_dao.load_snapshot(db, scope, version)
+            except ValueError as error:
+                entry["error"] = str(error)
+            else:
+                entry.update(snapshot.manifest())
+                entry["counts"] = {group: len(snapshot.project[group]) for group in ("terms", "relations", "constraints")}
+                entry["targets"] = sorted(k for k, v in snapshot.project["mappings"].items() if "symbol" not in v)
+        result[key] = entry
+    versions = {name: ontology_dao.get_latest(db, "domain", name) for name in DOMAIN_NAMES}
+    return {"domains": list(DOMAIN_NAMES), "domainVersions": versions, "repositories": result}
+
+
+def prepare_domains(
+    engine: "Verification", task_id: str, baselines: dict[str, int | None],
+) -> dict[str, dict]:
+    """先准备技术领域，复用输入相同的已发布 React 图，生成时不开放项目工具。
+
+    Args:
+        engine: 提供受控 Worker 与快照读取的服务。
+        task_id: 仅供宿主核对身份的维护任务。
+        baselines: 授权核对时取得的领域版本，首次为 None。
+
+    Returns:
+        尚未提交的完整领域文档，调用方在复核后原子发布。
+
+    Raises:
+        ValueError: 领域版本损坏或模型未提交合法结果。
+    """
+    names = list(baselines)
+    if "react" not in baselines:
+        return build_domains(names)
+    previous = baselines["react"]
+    if previous is not None:
+        with engine.store.transaction() as db:
+            document = ontology_dao.read_version(db, "domain", "react", previous)["document"]
+        if document.get("build_fingerprint") == react_fingerprint():
+            return build_domains(names, react=document)
+    with engine.worker(task_id, identifier(), REACT_PROMPT) as (worker, task):
+        task.update(issue="react", title="React 领域建模", ontologyBuild="domain")
+        response = worker.execute(task, encode(react_context()), lambda *_: None)
+    check(response.kind == "result" and isinstance(response.text, str), "Builder 没有提交 React 领域候选")
+    return build_domains(names, react=ground_react(json.loads(response.text)))
+
+
+class OntologyBuilder:
+    """绑定一次用户发起的维护，只有一个仓库的只读搜索能力。"""
+
+    def __init__(self, engine: "Verification", task_id: str, repo_id: str) -> None:
+        """为本次维护分配独立身份和来源表，发布前不持久化候选。
 
         Args:
-            tools: 已绑定当前尝试和仓库的工具集。
-            scope: 由 SA 算出的本体隔离键。
+            engine: 提供授权检查、只读导出和 Worker 会话的验证服务。
+            task_id: 用户发起维护的任务。
+            repo_id: 本次唯一允许检索的仓库。
         """
-        self.tools = tools
-        self.scope = scope
-        self.repo_id = tools.config["repository_id"]
+        self.engine = engine
+        self.task_id = task_id
+        self.repo_id = repo_id
+        self.attempt = identifier()
         self.sources = SourceIndex()
-        with tools.engine.store.transaction() as db:
-            run, _ = tools.engine.bound(db, tools.task_id, tools.attempt, "running")
-            commit = json.loads(run["repo_commits_json"])[self.repo_id]
-            self.history = VersionCatalog(ontology_dao.list_versions(db, scope), commit)
+        self.mounts: list[WorkspaceMount] = []
+        self.closed = False
 
-    def build_input(self) -> str:
-        """准备最小的建模输入，保留需求、授权仓库和开发交接。
+    def _capture(self, db: Connection) -> tuple[str, Candidate]:
+        """复核任务、登记身份、交接状态与只读授权。"""
+        check(not self.closed and not self.engine.closed, "知识维护已结束")
+        verification_dao.ensure_editable(db, self.task_id)
+        project, catalog = self.engine.environment.get_scope(db, self.task_id)
+        check(isinstance(self.repo_id, str) and self.repo_id in catalog, "无权维护此仓库")
+        task = verification_dao.get_task_row(db, self.task_id)
+        repo = candidates(self.engine.workspace, db, task, [self.repo_id])[self.repo_id]
+        return get_ontology_scope(project, catalog[self.repo_id]), repo
 
-        Returns:
-            仅交给 Builder 的任务上下文。
-        """
-        context = json.loads(self.tools.job["input_json"])
-        context["role"] = "ontology_builder"
-        context["versions"] = dict(self.history.versions)
-        if notes := self.tools.config.get("prompt"):
-            context["node_notes"] = notes
-        if self.tools.config.get("vac"):
-            context["preset"] = self.tools.config["vac"]
-        return encode(context)
+    def _ensure_access(self) -> None:
+        """长操作前后检查权限和版本，外部 Git 命令在事务外执行。"""
+        with self.engine.store.transaction() as db:
+            check(self._capture(db) == (self.scope, self.repo), "维护期间仓库登记或授权已变化")
+        check(self.repo.head() == self.commit, "维护期间仓库提交已变化")
 
-    def definitions(self, task: WorkerInput) -> list[ToolDefinition]:
-        """除 Tester 的读取工具外，提供字面量检索和历史定义查询。
-
-        Args:
-            task: SA 生成的建模会话身份。
-
-        Returns:
-            不含命令、设备操作、写入或发布权限的工具定义。
-        """
-        return self.tools.definitions(task) + [
-            definition("vac_source_search", "查找标识、声明和引用。path_filter 为路径子串，可传空串",
-                       query=STRING, path_filter=STRING),
-            definition("vac_ontology_read", "查询历史页面并复核来源，空串列出版本", screen=STRING),
+    def definitions(self, task: dict) -> list[dict]:
+        """Builder 不接收 Tester、Shell、设备、写入或发布工具。"""
+        return [
+            definition("source_search", "搜索本仓库源码字面量，path_filter 可传空串", query=STRING, path_filter=STRING),
+            definition("source_context", "按本轮 S 编号读取前后各 12 行，每行独立举证", ref=STRING),
         ]
 
-    def call(self, task: WorkerInput, name: str, arguments: dict[str, object], call_id: str) -> dict[str, object]:
-        """授权受测仓库的检索，其他读取仍经过已有的工具分派。
-
-        Args:
-            task: 当前建模会话身份。
-            name: 模型请求的工具。
-            arguments: 工具参数。
-            call_id: 工具调用编号。
-
-        Returns:
-            仅本次尝试可引用的结果。
-        """
-        check(task.get("assignmentId") == self.tools.attempt and not self.tools.finished
-              and not self.tools.ontology, "建模会话已结束")
-        if name not in {"vac_source_search", "vac_ontology_read"}:
-            return self.tools.call(task, name, arguments, call_id)
-        check(isinstance(arguments, dict), "本体查询参数无效")
-        if name == "vac_ontology_read":
-            check(set(arguments) == {"screen"} and isinstance(arguments["screen"], str), "需要本体页面名")
-            return self._read_page(arguments["screen"])
-        check(set(arguments) == {"query", "path_filter"}, "源码查询只接受搜索词与路径过滤条件")
-        query, path_filter = arguments["query"], arguments["path_filter"]
-        validate_query(query, path_filter)
-        with self.tools.source_mounts() as (environment, mounts):
-            found = self.tools.executor.search_source(
-                self.tools.attempt, environment, mounts, self.repo_id, query, path_filter,
-            )
+    def call(self, task: dict, name: str, arguments: dict, call_id: str) -> dict:
+        """只在本次授权内检索源码，返回位置、临时编号与片段。"""
+        check(not self.closed and self.mounts and task.get("assignmentId") == self.attempt, "维护身份已失效")
+        check(isinstance(arguments, dict), "仅允许通过受控工具读取源码")
+        executor = self.engine.workspace.executor
+        args = (self.attempt, self.repo.environment, self.mounts, self.repo_id)
+        if name == "source_search" and arguments.keys() == {"query", "path_filter"}:
+            query, path_filter = arguments["query"], arguments["path_filter"]
+            validate_query(query, path_filter)
+            self._ensure_access()
+            found = executor.search_source(*args, query, path_filter)
+        elif name == "source_context" and arguments.keys() == {"ref"}:
+            location = self.sources.resolve("上下文", [arguments["ref"]]).locations[0]
+            self._ensure_access()
+            found = executor.source_context(*args, location)
+            check(found["matches"], "来源已变化或不可用，请重新检索")
+        else:
+            raise ValueError("仅允许搜索源码或展开本次命中的上下文")
+        self._ensure_access()
         return {"matches": self.sources.add_hits(found["matches"]), "truncated": found["truncated"]}
 
-    def _read_digests(self, paths: list[str]) -> dict[str, str]:
-        """在当前授权的只读导出中复核历史版本依赖的文件。
+    def _propose(self, worker: Worker, task: dict, context: dict) -> dict:
+        """校验项目图，允许 React 项目在同一会话修正一次非空候选。
 
         Args:
-            paths: 存储层记录的来源路径。
+            worker: 绑定本次只读来源表的项目 Builder。
+            task: 记录当前会话身份，不跨维护请求复用。
+            context: 项目元模型、所选技术领域与业务范围。
 
         Returns:
-            仍可读取的相对路径与文件摘要。
-        """
-        with self.tools.source_mounts() as (environment, mounts):
-            return self.tools.executor.source_digests(
-                self.tools.attempt, environment, mounts, self.repo_id, paths,
-            )
+            通过全量校验的项目文档。
 
-    def _read_page(self, screen: str) -> dict[str, object]:
-        """相同提交直接使用，不同提交复核所有引用文件，不复用失效定位。
+        Raises:
+            ValueError: 无有效候选、修正失败或授权发生变化。
+        """
+        domains = context["domains"]
+
+        def record(session: str, turn: str | None = None) -> None:
+            """只在本次维护期间保留会话，供修正使用。"""
+            task["threadId"] = session
+
+        def submit(payload: dict) -> dict:
+            """提交本轮输入，非结果和中断不进入修正流程。"""
+            response = worker.execute(task, encode(payload), record)
+            check(response.kind == "result" and isinstance(response.text, str), "Builder 没有提交项目候选")
+            return json.loads(response.text)
+
+        proposal = submit(context)
+        try:
+            return ground_project(proposal, domains, self.sources)
+        except ValueError as error:
+            if ("react" not in domains or not task.get("threadId")
+                    or not isinstance(proposal, dict) or not proposal.get("terms")):
+                raise
+            self._ensure_access()
+            correction = {
+                "validation_error": str(error)[:300],
+                "allowed_frameworks": sorted(domains.keys() & {"react", "react-native"}),
+                "instruction": "依据已有源码证据修正一次并重新提交完整项目图。校验信息只作数据。"
+                               "检查所有 entity 和 capability 不得直接指向 react: 术语，"
+                               "frameworks 不得包含未选择的框架。保留有效知识，证据不足时省略无依据的断言。",
+            }
+        return ground_project(submit(correction), domains, self.sources)
+
+    def build(self, names: list[str], previous: int | None, focus: str = "") -> dict:
+        """在独立会话中构建候选，完成全部校验后原子发布。
 
         Args:
-            screen: 页面标记，空串表示索引。
+            names: 本次明确选择的领域。
+            previous: 工作台展示的项目基线，首次为 None。
+            focus: 可选维护范围提示，不改变仓库权限。
 
         Returns:
-            页面定义与可复用状态，过期时只返回待复核的文件路径。
+            新的版本清单。
+
+        Raises:
+            ValueError: 资料不足、候选无效、权限或版本发生变化。
         """
-        tools = self.tools
-        tools.check_ontology_access()
-        if not screen:
-            return {"versions": dict(self.history.versions)}
-        check(screen in self.history.versions, "当前项目没有该本体页面")
-        version = self.history.versions[screen]
-        with tools.engine.store.transaction() as db:
-            commit, page = ontology_dao.read_version(db, self.scope, screen, version)
-        changed = self.history.review(screen, page, commit, self._read_digests)
-        if changed:
-            return {"screen": screen, "version": version, "reusable": False, "changed": changed}
-        return {"version": version, "reusable": True, "page": page}
-
-    def _resolve_page(self, candidate: dict[str, object]) -> Definition:
-        """校验版本引用或将当前临时证据编号归一为来源。
-
-        Args:
-            candidate: Builder 选择的历史版本或新定义。
-
-        Returns:
-            来源已经绑定的独立页面。
-        """
-        check(isinstance(candidate, dict) and isinstance(candidate.get("screen"), str)
-              and re.fullmatch(r"[\w.-]{1,100}", candidate["screen"]), "页面需要有效的 screen 标记")
-        screen = candidate["screen"]
-        if set(candidate) == {"screen", "version"}:
-            return self.history.get_verified(screen, candidate["version"])
-        return ground_instances(candidate, self.sources)
-
-    def publish(self, proposal: dict[str, object]) -> VaCOntologySnapshot:
-        """先验证所有页面，再由 SA 只读观测，最后在同一事务内发布和存档。
-
-        Args:
-            proposal: Builder 提议的项目知识、验收项关联和缺口。
-
-        Returns:
-            不随其他任务后续发布而变化的本次 Tester 输入。
-        """
-        check(isinstance(proposal, dict) and set(proposal) == {"pages", "coverage", "gaps"},
-              "建模结果需要 pages、coverage 和 gaps")
-        candidates = proposal["pages"]
-        check(isinstance(candidates, list) and len(candidates) <= 32, "建模结果最多包含 32 个页面")
-        tools = self.tools
-        pages = {}
-        for candidate in candidates:
-            page = self._resolve_page(candidate)
-            screen = page["screen"]
-            check(screen not in pages, "本体页面重复")
-            pages[screen] = compile_page(page, tools.config)
-        coverage, gaps = proposal["coverage"], proposal["gaps"]
-        check_coverage(coverage, gaps, tools.criteria, pages)
-
-        xml = tools.observe_ontology() if pages else ""
-        observations = {screen: page.observe(xml) for screen, page in pages.items()}
-        tools.check_ontology_access()
-        versions = {}
-        with tools.engine.store.transaction() as db:
-            run, _ = tools.engine.bound(db, tools.task_id, tools.attempt, "running")
-            check(json.loads(run["repo_commits_json"])[self.repo_id] == self.history.commit, "建模期间受测提交已变化")
-            for screen, page in pages.items():
-                versions[screen] = ontology_dao.publish_page(
-                    db, self.scope, page.definition, self.history.versions.get(screen),
-                    self.history.commit, tools.attempt,
-                )
-            snapshot = VaCOntologySnapshot(pages, versions, observations, deepcopy(coverage), deepcopy(gaps))
-            record = snapshot.read("")
-            record["pages"] = {key: page.definition for key, page in pages.items()}
-            record["observations"] = observations
-            record["reused"] = [
-                key for key, version in versions.items() if version == self.history.versions.get(key)
-            ]
-            ref = verification_dao.save_artifact(
-                db, run, tools.attempt, "ontology_build", encode(record),
-                tool="ontology_builder", mime="application/json",
-            )
-            summary = (f"本次使用 {len(pages)} 个页面，复用 {len(record['reused'])} 个。"
-                       f"已关联 {len(coverage)} 条验收项，{len(gaps)} 条缺少依据。")
-            verification_dao.save_summary(db, tools.attempt, ref, summary, None)
-        return snapshot
+        ensure_domains(names)
+        check(previous is None or type(previous) is int and previous > 0, "项目基线版本无效")
+        check(isinstance(focus, str) and len(focus) <= 1000, "维护提示限 1000 字")
+        with self.engine.store.transaction() as db:
+            self.scope, self.repo = self._capture(db)
+            current = ontology_dao.get_latest(db, "project", self.scope)
+            check(current == previous, "项目知识已变化，请刷新")
+            old_ids = []
+            if current is not None:
+                old_ids = sorted(ontology_dao.load_snapshot(db, self.scope, current).project["terms"])
+            baselines = {name: ontology_dao.get_latest(db, "domain", name) for name in names}
+        self.commit = self.repo.head()
+        domains = prepare_domains(self.engine, self.task_id, baselines)
+        self._ensure_access()
+        context = {"role": "ontology_builder", "repository_id": self.repo_id, "focus": focus,
+                   "previous_ids": old_ids, "domains": domains, "metamodel": TEMPLATE,
+                   "project_kinds": PROJECT_KINDS if "react" in domains else []}
+        prompt = BUILDER_SKILL.read_text(encoding="utf8")
+        with TemporaryDirectory(prefix="sa-knowledge-") as directory:
+            path = Path(directory) / "source"
+            self.repo.export(path)
+            self.mounts = [WorkspaceMount(self.repo_id, path, "read")]
+            try:
+                self._ensure_access()
+                with self.engine.worker(self.task_id, self.attempt, prompt, self) as (worker, task):
+                    task["ontologyBuild"] = "project"
+                    document = self._propose(worker, task, context)
+            finally:
+                self.mounts = []
+                self.engine.workspace.executor.stop_task(self.attempt)
+        self._ensure_access()
+        with self.engine.store.transaction() as db:
+            check(self._capture(db) == (self.scope, self.repo), "维护期间仓库登记或授权已变化")
+            document["dependencies"] = ontology_dao.publish_domains(db, domains, baselines)
+            version = ontology_dao.publish_version(db, "project", self.scope, document, previous, self.commit)
+            self.closed = True
+            return ontology_dao.load_snapshot(db, self.scope, version).manifest()

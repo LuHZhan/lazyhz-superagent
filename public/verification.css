@@ -502,6 +502,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
 #vacTab svg {width:15px}
 #preflight {padding:10px 20px;font-size:12px;background:var(--soft);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .vac-card {padding:8px 0}
+.vac-reviews details {border-top:1px solid var(--line);padding:7px 0}
+.vac-reviews summary {cursor:pointer;font-size:13px;overflow-wrap:anywhere}
+.vac-reviews pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:380px;overflow:auto}
 .vac-card+.vac-card {border-top:1px solid var(--line);margin-top:10px;padding-top:18px}
 .vac-head,.vac-links,.vac-assert {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .vac-head strong {flex:1;min-width:9em}
@@ -536,3 +539,17 @@ button:disabled{opacity:.5;cursor:not-allowed}
   .vac-steps {grid-template-columns:1fr}
   #vacBody {padding-inline:14px}
 }
+
+:is(#knowledgeDialog,#specDialog) .fields {max-height:calc(90dvh - 144px);border-top:1px solid var(--line);gap:14px}
+:is(#knowledgeDialog,#specDialog) .sub,.vac-spec-text {line-height:1.65;overflow-wrap:anywhere}
+#knowledgeDialog .actions {flex-wrap:wrap}
+#domainChoices {display:flex;flex-wrap:wrap;gap:8px}
+#domainChoices label {display:flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid var(--line);border-radius:8px}
+#domainChoices label:has(:checked) {background:var(--tint);color:var(--blue);border-color:var(--blue)}
+#domainChoices input {accent-color:var(--blue);margin:0}
+.spec-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:12px}
+.spec-pair label {min-width:0;font-size:13px;font-weight:600}
+.spec-pair label[hidden],#specError:empty {display:none}
+.draft-row .vac-spec {grid-column:2/-1;display:flex;gap:9px;flex-wrap:wrap;align-items:center;padding-bottom:4px}
+.vac-spec .btn {height:28px;font-size:12px}
+.vac-spec-text {display:block;font-size:12px;color:var(--blue);margin-top:5px}

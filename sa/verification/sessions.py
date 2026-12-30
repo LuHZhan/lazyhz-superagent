@@ -108,6 +108,37 @@ class VerificationSessions:
                 self.active.pop(attempt, None)
             registry.close()
 
+    def record_turn(self, task: WorkerInput, session: str, turn: str | None) -> None:
+        """记录本回合的会话位置并更新传入任务的 threadId。
+
+        Args:
+            task: 当前会话的专属任务上下文。
+            session: 模型会话 ID。
+            turn: 本轮执行 ID。
+        """
+        task["threadId"] = session
+        attempt = task["assignmentId"]
+        with self.store.transaction() as db:
+            get_bound_attempt(db, task["id"], attempt, "running")
+            dbs.record_session(db, attempt, session, turn)
+
+    def reviewer(self, author: WorkerInput, prompt: str) -> tuple[Worker, WorkerInput]:
+        """为同一验证尝试申请独立的 Reviewer，共用中止与资源清理机制。
+
+        Args:
+            author: 尚未启动编写回合的 Worker 输入。
+            prompt: 本次尝试冻结的审查指令。
+
+        Returns:
+            新的 Worker 及隔离的会话输入，继承宿主选择的 Worker 类型和配置。
+        """
+        reviewer: WorkerInput = {**author, "workerId": identifier(), "vacRole": "reviewer",
+                                 "verificationPrompt": prompt}
+        with self.guard:
+            registry = self.active.get(author["assignmentId"])
+            check(registry and not self.closed, "验证会话已关闭")
+            return registry.get(reviewer), reviewer
+
     @contextmanager
     def reserve_device(self, job: dbs.VerificationJob, config: PlanStep) -> Iterator[None]:
         """按实例互斥，等待期间仍能响应任务中止。

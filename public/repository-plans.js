@@ -15,7 +15,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
   const marker=document.createElement('p');
   marker.textContent='正在读取本机配置…';
   container.replaceChildren(marker);
-  let {repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts}=await api(endpoint);
+  let {repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts,reviewPrompt}=await api(endpoint);
   if(!container.contains(marker)) return;
   let repo=repositories[0], planId='', index=0, settings=false, kind='all', resourceId='';
   const $=id=>container.querySelector('#'+id);
@@ -161,8 +161,8 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
         ${code?'':select('skills','skill',real?'项目 Skill（可选）':'项目 Skill',methods,real?'使用 SA 内置能力':'')+'<button type="button" class="resource-link" data-create-skill>＋ 新建 Skill</button>'}
         ${real?deviceFields():'<div data-custom-binding></div>'}
         ${real?`<p class="muted" data-vac-mode></p>
-          <label><input name="ontology" type="checkbox" ${base.ontology?'checked':''}> 构建并复用项目本体</label>
-          <p class="muted">增加一次只读建模会话。SA 核对源码和当前界面，测试会话仅使用已确认的控件与动作。</p>`:
+          <label><input name="ontology" type="checkbox" ${base.ontology?'checked':''}> 使用已发布的项目知识</label>
+          <p class="muted">请在任务的「项目知识」中独立初始化，在验收清单里确认 VaC 规格。运行时只查询固定版本。</p>`:
           `<label><input name="execute" type="checkbox" ${code?'checked disabled':(role.value!==base.role||base.execute!==false)?'checked':''}> 执行测试命令${code?'（必需）':''}</label>`}
         ${code?`<label><input name="write" type="checkbox" ${repo.test_paths.length?(base.write?'checked':''):'disabled'}> 允许在仓库指定目录补充测试</label>
           <p class="muted">${repo.test_paths.length?'写入范围　'+repo.test_paths.map(escape).join('、'):'仓库未配置测试写入范围，此节点只读。'}</p>`:''}`;
@@ -180,7 +180,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
             form.querySelector('[data-vac-mode]').textContent=selectSkill.selectedOptions[0]?.disabled
               ?'原 Skill 不可用。请明确改用内置能力或更换预设。':selectSkill.value
               ?'仅使用所选 Skill 登记的控件与动作。SA 执行规则并判定结果。'
-              :'AI 根据业务代码和验收项编写规则。SA 只在指定应用内执行并判定。';
+              :'Writer 阅读受测代码并观察设备，Reviewer 独立审查。SA 只在指定应用内执行已审程序。';
             if(preset && (!base.package || selectSkill.value!==base.skill)) form.elements.package.value=preset.package;
           };
           selectSkill.onchange();
@@ -357,17 +357,18 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
             <p>应用包名　${escape(binding.package)}</p><p>Scheme　${escape(binding.scheme)}</p>`:''}
           ${step.skill?`<p>项目 Skill　${resourceLink('skills',step.skill,step.role)}${skill?' · '+escape(skill.name):''}</p>`:''}
           ${step.role==='custom' && tools.length?`<p>观察工具　${escape(tools.join('、'))}</p>`:''}
-          ${step.ontology?'<p>控件定位　项目本体 · 核对来源后复用页面定义</p>':
+          ${step.ontology?'<p>控件定位　项目知识 · 按已确认规格和固定版本执行</p>':
             step.role==='real_test' && !step.skill?'<p>控件定位　SA 内置能力 · AI 根据代码指定控件</p>':''}
-          ${step.role==='real_test' && !issue?'<p>AI 编写规则，SA 核对受测版本后独立执行并判定。</p>':''}
+          ${step.role==='real_test' && !issue?'<p>Writer 编写程序，Reviewer 审查和批准执行。SA 独立判定，只有失败或证据不足时才请 Reviewer 诊断。</p>':''}
           <p>仓库权限　${write?'仅可补充测试':'只读'}</p>
           ${write?`<p>测试写入　${repo.test_paths.map(path=>`<code>${escape(path)}</code>`).join(' ')}</p>`:''}
           ${step.role==='real_test'?'':`<p>执行命令　${step.role==='coding_test'?'必需':step.execute===false?'关闭':'允许'}</p>`}
         </div><div><h3>节点 Prompt</h3>
-          ${step.ontology?`<details><summary>本体建模指令</summary><pre>${escape(ontologyPrompts.builder)}</pre></details>`:''}
-          <p>固定角色指令</p><pre>${escape(step.ontology?ontologyPrompts.tester:rolePrompts[step.role])}</pre>
+          ${step.ontology?`<details><summary>独立维护指令（测试时不运行）</summary><pre>${escape(ontologyPrompts.builder)}</pre></details>`:''}
+          <p>${step.role==='real_test'?'Writer · 编写程序':'固定角色指令'}</p><pre>${escape(step.ontology?ontologyPrompts.tester:rolePrompts[step.role])}</pre>
           ${skill?`<p>Skill 正文</p><pre>${escape(skill.body)}</pre>`:''}
-          <p>补充 Prompt</p><pre>${escape(step.prompt||'无')}</pre></div></div>`;
+          <p>补充 Prompt</p><pre>${escape(step.prompt||'无')}</pre>
+          ${step.role==='real_test' && reviewPrompt?`<p>Reviewer · 执行前审查与异常诊断</p><pre>${escape(reviewPrompt)}</pre>`:''}</div></div>`;
   }
 
   function unavailable(type,id,role){
@@ -416,7 +417,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
 
   function refreshResources(result){
     const before=repo;
-    ({repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts}=result);
+    ({repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts,reviewPrompt}=result);
     repo=repositories.find(r=>r.id===before?.id && r.project===before?.project)||repositories[0];
     if(repo && !repo.config?.plans[planId]) selectRepo(repo);
   }

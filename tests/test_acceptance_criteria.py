@@ -76,6 +76,59 @@ class AcceptanceTests(unittest.TestCase):
             records.confirm_criteria(db, "empty", items, revision=revision)
             self.assertNotIn("guidance", records.get_criteria(db, "empty")[0][0])
 
+    def test_spec_migration(self) -> None:
+        """升级 v8 保留旧确认状态，验收规格随任务持久化并拒绝无效覆盖。"""
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            records.confirm_criteria(db, "task", [{"description": "按返回键关闭面板"}])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("ALTER TABLE task_acceptance_criteria DROP COLUMN vac_json")
+            db.execute("DROP TABLE ontology_versions")
+            db.execute("PRAGMA user_version=8")
+        spec = {"step_id": "app:android", "screen": "root", "target": "panel", "prepare": [],
+                "trigger": {"action": "back", "target": "panel"}, "property": "visible", "expected": False}
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            items, revision, confirmed = records.get_criteria(db, "task")
+            self.assertTrue(confirmed)
+            self.assertNotIn("vac", items[0])
+            self.assertEqual(db.execute("SELECT count(*) FROM ontology_versions").fetchone()[0], 0)
+            items[0]["vac"] = spec
+            records.confirm_criteria(db, "task", items, revision=revision)
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            self.assertEqual(records.get_criteria(db, "task"), (items, revision+1, True))
+            with self.assertRaisesRegex(ValueError, "规格"):
+                records.confirm_criteria(db, "task", [{**items[0], "vac": {**spec, "expected": 0}}])
+            self.assertEqual(records.get_criteria(db, "task"), (items, revision+1, True))
+
+    def test_worker_and_vac_upgrades(self) -> None:
+        """v10 补充规格列，v9 保留已有规格，两条路径均可重复打开。"""
+        spec = {"step_id": "app:android", "screen": "root", "target": "panel", "prepare": [],
+                "trigger": {"action": "back", "target": "panel"}, "property": "visible", "expected": False}
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            records.confirm_criteria(db, "task", [{"description": "按返回键关闭面板"}])
+            db.execute("UPDATE tasks SET worker_type_id='local-agent',worker_config_id='saved' WHERE id='task'")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("ALTER TABLE task_acceptance_criteria DROP COLUMN vac_json")
+            db.execute("DROP TABLE ontology_versions")
+            db.execute("PRAGMA user_version=10")
+        with closing(Store(self.root)) as store, store.transaction() as db:
+            items, rev, confirmed = records.get_criteria(db, "task")
+            self.assertTrue(confirmed)
+            self.assertNotIn("vac", items[0])
+            worker = db.execute("SELECT worker_type_id,worker_config_id FROM tasks WHERE id='task'").fetchone()
+            self.assertEqual(tuple(worker), ("local-agent", "saved"))
+            items[0]["vac"] = spec
+            records.confirm_criteria(db, "task", items, revision=rev)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for field in ("worker_type_id", "worker_config_id", "worker_type_name"):
+                db.execute(f"ALTER TABLE tasks DROP COLUMN {field}")
+            db.execute("PRAGMA user_version=9")
+        for _ in range(2):
+            with closing(Store(self.root)) as store, store.transaction() as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
+                self.assertEqual(records.get_criteria(db, "task"), (items, rev + 1, True))
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assertTrue(db.execute("SELECT worker_type_id FROM tasks WHERE id='task'").fetchone()[0])
+
     def test_migrate_history(self):
         """确认时间只看有效项，版本包含删除项，重启不修改历史快照。"""
         self._create_legacy([
@@ -88,7 +141,7 @@ class AcceptanceTests(unittest.TestCase):
         ])
         for _ in range(2):
             with closing(Store(self.root)) as store, store.transaction() as db:
-                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 11)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
                 items, revision, confirmed = records.get_criteria(db, "task")
                 self.assertEqual([item["id"] for item in items], ["AC-2", "AC-1"])

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 ASSETS = {
     "/verification": ("verification.html", "text/html; charset=utf-8"),
     "/verification.js": ("verification.js", "text/javascript; charset=utf-8"),
+    "/verification-knowledge.js": ("verification-knowledge.js", "text/javascript; charset=utf-8"),
     "/verification-evidence.js": ("verification-evidence.js", "text/javascript; charset=utf-8"),
     "/repository-plans.js": ("repository-plans.js", "text/javascript; charset=utf-8"),
     "/skill-editor.js": ("skill-editor.js", "text/javascript; charset=utf-8"),
@@ -196,9 +197,21 @@ class WorkbenchRequest(BaseHTTPRequestHandler):
                 engine.select_plans(task_id, data["selections"], data["revision"])
             else:
                 engine.save_plan(task_id, data["steps"], data.get("revision"))
+        elif action == "verification/ontology/domains":
+            if data.keys() != {"domains", "previous"}:
+                raise InvalidRequestBody("初始化领域需要领域名称和对应的基线版本")
+            engine.initialize_domains(task_id, data["domains"], data["previous"])
+        elif action == "verification/ontology":
+            if not {"repository_id", "domains", "previous"} <= data.keys() <= {
+                "repository_id", "domains", "previous", "focus",
+            }:
+                raise InvalidRequestBody("维护知识需要仓库、领域和基线版本")
+            engine.maintain_ontology(task_id, data["repository_id"], data["domains"], data["previous"],
+                                     data.get("focus", ""))
         elif action == "verification/start":
             engine.start(task_id, data.get("revision"), data.get("planRevision"), data.get("commits"),
-                         clarify_run_id=data.get("clarifyRunId"), clarification=data.get("clarification", ""))
+                         clarify_run_id=data.get("clarifyRunId"), clarification=data.get("clarification", ""),
+                         knowledge_versions=data.get("knowledgeVersions"))
         elif action == "verification/cancel":
             engine.cancel(task_id, required(data, "runId"))
         elif step := re.fullmatch(r"verification/steps/([\w.:-]+)/human-submit", action):

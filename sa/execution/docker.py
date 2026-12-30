@@ -776,13 +776,16 @@ for root in roots:
         environment = self.catalog.get(environment_id)
         # 隔离解释器不能加载仓库里的同名模块或 PYTHONPATH 指向的项目代码。
         program = FILE_PROGRAM
-        if operation["op"] in {"search", "digests"}:
+        if operation["op"] in {"search", "context", "digests", "explore"}:
             if selected[0].access != "read":
-                raise ValueError("本体取证仅使用受测提交的只读导出")
+                raise ValueError("源码检索仅使用受测提交的只读导出")
             program = Path(__file__).with_name("source_search.py").read_text(encoding="utf-8")
         response = self.execute(task_id, environment_id, mounts, [environment.python, "-I", "-c", program],
-                                cwd="/workspace/" + repository_id, timeout=30,
+                                cwd="/workspace/" + repository_id,
+                                timeout=90 if operation["op"] == "search" or operation.get("snapshot") else 30,
                                 _input=json.dumps(data, ensure_ascii=False))
+        if operation.get("snapshot") and response["status"] == "timed_out":
+            raise ValueError("只读搜索超时，请使用 path_filter 缩小文件范围")
         if response["status"] in ("timed_out", "cancelled") or response["truncated"]:
             raise BackendError("容器文件操作未正常结束，请核对现有文件后再继续")
         try:
@@ -825,7 +828,7 @@ for root in roots:
 
     def search_source(
         self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
-        query: str, path_filter: str,
+        query: str, path_filter: str, *, frozen: bool = False,
     ) -> dict[str, object]:
         """在只读容器内搜索项目符号或标识，调用方不能指定命令。
 
@@ -836,13 +839,46 @@ for root in roots:
             repository_id: 要搜索的仓库。
             query: 单行搜索词。
             path_filter: 文件路径包含的字面量，可为空。
+            frozen: 仅测试独占、无命令执行权的固定提交可复用临时盘快照。
 
         Returns:
             带文件摘要、行号及上下文的命中结果。
         """
         validate_query(query, path_filter)
+        operation = {"op": "search", "query": query, "path_filter": path_filter}
+        if frozen:
+            operation["snapshot"] = task_id
+        return self._file(task_id, environment_id, mounts, repository_id, ".", operation)
+
+    def explore_source(
+        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,
+        path_filter: str, offset: int, path: str,
+    ) -> dict:
+        """由固定容器程序分页列出仓库文件或读取代码行。"""
+        validate_query("files", path_filter)
+        if type(offset) is not int or not 0 <= offset <= 2**31 or not isinstance(path, str) or len(path) > 1024:
+            raise ValueError("源码路径或偏移无效")
         return self._file(task_id, environment_id, mounts, repository_id, ".",
-                          {"op": "search", "query": query, "path_filter": path_filter})
+                          {"op": "explore", "snapshot": task_id, "source_path": path,
+                           "path_filter": path_filter, "offset": offset})
+
+    def source_context(
+        self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str, location: dict,
+    ) -> dict:
+        """在只读容器内核对文件摘要并读取一个证据点附近的源码。
+
+        Args:
+            task_id: 此次建模身份。
+            environment_id: 仓库执行环境。
+            mounts: 已批准的只读挂载。
+            repository_id: 本次唯一仓库。
+            location: 本轮命中记录中的位置与文件摘要。
+
+        Returns:
+            可分配新证据编号的源码行和截断标志。
+        """
+        return self._file(task_id, environment_id, mounts, repository_id, ".",
+                          {"op": "context", "location": location})
 
     def source_digests(
         self, task_id: str, environment_id: str, mounts: list[WorkspaceMount], repository_id: str,

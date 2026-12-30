@@ -6,6 +6,7 @@ from typing import NamedTuple, cast
 
 from .VaCBindings import (
     GESTURE_COORDINATE_COUNTS,
+    READ_ACTIONS,
     REQUIRED_TARGET_LINKS,
     DeviceBindings,
 )
@@ -16,6 +17,7 @@ from .VaCIR import ActionStep, ExpectedAssertion
 from .VaCPage import Bounds, Page, bounds, center, contains
 
 WAIT_SECONDS = 6
+VISIBLE_WAIT_SECONDS = 30
 POLL_SECONDS = 0.2
 
 
@@ -63,6 +65,44 @@ def _is_position_unchanged(page: Page, target: str, state: DriverState[ElementPo
     return after.top_left == before.top_left
 
 
+def _selected(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+    """只读取 Android 的显式选中属性。"""
+    return {"true": True, "false": False}.get(page.find(target).get("selected"))
+
+
+def _lower_half(page: Page, target: str, state: DriverState[ElementPosition]) -> bool:
+    """以受测窗口的纵向中线为基准，验证目标中心在下半区。"""
+    _, top, _, bottom = bounds(page.nodes[0])
+    _, y, _, end = bounds(page.find(target))
+    return y + end > top + bottom
+
+
+def _appeared(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+    """同一请求中对比初始观察和最终稳定快照。"""
+    before, after = state.get("visible:" + target), page.visible(target)
+    if before is None or after is None:
+        return None
+    return not before and after
+
+
+def _same_label(page: Page, target: str, state: DriverState[ElementPosition]) -> bool | None:
+    """比较独立目标的完整非空标签。排除自身、嵌套回指、无文本和省略标题。"""
+    spec = page.config["targets"][target]
+    node, other = page.find(target), page.find(spec["compare_to"])
+    if node in other.iter() or other in node.iter():
+        return None
+    title = (node.get("text") or node.get("content-desc") or "").removeprefix(spec.get("description_prefix", "")).strip()
+    if not title or title.endswith(("...", "…")) or node.get("password") == "true":
+        return None
+    matches = [child for child in other.iter("node") if child in page.nodes
+               and child.get("package") == page.config["package"] and child.get("password") != "true"
+               and title in (child.get("text", "").strip(), child.get("content-desc", "").strip())]
+    if len(matches) != 1:
+        return None
+    bounds(matches[0])
+    return True
+
+
 class AndroidDriver:
     """按当前尝试的设备、动作授权和终止条件访问界面。"""
 
@@ -85,7 +125,10 @@ class AndroidDriver:
         self.check_active, self.evidence = check_active, evidence
         self.actions: dict[str, ActionHandler[ElementPosition]] = {name: self._execute_step for name in config["actions"]}
         self.seen_targets: set[str] = set()
+        self._first_step = True
         self.readers: dict[str, PropertyReader[Page, ElementPosition]] = {"visible": self._get_final_visibility}
+        if config.get("dynamic") and not config.get("spec"):
+            self.readers.update(selected=_selected, lower_half=_lower_half, same_label=_same_label, appeared=_appeared)
         if "read_position" in self.actions:
             self.readers["position_unchanged"] = _is_position_unchanged
 
@@ -160,6 +203,13 @@ class AndroidDriver:
         target = rule["target"]
         if target not in self.config["targets"] or type(rule["expected"]) is not bool:
             raise ValueError("断言需要已授权的目标和布尔预期")
+        if rule["property"] == "same_label" and not self.config["targets"][target].get("compare_to"):
+            raise ValueError("核对标签需在目标上设置 compare_to")
+        if rule["property"] == "appeared":
+            baseline = max((i for i, step in enumerate(steps)
+                            if step == {"action": "read_visibility", "target": target}), default=-1)
+            if baseline < 0 or sum(s["action"] not in READ_ACTIONS for s in steps[baseline + 1:]) != 1:
+                raise ValueError("出现断言要求在准备完成后读取目标可见性，随后只能有一次触发动作")
         if rule["property"] == "position_unchanged" and {"action": "read_position", "target": target} not in steps:
             raise ValueError("位置比较需要先对同一目标执行 read_position")
 
@@ -192,7 +242,9 @@ class AndroidDriver:
         Raises:
             PreconditionNotMet: 观察窗口内无法确认页面或目标。
         """
-        deadline = time.monotonic() + WAIT_SECONDS
+        # 冷启动后的资源加载可能超过普通页面稳定时间。仅延长主动等待，仍受请求总时限约束。
+        wait = VISIBLE_WAIT_SECONDS if target and self.config.get("dynamic") and not self.config.get("spec") else WAIT_SECONDS
+        deadline = time.monotonic() + wait
         previous_xml = None
         while True:
             page = self._read_page()
@@ -285,10 +337,15 @@ class AndroidDriver:
             本步采集的事实，纯操作返回空对象。
         """
         action = step["action"]
+        first, self._first_step = self._first_step, False
         if action == "wait_until_visible":
             self._wait_for_page(step["target"])
             return {"visible": True}
-        page = self._read_page()
+        # 应用进程启动早于首屏就绪。只为首步动态点击等待，不能重放手势或延后已记录的基准。
+        if first and action == "tap_element" and self.config.get("dynamic") and not self.config.get("spec"):
+            page = self._wait_for_page(step["target"])
+        else:
+            page = self._read_page()
         page.require_screen()
         if action in GESTURE_COORDINATE_COUNTS:
             if action == "back":
@@ -307,7 +364,10 @@ class AndroidDriver:
         if action in ("read_visibility", "check_visibility"):
             if action == "check_visibility":
                 page.find(spec["container"])
-            return {"visible": page.visible(target)}
+            visible = page.visible(target)
+            if action == "read_visibility":
+                state["visible:" + target] = visible
+            return {"visible": visible}
         if action == "tap_element":
             self._tap_element(page, target)
         elif action == "tap_outside":

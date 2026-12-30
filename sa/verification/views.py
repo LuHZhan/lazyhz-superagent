@@ -5,13 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypedDict
 
+from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from .environment import VerificationEnvironment, build_test_paths
+from .ontology_session import describe_knowledge, get_ontology_scope
 from .plans import RepositoryPlans, selections
 from .protocol import (
-    BUILDER_SKILL,
     build_prompt,
     check,
+    role_prompt,
     skills,
 )
 from .sessions import VerificationSessions
@@ -23,6 +25,7 @@ class CommitPreview(TypedDict):
     planRevision: int
     skipped: list[str]
     busyDevices: list[str]
+    knowledgeVersions: dict[str, int | None]
 
 
 class VerifiedCandidate(TypedDict):
@@ -53,6 +56,8 @@ class VerificationViews:
             data = dbs.build_verification_snapshot(db, task_id, run_id)
             row = dbs.get_latest_run(db, task_id)
             scope = self.environment.get_scope(db, task_id) if not run_id and not data["locked"] else None
+            if scope:
+                data["knowledge"] = describe_knowledge(db, *scope)
         data["project"] = scope[0] if scope else None
         data["choices"] = self.plans.choices(*scope) if scope else []
         data["selections"] = selections(data["steps"])
@@ -82,9 +87,7 @@ class VerificationViews:
             return
         methods = skills(self.environment.root) if any(s.get("skill") for s in steps) else {}
         data["prompts"] = {s["id"]: build_prompt(s, methods) for s in steps if s["role"] != "human"}
-        if any(s.get("ontology") for s in steps):
-            builder_prompt = BUILDER_SKILL.read_text(encoding="utf8")
-            data["builderPrompts"] = {s["id"]: builder_prompt for s in steps if s.get("ontology")}
+        data["reviewPrompts"] = {s["id"]: role_prompt("vac_reviewer") for s in steps if s["role"] == "real_test"}
         with self.environment.store.transaction() as db:
             task = dbs.get_task_row(db, task_id)
             try:
@@ -139,7 +142,11 @@ class VerificationViews:
             scope = self.environment.get_scope(db, task_id)
             keys = [group["repository_id"] for group in groups]
             repos = candidates(self.environment.workspace, db, dbs.get_task_row(db, task_id), keys)
+            versions = {
+                key: ontology_dao.get_latest(db, "project", get_ontology_scope(scope[0], scope[1][key]))
+                for key in keys if key in scope[1] and any(s.get("ontology") and s["repository_id"] == key for s in steps)
+            }
         frozen = self.plans.confirmed_steps(*scope, steps)
         busy = self.plans.preview_resources(frozen)
         return {"commits": {key: repos[key].head() for key in keys}, "planRevision": revision,
-                "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}
+                "knowledgeVersions": versions, "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}

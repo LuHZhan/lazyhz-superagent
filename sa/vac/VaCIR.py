@@ -14,6 +14,8 @@ class ActionStep(TypedDict):
     action: str
     target: NotRequired[str]
     coordinates: NotRequired[list[int]]
+    exclude: NotRequired[str]
+    direction: NotRequired[str]
 
 
 class ExpectedAssertion(TypedDict):

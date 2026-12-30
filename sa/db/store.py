@@ -29,6 +29,12 @@ def now() -> str:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS ontology_versions (
+    kind TEXT NOT NULL CHECK(kind IN ('domain','project')),
+    scope TEXT NOT NULL, version INTEGER NOT NULL CHECK(version >= 1),
+    content TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(kind, scope, version)
+);
 CREATE TABLE IF NOT EXISTS workbench_preferences (
     name TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
 );
@@ -137,11 +143,12 @@ CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
 
 
 class Store:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, read_only: bool = False) -> None:
         """独占数据目录后打开数据库，在同一启动事务内完成迁移和中断恢复。
 
         Args:
             directory: 本实例的数据库和进程锁目录。
+            read_only: 独立复跑只读已有任务库，保留进程锁并跳过迁移及中断恢复。
 
         Raises:
             RuntimeError: 已有 SA 后台占用该目录。
@@ -149,23 +156,32 @@ class Store:
             sqlite3.Error: 打开数据库、迁移或恢复失败。
         """
         directory = Path(directory)
-        directory.mkdir(parents=True, exist_ok=True)
+        if read_only:
+            if not (directory / "tasks.sqlite3").is_file():
+                raise ValueError("找不到原始 SA 任务库")
+        else:
+            directory.mkdir(parents=True, exist_ok=True)
         self._guard = threading.RLock()
         self._lockfile = (directory / "backend.lock").open("a+b")
         self._closed = False
         self._acquire_directory_lock()
 
         try:
+            if read_only:
+                uri = (directory / "tasks.sqlite3").resolve().as_uri() + "?mode=ro"
+                self._db = sqlite3.connect(uri, uri=True, check_same_thread=False)
+                self._db.row_factory = sqlite3.Row
+                return
             self._db = sqlite3.connect(directory / "tasks.sqlite3", check_same_thread=False)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
                 raise ValueError("无法识别此 SA 数据库版本")
             with self.transaction() as db:
                 self._migrate(db, version)
-                db.execute("PRAGMA user_version=10")
+                db.execute("PRAGMA user_version=11")
                 recover_steps(db, now())
                 recover_claims(db)
         except BaseException:
@@ -208,6 +224,11 @@ class Store:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
             if "guidance_json" not in columns:
                 db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN guidance_json TEXT")
+        # VaC 分支的 v9 可能已有规格，多 Worker 分支的 v10 仍需要补列。
+        if version < 11:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
+            if "vac_json" not in columns:
+                db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN vac_json TEXT")
         task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
         if "workspace_kind" not in task_columns:
             db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")

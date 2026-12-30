@@ -41,6 +41,7 @@
       <div class="toolbar">
         <select id="history" aria-label="历史验证"></select>
         <button id="abortRun" class="btn danger" hidden><i data-icon="stop"></i>中止验证</button>
+        <button class="btn" id="openKnowledge" hidden>项目知识</button>
         <button class="btn" id="choosePlans" hidden>选择测试方案</button>
         <button class="btn add" id="add" hidden disabled><i data-icon="plus"></i>添加节点</button>
         <button hidden disabled id="toggle" class="btn primary"></button>
@@ -155,6 +156,53 @@
     <div class="actions"><span class="sub" id="planCount" aria-live="polite"></span>
       <button class="btn push" id="cancelPlans">取消</button>
       <button class="btn primary" id="savePlans">保存选择</button></div>
+  </dialog>
+  <dialog id="knowledgeDialog" aria-labelledby="knowledgeTitle">
+    <form id="knowledgeForm">
+      <div class="head"><h2 id="knowledgeTitle">维护项目知识</h2></div>
+      <div class="fields">
+        <label>已交接的仓库<select id="knowledgeRepo" required></select></label>
+        <div class="sub" id="knowledgeStatus"></div>
+        <fieldset><legend>本项目依赖的公共领域</legend><div id="domainChoices"></div></fieldset>
+        <label>维护范围（可选）<textarea id="knowledgeFocus" maxlength="1000" placeholder="例如，梳理核心业务对象、状态变化与实现依据"></textarea></label>
+        <p class="sub">勾选 React 后，Builder 从公共资料构建可复用的技术本体。仅初始化领域不读取仓库。构建项目会先准备所选领域，再根据仓库源码建立业务概念、关系和约束。两项操作均不启动测试。</p>
+      </div>
+      <div class="actions"><button type="button" class="btn push" id="cancelKnowledge">取消</button>
+        <button class="btn" type="button" id="publishDomains">仅初始化领域</button>
+        <button class="btn primary" id="publishKnowledge">构建并发布项目</button></div>
+    </form>
+  </dialog>
+  <dialog id="specDialog" aria-labelledby="specTitle">
+    <form id="specForm">
+      <div class="head"><h2 id="specTitle">VaC 验收规格</h2></div>
+      <div class="fields">
+        <div class="sub" id="specDescription"></div>
+        <label>执行节点<select required id="specStep"></select></label>
+        <div class="sub" id="specStatus"></div>
+        <div class="spec-pair">
+          <label>页面标记<select required id="specScreen"></select></label>
+          <label>核对目标<select required id="specTarget"></select></label>
+        </div>
+        <label>准备时依次点击的入口（可选）<input type="text" id="specPrepare" placeholder="用逗号分隔已发布的控件名"></label>
+        <div class="spec-pair">
+          <label>触发方式<select id="specAction">
+            <option value="">只核对状态</option><option value="tap">点击</option>
+            <option value="outside">点击目标外部</option><option value="swipe">滑动</option><option value="back">返回键</option>
+          </select></label>
+          <label id="specTouchField">触发控件<select id="specTouch"></select></label>
+          <label id="specDirectionField">方向<select id="specDirection">
+            <option value="down">下</option><option value="up">上</option><option value="left">左</option><option value="right">右</option>
+          </select></label>
+        </div>
+        <div class="spec-pair">
+          <label>核对属性<select id="specProperty"><option value="visible">可见</option><option value="position_unchanged">位置保持不变</option></select></label>
+          <label>预期<select id="specExpected" required><option value="">请明确选择</option><option value="true">是</option><option value="false">否</option></select></label>
+        </div>
+        <p id="specError" class="plan-warning" role="alert"></p>
+      </div>
+      <div class="actions"><button class="btn" type="button" id="clearSpec">移除规格</button>
+        <button class="btn push" type="button" id="cancelSpec">取消</button><button class="btn primary" type="submit">写入草稿</button></div>
+    </form>
   </dialog>
   <dialog id="startReview" aria-labelledby="startTitle">
     <div class="head"><h2 id="startTitle">确认验证范围</h2></div>

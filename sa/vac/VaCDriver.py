@@ -75,5 +75,9 @@ def collect_observations(
     observations: Observations = {}
     for target, property_name in requested_properties:
         read_property = driver.readers[property_name]
-        observations[target, property_name] = read_property(snapshot, target, ctx.state)
+        try:
+            observations[target, property_name] = read_property(snapshot, target, ctx.state)
+        except PreconditionNotMet:
+            # 局部定位缺口不能抹掉同一帧中已经实测的业务差异。
+            observations[target, property_name] = None
     return observations

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from sqlite3 import Connection, Row
 
+from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from ..db.store import identifier
 from ..observability import TraceSink, safe_emit
@@ -20,7 +21,6 @@ from .environment import (
 from .ontology_session import get_ontology_scope
 from .plans import RepositoryPlans, selections
 from .protocol import (
-    BUILDER_SKILL,
     Criterion,
     PlanStep,
     check,
@@ -126,9 +126,44 @@ class VerificationStartup:
                 step["runtime"] = mumu.freeze(self.environment.root.parent, step, self.environment.workspace.executor)
             if step.get("ontology"):
                 repo = snapshot.authorized[step["repository_id"]]
-                step["ontology_scope"] = get_ontology_scope(snapshot.project, repo, step)
-                step["builder_instructions"] = BUILDER_SKILL.read_text(encoding="utf8")
+                step["ontology_scope"] = get_ontology_scope(snapshot.project, repo)
         return steps
+
+    @staticmethod
+    def _bind_knowledge_versions(
+        db: Connection, steps: list[PlanStep], criteria: list[Criterion], expected: dict[str, int] | None,
+    ) -> None:
+        """复核用户预览的项目版本，把版本号写入本次运行的节点副本。
+
+        Args:
+            db: 启动验证时的写事务。
+            steps: 本次运行独占的计划快照。
+            criteria: 已确认的验收清单。
+            expected: 用户确认的仓库与版本号。
+
+        Raises:
+            ValueError: 规格、仓库或版本不匹配，拒绝启动。
+        """
+        enabled = {step["id"]: step for step in steps if step.get("ontology")}
+        required = set()
+        for item in criteria:
+            if "vac" in item:
+                key = item["vac"]["step_id"]
+                check(key in enabled, f'{item["id"]} 的 VaC 规格未绑定启用项目知识的节点')
+                required.add(key)
+        versions = {}
+        for key, step in enabled.items():
+            scope = step["ontology_scope"]
+            version = ontology_dao.get_latest(db, "project", scope)
+            check(version is not None, f'{step["repository_id"]} 尚未初始化项目知识，请先独立维护')
+            check(key in required, f"{key} 缺少已确认的 VaC 规格")
+            ontology_dao.load_snapshot(db, scope, version)
+            versions[step["repository_id"]] = step["ontology_version"] = version
+        if enabled:
+            check(expected is not None, "请先确认所选仓库的项目知识版本")
+        if expected is not None:
+            check(isinstance(expected, dict) and all(type(n) is int for n in expected.values())
+                  and expected == versions, "知识版本已变化，请刷新后重新确认")
 
     def _build_run_context(
         self, task_id: str, captured: _StartSnapshot, plan_snapshot: list[PlanStep],
@@ -165,6 +200,7 @@ class VerificationStartup:
     def start(
         self, task_id: str, expected_revision: int | None = None, expected_plan: int | None = None,
         expected_commits: dict[str, str] | None = None, *, clarify_run_id: str | None = None, clarification: str = "",
+        knowledge_versions: dict[str, int] | None = None,
     ) -> str:
         """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
 
@@ -175,6 +211,7 @@ class VerificationStartup:
             expected_commits: 分仓库确认页展示的受测版本。
             clarify_run_id: 需要补充说明的待定运行。
             clarification: 带给新一轮各节点的澄清。
+            knowledge_versions: 工作台确认时显示的仓库知识版本。
 
         Returns:
             新建的验证运行 ID。
@@ -200,9 +237,10 @@ class VerificationStartup:
         check(any(patches.values()), "没有已提交的候选改动，请先完成开发交接")
         run_id = identifier()
         with self.plans.edit_lock, self.environment.store.transaction() as db:
-            self.environment.check_resources(plan_snapshot)
             current = self._capture_start(db, task_id, clarify_run_id, clarification)
             check(captured == current, "任务或计划已变化，请刷新后重新启动")
+            self._bind_knowledge_versions(db, plan_snapshot, captured.criteria, knowledge_versions)
+            self.environment.check_resources(plan_snapshot)
             if clarify_run_id:
                 dbs.finish_inconclusive(db, clarify_run_id)
             dbs.create_run(

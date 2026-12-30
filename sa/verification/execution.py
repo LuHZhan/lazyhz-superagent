@@ -11,14 +11,13 @@ from dataclasses import dataclass
 from sqlite3 import Row
 from tempfile import TemporaryDirectory
 
+from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from ..errors import BackendError
 from ..observability import TraceSink
 from ..tasks.materials import TaskMaterials
-from ..workers.runtime import WorkerInput
 from . import mumu
 from .environment import VerificationEnvironment, check_device_plan
-from .ontology_session import OntologySession
 from .plans import DEVICE_FIELDS
 from .protocol import (
     PlanStep,
@@ -29,7 +28,8 @@ from .protocol import (
 from .reports import trace_step
 from .sessions import VerificationSessions, get_bound_attempt
 from .tools import Device, TestTools
-from .vac_ontology import VaCOntologySnapshot
+from .vac_ontology import VaCOntologySnapshot, bind_snapshot
+from .vac_review import VaCReview
 from .workspace import Candidate
 
 logger = logging.getLogger(__name__)
@@ -219,57 +219,57 @@ class VerificationExecution:
             closing(self.build_tools(job, repos, config, directory, lock, device)) as tools,
         ):
             if config.get("ontology"):
-                tools.ontology = self._build_ontology(tools, config)
-                if not tools.ontology.coverage:
+                tools.ontology = self._load_ontology(tools, config)
+                if not tools.ontology.bindings:
                     gaps = tools.ontology.gaps
                     reason = "；".join(f"{key} {reason}" for key, reason in gaps.items())
                     return tools.run_rules({"checks": [], "reason": reason})
-            output = self._run_agent(job, tools, config)
             if config["role"] == "real_test":
-                # 规则生成会话已经关闭。设备操作和最终结论只由 SA 负责。
-                return tools.run_rules(output)
-            return output
+                return VaCReview(self.sessions, self.materials, tools).run()
+            return self._run_agent(job, tools, config)
 
-    def _build_ontology(self, tools: TestTools, config: PlanStep) -> VaCOntologySnapshot:
-        """先关闭只读建模会话，再由 SA 观测和发布。Tester 使用独立会话。
+    def _load_ontology(self, tools: TestTools, config: PlanStep) -> VaCOntologySnapshot:
+        """读取启动时冻结的项目版本，跨提交核对全部证据，不调用 Builder。
 
         Args:
-            tools: 当前节点尝试的工具集。
-            config: 含建模指令和版本隔离键的冻结方案。
+            tools: 当前尝试的受控源码读取工具。
+            config: 冻结的仓库、节点和版本。
 
         Returns:
-            与本次验收项对应的固定页面及缺口。
+            本次独立的规格绑定和证据缺口。
         """
-        builder = OntologySession(tools, config["ontology_scope"])
-        with self.sessions.worker(tools.task_id, tools.attempt, config["builder_instructions"], builder) as (worker, task):
-            text = builder.build_input()
-            with self.environment.store.transaction() as db:
-                get_bound_attempt(db, tools.task_id, tools.attempt, "running")
-            response = worker.execute(task, text, lambda session, turn: self._record_turn(task, session, turn))
-            if tools.execution_error:
-                raise ValueError(tools.execution_error)
-            check(response.kind == "result", "建模会话需要返回候选本体和证据缺口")
-            proposal = json.loads(response.text)
-        return builder.publish(proposal)
-
-    def _record_turn(self, task: WorkerInput, session: str, turn: str | None) -> None:
-        """更新当前尝试的会话位置，不将建模会话复用于编写测试的 Worker。
-
-        Args:
-            task: 当前会话的专属任务上下文。
-            session: 模型会话 ID。
-            turn: 本轮执行 ID。
-        """
-        task["threadId"] = session
-        attempt = task["assignmentId"]
+        tools.check_ontology_access()
+        key = config["repository_id"]
         with self.environment.store.transaction() as db:
-            get_bound_attempt(db, task["id"], attempt, "running")
-            dbs.record_session(db, attempt, session, turn)
+            run, _ = get_bound_attempt(db, tools.task_id, tools.attempt, "running")
+            tools.engine.ensure_ontology_scope(db, tools.task_id, config)
+            knowledge = ontology_dao.load_snapshot(db, config["ontology_scope"], config["ontology_version"])
+            commit = json.loads(run["repo_commits_json"])[key]
+        changed = []
+        if knowledge.commit != commit:
+            paths = sorted({entry["path"] for entry in knowledge.project["evidence"].values()})
+            with tools.source_mounts() as (environment, mounts):
+                digests = tools.executor.source_digests(tools.attempt, environment, mounts, key, paths)
+            changed = knowledge.changed_sources(digests)
+        criteria = json.loads(tools.job["input_json"])["acceptance_criteria"]
+        result = bind_snapshot(knowledge, criteria, config, changed)
+        tools.check_ontology_access()
+        with self.environment.store.transaction() as db:
+            run, _ = get_bound_attempt(db, tools.task_id, tools.attempt, "running")
+            check(json.loads(run["repo_commits_json"])[key] == commit, "本次受测提交已变化")
+            used = {name for config in result.bindings.values() for name in config["targets"]}
+            record = {**result.manifest(), "commit": commit, "changed": changed,
+                      "resolved": {name: knowledge.resolve(name) for name in sorted(used)}}
+            ref = dbs.save_artifact(db, run, tools.attempt, "ontology_snapshot", encode(record),
+                                    tool="ontology", mime="application/json")
+            summary = f"项目知识 v{knowledge.version}，可核验 {len(result.bindings)} 项，未绑定 {len(result.gaps)} 项"
+            dbs.save_summary(db, tools.attempt, ref, summary, None)
+        return result
 
     def _run_agent(
         self, job: dbs.VerificationJob, tools: TestTools, config: PlanStep,
     ) -> dict[str, object]:
-        """VaC 只生成一次规则。其他角色返回节点结论并允许一次格式自纠。
+        """非 VaC 角色返回节点结论并允许一次格式自纠。
 
         Args:
             job: 已领取的尝试。
@@ -289,18 +289,13 @@ class VerificationExecution:
                 get_bound_attempt(db, task_id, attempt, "running")
             task["attachments"], task["inputImages"] = self.materials.worker_input(task_id)
             text = job["input_json"]
-            if tools.ontology:
-                text = encode({**json.loads(text), "ontology": tools.ontology.read("")})
             for correction in range(2):
-                response = worker.execute(task, text, lambda session, turn: self._record_turn(task, session, turn))
+                response = worker.execute(task, text, lambda session, turn: self.sessions.record_turn(task, session, turn))
                 if tools.execution_error:
                     raise ValueError(tools.execution_error)
                 with self.environment.store.transaction() as db:
                     run, step = get_bound_attempt(db, task_id, attempt, "running")
                 self.environment.verify_version(task_id, run)
-                if config["role"] == "real_test":
-                    check(response.kind == "result", "VaC 需要完整的测试规则")
-                    return json.loads(response.text)
                 try:
                     check(response.kind == "result", "请返回节点结果")
                     output = json.loads(response.text)

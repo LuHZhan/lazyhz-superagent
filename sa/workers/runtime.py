@@ -85,6 +85,10 @@ class WorkerInput(WorkerAssignment):
     permissions: NotRequired[list[WorkerPermission]]
     workspaceKind: NotRequired[str | None]
     verificationPrompt: NotRequired[str]
+    ontologyBuild: NotRequired[Literal["domain", "project"]]
+    vacRole: NotRequired[Literal["writer", "reviewer"]]
+    vacPhase: NotRequired[Literal["criteria", "write", "review", "diagnosis"]]
+    diagnosisRefs: NotRequired[list[str]]
 
 
 class DeliveryUncertain(BackendError):

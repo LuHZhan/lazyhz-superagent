@@ -519,7 +519,7 @@
       <div class="meta-tags">
         <a class="top-link" href="../task-verification/overview.human.html#architecture">← 测试环节</a>
         <span class="badge badge-warn">本地已接入 · 真机待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-27 · 项目本体与 VaC</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-30 · 独立编写与审查</span>
       </div>
       <div class="actions">
         <a class="top-link" href="../overview.human.html">项目总览</a>
@@ -529,7 +529,7 @@
     </div>
     <header class="hero">
       <h1>VaC · 验证即代码</h1>
-      <p class="hero-desc">Verification as Code　AI 只编写规则，SA 执行关键操作并根据真实结果作出判定。</p>
+      <p class="hero-desc">Verification as Code　Writer 编写，Reviewer 独立审查并请求执行，SA 控制设备并核对真实证据。</p>
       <div class="tab-bar" role="tablist" aria-label="文档层次切换">
         <button type="button" class="tab-btn is-active" role="tab" aria-selected="true" data-tab="product" id="btn-product" aria-controls="tab-product">
           <strong>1. 产品需求</strong>
@@ -549,6 +549,9 @@
     <div class="tab-panel is-active" id="tab-product" role="tabpanel" aria-labelledby="btn-product">
       <h2 class="print-tab-title">1. 产品需求</h2>
       <section class="card" id="sec-product-example">
+        <h2>从自然语言开始</h2>
+        <p>普通节点无需预填本体、定位器或测试规格。两名 Agent 分别阅读验收原文。Writer 检索受测提交并观察现场，Reviewer 先独立列检查点，再审查程序。工作台保留每版程序和审批记录。执行通过后直接提交，失败或证据不足时另附诊断意见。</p>
+        <p>例如“点击故事树会自动选中当前节点并在下方弹出章节详情”。若脚本另点节点，或者只核对弹层可见，Reviewer 应退回修订。</p>
         <h2><span class="num">1</span>点击成功了，需求就满足了吗？</h2>
         <p>在仓库方案中添加 VaC 测试，选好 Metro 和 MuMu，填写包名与 Scheme。默认不需要 Skill。AI 根据验收项和业务代码编写规则，随后退出。SA 在指定应用内执行并记录结果。</p>
         <div class="flow-strip">任务 #4729 · AC-2　点击空白处关闭弹层</div>
@@ -567,19 +570,19 @@
       </section>
 
       <section class="card" id="sec-product-ontology">
-        <h2><span class="num">2</span>什么时候启用项目本体？</h2>
-        <p>多个验收项会用到同一批控件时，在仓库方案的 VaC 节点勾选「构建并复用项目本体」。默认关闭。开启后增加一次独立的只读建模会话。</p>
+        <h2><span class="num">2</span>如何复用领域和项目知识？</h2>
+        <p>仓库交接后，在 Test 的「项目知识」中选择领域，点击「构建并发布项目」。也可先用「仅初始化领域」准备公共定义。选择 React 时，独立 Builder 用官方资料摘要生成可复用知识。仓库方案勾选「使用已发布的项目知识」，再到验收清单确认每项 VaC 规格。测试期间不启动 Builder。</p>
         <div class="grid-2">
           <div class="box">
             <h3>先认清要测的对象</h3>
-            <p>第一次接触 #4729，Agent 围绕已确认的验收项查找源码，定位章节详情弹层、外部遮罩和拖动把手。SA 核对来源并按页面保存定义。下一次先查已有页面，来源变化后重新取证。</p>
+            <p>App、Web 和 Editor 可共享技术领域。各项目分别建立业务对象、能力、状态与实现之间的关系，维护窗口显示术语、关系和约束的数量，无需预先登记设备控件。</p>
           </div>
           <div class="box">
             <h3>再分别检查两种关闭方式</h3>
-            <p>AC-2 点击外部遮罩，AC-3 向下滑动。两项可以引用同一弹层，仍须分别操作和观察。找不到把手时，保留 AC-3 的缺口。上次通过不能替代这次的实测。</p>
+            <p>AC-2 点击弹层外的关闭区域，AC-3 向下滑动。两项可以引用同一弹层，仍须分别操作和观察。找不到把手时，保留 AC-3 的缺口。上次通过不能替代这次的实测。</p>
           </div>
         </div>
-        <p class="muted">在「项目本体与证据缺口」里查看已关联的验收项、页面版本和源码位置。核验卡片显示实际引用的版本与触发动作。</p>
+        <p class="muted">核对启动前的项目版本、节点、动作和预期。运行记录保留本轮依赖版本、验收范围与实际证据。</p>
       </section>
 
       <section class="card" id="sec-product-results">
@@ -608,6 +611,8 @@
     <div class="tab-panel" id="tab-architecture" role="tabpanel" aria-labelledby="btn-architecture">
       <h2 class="print-tab-title">2. 架构设计</h2>
       <section class="card" id="sec-arch-overview">
+        <div class="flow-strip">独立检查点 → Writer 提交 → SA 预检 → Reviewer 批准摘要 → Runtime 取证与判定</div>
+        <p>Writer 不能执行，Reviewer 不能改写，双方均不能发送手势或修改项目。程序最多提交三版。仅对失败或待定报告调用 Reviewer 诊断，不能更改判定或重放手势。</p>
         <h2><span class="num">1</span>VaC 如何把 AI 的预期变成可复核的结果</h2>
         <p><strong>有序行为列表 + 隐式上下文 + 独立断言。</strong> AI 一次提交完整的 <code>steps</code> 和 <code>expect</code>。SA 在首个动作前校验整份请求。VaC 按序执行，采集请求声明的属性，最后逐条判定。</p>
         <div class="diagram-wrap">
@@ -686,7 +691,7 @@
         <h2><span class="num">2</span>模块分工与首版实现</h2>
         <div class="callout" id="arch-ontology">
           <strong>项目本体与 VaC 是同级模块</strong>
-          <p><code>sa.ontology</code> 只依赖 Python 标准库。它能查出章节弹层的 <code>outside</code> 指向哪个遮罩，以及弹层声明了哪些动作。动作名本身不授予执行权限。</p>
+          <p><code>sa.ontology</code> 只依赖 Python 标准库。术语、映射、关系、约束、证据描述可复用知识。设备权限由 SA 核对，知识不能授予权限。</p>
           <p><code>sa.verification</code> 核对来源和授权，将关系映射为控件。<code>sa.vac</code> 接收已绑定的请求，操作设备并独立判定。本体和 VaC 互不导入。</p>
         </div>
         <table>
@@ -733,26 +738,26 @@
           </div>
           <div class="box">
             <h3>VaC 负责本次检查</h3>
-            <p>AI 可只读查阅代码、交接材料和本节点获准使用的能力说明。SA 根据本机方案绑定应用和设备，校验全部规则后再执行。内置模式仅支持按控件操作。AI 不能提交命令或测试结论。</p>
+            <p>Writer 与 Reviewer 可按授权查阅源码、观察现场并读取能力说明。SA 根据本机方案绑定应用和设备，校验并审查整批程序后再执行。内置模式仅支持按控件操作。模型不能发送设备命令或自行判定通过。</p>
           </div>
         </div>
         <p class="muted" style="margin-top:12px;">SA 将判定与本次任务、运行、节点尝试、版本及验收项关联。关闭 Trace 不影响证据查询，也不影响 SA 判断节点能否通过。</p>
       </section>
 
       <section class="card" id="sec-arch-ontology">
-        <h2><span class="num">5</span>一个页面，两类信息</h2>
-        <div class="flow-strip">验收项 → 只读建模 → SA 核对与发布 → Tester 查询 → VaC 执行与判定</div>
+        <h2><span class="num">5</span>知识独立发布，验收独立取证</h2>
+        <div class="flow-strip">维护时构建并发布 → 启动时固定版本 → Tester 按需查询 → VaC 预检、执行与判定</div>
         <div class="grid-2">
           <div class="box">
             <h3>可以跨任务复用的定义</h3>
-            <p>弹层类有哪些属性、哪个控件是遮罩、这些控件如何定位、允许什么动作。按项目、仓库登记、包名和预设隔离。版本变化时核对来源文件摘要。</p>
+            <p>共享元模型规定两层的概念、关系、约束和证据。React 会话不读取仓库，输入不变时复用公共本体。独立的项目会话读取授权源码，构建项目领域本体并固定技术领域版本。项目声明的框架版本单独取自 <code>package.json</code>。受测提交变化时核对依赖的文件摘要。</p>
           </div>
           <div class="box">
             <h3>仅属于本次验收的内容</h3>
-            <p>本次关联哪个目标、触发方式、预期、实测与证据缺口。建模和编写规则使用独立会话，Tester 只读本次固定版本。SA 在同一尝试里保留建模记录和核验依据。</p>
+            <p>确认准备操作、核对对象、触发方式和预期。记录本次实际执行步骤、原始回执与观察结果。没有足够依据时保留缺口。</p>
           </div>
         </div>
-        <p class="muted">源码中能找到标识，不代表它一定出现在当前界面。建模时未展开的控件保留为未知，执行后重新取证。</p>
+        <p class="muted">源码只能说明标识出现过。设备操作前还要确认可见性与边界，操作后重新取证。</p>
       </section>
 
       <section class="card" id="sec-arch-qa">
@@ -784,7 +789,7 @@
           </details>
           <details class="qa-item">
             <summary><span class="qa-q">Q7</span><span>本体和测试用例分别解决什么问题？</span></summary>
-            <div class="qa-answer">本体描述弹层、遮罩与手势的关系。测试用例决定这一次怎样操作、最后应该看到什么。AC-2 指定点击遮罩后，不能再按返回键补救。如果只核对状态，可以先点击其他入口准备页面，不能直接操作核对目标或按返回键。即使实现缺少关闭回调，测试预期仍来自用户确认的需求。</div>
+            <div class="qa-answer">知识描述弹层、遮罩、实现位置及生效条件。用户确认验收要求，Tester 组合基础工具。AC-2 指定点击外部，返回键不能替代该动作。即使源码缺失回调也不能反转预期。</div>
           </details>
         </div>
         <div class="source-bar">
@@ -797,6 +802,7 @@
     <div class="tab-panel" id="tab-implementation" role="tabpanel" aria-labelledby="btn-implementation">
       <h2 class="print-tab-title">3. 技术实现</h2>
       <section class="card" id="sec-impl-request">
+        <p>默认节点支持只读文件检索、截图和分页 UI 树。除可见和位置不变，还可检查选中状态、窗口下半部、由无到有及标签一致性。无法唯一定位或缺少必要观测时保留待定。</p>
         <h2><span class="num">1</span>本次要验证什么</h2>
         <p>每次核验都从一条已确认的验收条件开始。AI 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。</p>
         <div class="callout" id="vac-test-goal">
@@ -805,42 +811,33 @@
           <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">操作</strong><span>点击弹层外的空白处一次。</span></div>
           <div style="display:flex;gap:12px;margin-top:6px;"><strong style="flex:0 0 60px;">通过条件</strong><span>在原页面确认这个弹层已关闭。只有一条断言，弹层的 <code>visible</code> 应为 <code>false</code>。</span></div>
         </div>
-        <h3 id="impl-ontology">可选建模 · 从章节详情页到 AC-2</h3>
-        <p>从 <code>sa.ontology</code> 导入 <code>build_ontology</code> 可以单独构建和查询关系。<code>vac_ontology.py</code> 和 <code>vac_targets.py</code> 在验证流程中处理 Android 标识与动作授权。<code>ontology_session.py</code> 负责本次会话和版本发布。</p>
+        <h3 id="impl-ontology">从独立初始化到 AC-2 的程序</h3>
+        <p>单独发布领域使用 <code>POST /api/tasks/{task}/verification/ontology/domains</code>。维护项目使用 <code>POST /api/tasks/{task}/verification/ontology</code>，首次传入 <code>previous: null</code>，更新时指定基线版本。项目 Builder 使用 <code>source_search</code> 检索源码，以 <code>source_context(ref)</code> 展开命中附近的实现。SA 校验来源和引用，在 SQLite 的 <code>ontology_versions</code> 中按领域或项目追加版本。</p>
         <details>
-          <summary>用 Python 单独查询弹层和遮罩的关系</summary>
-          <pre><code>from sa.ontology import build_ontology
-
-model = build_ontology(
-    classes={
-        "Mask": {},
-        "Dialog": {"slots": {"outside": "Mask"}, "actions": ["tap_outside"]},
-    },
-    instances={
-        "chapter_dialog": {"class": "Dialog", "slots": {"outside": "backdrop"}},
-        "backdrop": {"class": "Mask"},
-    },
-)
-dialog = model.instances["chapter_dialog"]
-mask = model.instances[dialog.relations["outside"]]
-assert mask.kind.is_a("Mask")
-assert "tap_outside" in dialog.kind.actions</code></pre>
-          <p>这份声明可以查询。驱动实际执行还需要控件标识、来源和本次授权。</p>
+          <summary>展开 AC-2 的受限程序示例</summary>
+          <pre><code>{"checks":[{"criterion_id":"AC-2","request":{
+  "steps":[
+    {"action":"tap","target":"entry"},
+    {"action":"wait_until","target":"panel"},
+    {"action":"tap","target":"dismiss_region","point":{
+      "safe_point":{"subtract":[{"bounds":"dismiss_region"},{"bounds":"panel"}]}
+    }}],
+  "expect":[{"target":"panel","property":"visible","expected":false}]
+}}]}</code></pre>
         </details>
-        <p>仅 VaC 节点接受 <code>ontology = true</code>。内置 <code>build-ontology/SKILL.md</code> 引导 Agent 用 <code>vac_source_search</code> 搜索字面量，通过 <code>test_read</code> 阅读组件与调用点。每次最多返回 24 行命中，结果截断时按路径缩小范围。</p>
         <table>
-          <thead><tr><th>建模元素</th><th>示例</th><th>程序核对什么</th></tr></thead>
+          <thead><tr><th>知识对象</th><th>示例</th><th>核对内容</th></tr></thead>
           <tbody>
-            <tr><td>类与实例</td><td><code>Dialog</code> 与 <code>chapter_dialog</code></td><td>类存在，继承无环，实例的定位标识有源码依据。</td></tr>
-            <tr><td>槽与侧面</td><td><code>visible</code>、<code>outside</code></td><td>可见性是运行时读取的布尔值。外部区域只能关联一个遮罩类实例。</td></tr>
-            <tr><td>动作</td><td><code>tap_outside</code></td><td>弹层允许此动作，遮罩已关联，动作不越过项目预设。</td></tr>
+            <tr><td>术语与关系</td><td>业务能力由组件实现，组件关联 React 概念</td><td>项目关系须能从业务追溯到已选 React 本体，公共定义不反向依赖仓库。</td></tr>
+            <tr><td>映射与证据</td><td>标识和对应的源码位置</td><td>核对字面量、文件位置及摘要，源码符号不会直接变成控件。</td></tr>
+            <tr><td>约束</td><td>关闭区域依赖回调</td><td>Tester 按需复核实际调用点，执行器现场确认可操作性。</td></tr>
           </tbody>
         </table>
-        <div class="callout"><strong>只复用页面定义</strong>
-          <p>Builder 提交 <code>pages</code>、<code>coverage</code> 与 <code>gaps</code>。SA 把临时编号替换为路径、行号与 SHA-256，写入页面版本表和本次建模记录。版本从 v0 开始。同一页的并发修改发生冲突时须重新核对。</p>
-          <p>Tester 用 <code>vac_ontology_read</code> 读取页面，只交回验收项 ID 和规则请求。SA 填入控件，并在整批执行前拒绝错误对象、未授权动作与替代手势。仅核对状态时禁止直接对核对对象执行手势或按返回键。全部缺少依据时直接待定。</p>
+        <div class="callout"><strong>查询与执行分开</strong>
+          <p>Tester 用 <code>browse_semantics</code> 和 <code>resolve_semantics</code> 查阅固定版本。SA 用独立验收规格核对全部检查，预检通过后才发送第一个手势。</p>
+          <p>点击区域由同一帧的矩形差集确定。不能定位、前提不满足或观测不稳定时为待定。弹层仍明确可见时判定失败。</p>
         </div>
-        <p class="muted">下方展示关闭建模时的交接。启用建模后，执行与判定仍走同一套 VaC 流程。</p>
+        <p class="muted">下方展示未启用项目知识时的交接方式。</p>
         <h3 style="font-size:15px;margin:16px 0 6px;">Test 与 VaC 如何交接</h3>
         <p>规则会话先通过 <code>vac_capability_read</code> 读取 <code>index</code>，再按能力 ID 查询前提、参数、边界和示例。索引按本次授权筛选。SA 仍会在执行前校验规则。</p>
         <p>在 SA 的测试环节（Test）中，<strong>AI 设计验证方案，VaC 执行并判定，Test 复核报告。</strong></p>
@@ -849,14 +846,14 @@ assert "tap_outside" in dialog.kind.actions</code></pre>
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">①</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
               <strong style="flex:0 0 134px;">Test → AI</strong>
-              <span style="flex:1 1 350px;">SA 提供验收项、应用包名、只读代码和交接材料。</span>
+              <span style="flex:1 1 350px;">Reviewer 先单独按验收原文列检查点。随后双方可检索受测提交、只读观察应用。</span>
             </div>
           </li>
           <li style="display:flex;gap:12px;">
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">②</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
               <strong style="flex:0 0 134px;">AI → SA</strong>
-              <span style="flex:1 1 350px;">AI 一次交回 <code>checks</code>，包含每项的页面标记、目标控件、步骤和预期。会话结束。</span>
+              <span style="flex:1 1 350px;">Writer 提交 <code>checks</code>，包含页面标记、目标控件、步骤和预期。Reviewer 审查当前摘要并决定是否执行。</span>
             </div>
           </li>
           <li style="display:flex;gap:12px;">
@@ -877,7 +874,7 @@ assert "tap_outside" in dialog.kind.actions</code></pre>
             <span class="qa-q" aria-hidden="true" style="font-size:16px;line-height:1.5;">⑤</span>
             <div style="flex:1;display:flex;flex-wrap:wrap;gap:3px 12px;">
               <strong style="flex:0 0 134px;">SA → Test</strong>
-              <span style="flex:1 1 350px;">SA 汇总本次报告并复核原始依据，生成节点结论。</span>
+              <span style="flex:1 1 350px;">SA 汇总报告，校验原始依据和审批。独立复跑同样使用 Runtime，证据另存，不改原始结论。</span>
             </div>
           </li>
         </ol>
@@ -1045,7 +1042,9 @@ assert "tap_outside" in dialog.kind.actions</code></pre>
               </div>
               </div>
               <p style="margin:8px 0;"><strong>行为与断言分开</strong>　行为清单列出可用能力，具体执行哪些由 <code>steps</code> 决定。<code>expect</code> 独立声明要核对的结果。仅当验收条件明确需要前后对比时，才在请求中安排相应采集步骤，并由已授权的读取函数使用本次记录。</p>
-              <p style="margin:8px 0;"><strong>谁能控制设备？</strong>　只有 VaC 驱动可以发出手势。AI 生成规则时只能读取代码与交接材料。</p>
+              <p style="margin:8px 0;"><strong>谁能控制设备？</strong>　只有 VaC 驱动可以发出手势。两个角色都可按授权查看界面树和截图。</p>
+              <p style="margin:8px 0;"><strong>同名元素怎么区分？</strong>　用 <code>container</code> 指定祖先，或用 <code>has</code> 指定必须包含的后代。仍有多个候选时不猜测。</p>
+              <p style="margin:8px 0;"><strong>如何核验自动弹出？</strong>　先进入待测场景，记录目标不可见，再触发一次。<code>appeared</code> 比较这次触发前后的可见性，<code>lower_half</code> 检查中心是否在窗口下半部。<code>selected</code> 读取选中态，<code>same_label</code> 核对独立目标的完整标签。证据不足时保留待定。</p>
               </div>
             </details>
           </div>
@@ -1185,12 +1184,10 @@ assert "tap_outside" in dialog.kind.actions</code></pre>
           <summary style="cursor:pointer;font-size:15px;font-weight:700;">模块伪代码附录　<span class="muted" style="font-size:13px;font-weight:400;">按职责展开 · 从会话启动到报告复核</span></summary>
           <div class="qa-answer">
             <details id="vac-code-1" style="padding:10px 0;border-top:1px solid var(--border);">
-              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Test · 一次生成规则</summary>
+              <summary style="cursor:pointer;font-size:14px;font-weight:700;">Test · 独立编写与审查</summary>
               <div class="qa-answer">
-              <p>SA 完成设备准备和版本核验后，将验收项交给 AI。生成规则的会话没有执行权限。</p>
-              <pre><code data-lang="python">with readonly_session(test_read, artifact_read, vac_capability_read) as ai:
-    payload = ai.generate(step_input)  # 一次返回整批 checks
-output = tools.run_rules(payload)     # 此时会话已关闭</code></pre>
+              <p>SA 准备设备并核验版本，独立会话分别负责程序和审查。Reviewer 仅在执行前审批，执行后只诊断失败或待定报告。独立复跑运行 <code>python -m sa.verification.vac_replay --help</code> 可查看参数。指定原任务、节点尝试、程序摘要和新目录，无需模型。</p>
+              <pre><code data-lang="python">output = VaCReview(engine, tools).run()</code></pre>
               </div>
             </details>
             <details id="vac-code-2" style="padding:10px 0;border-top:1px solid var(--border);">

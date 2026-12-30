@@ -9,11 +9,13 @@ from pathlib import Path
 from sqlite3 import Connection, Row
 from typing import TYPE_CHECKING
 
+from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from ..db.store import identifier
 from ..errors import BackendError
 from ..execution.docker import DockerExecutor
 from ..observability import safe_emit
+from ..ontology.semantics import ensure_domains
 from ..workers.runtime import WorkerInput
 from ..workers.tools import WorkerTools
 from ..workers.worker import Worker
@@ -21,6 +23,7 @@ from . import mumu
 from .criteria import CriteriaDraft
 from .environment import VerificationEnvironment
 from .execution import VerificationExecution
+from .ontology_session import OntologyBuilder, get_ontology_scope, prepare_domains
 from .plans import RepositoryPlans, selections
 from .protocol import (
     Criterion,
@@ -102,6 +105,70 @@ class Verification:
             工作台需要的计划、运行和证据信息。
         """
         return self.views.view(task_id, run_id)
+
+    def initialize_domains(
+        self, task_id: str, domains: list[str], previous: dict[str, int | None],
+    ) -> dict[str, int]:
+        """单独构建公共领域，模型只接收公共资料，不读取任何项目源码。
+
+        Args:
+            task_id: 用户打开项目知识的任务。
+            domains: 明确勾选的领域名称。
+            previous: 工作台显示的各领域版本。
+
+        Returns:
+            每个领域的发布版本。
+        """
+        ensure_domains(domains)
+        check(isinstance(previous, dict) and previous.keys() == set(domains)
+              and all(v is None or type(v) is int and v > 0 for v in previous.values()), "请核对所选领域的基线版本")
+        with self.store.transaction() as db:
+            dbs.ensure_editable(db, task_id)
+            check(self.environment.get_scope(db, task_id)[1], "没有获准读取的项目仓库")
+            check(all(ontology_dao.get_latest(db, "domain", name) == previous[name] for name in domains),
+                  "领域基线版本已变化，请刷新")
+        documents = prepare_domains(self, task_id, previous)
+        with self.store.transaction() as db:
+            dbs.ensure_editable(db, task_id)
+            check(self.environment.get_scope(db, task_id)[1], "没有获准读取的项目仓库")
+            return ontology_dao.publish_domains(db, documents, previous)
+
+    def maintain_ontology(
+        self, task_id: str, repository_id: str, domains: list[str], previous: int | None, focus: str = "",
+    ) -> dict:
+        """按工作台显式请求维护一份项目知识，不创建测试运行或设备会话。
+
+        Args:
+            task_id: 任务编号。
+            repository_id: 已交接的仓库标识。
+            domains: 本次选择的领域依赖。
+            previous: 工作台看到的项目基线版本，首次为 None。
+            focus: 可选的构建关注范围。
+
+        Returns:
+            本次发布的项目版本与依赖清单。
+
+        Raises:
+            ValueError: 仓库、基线或候选校验失败。
+        """
+        builder = OntologyBuilder(self, task_id, repository_id)
+        return builder.build(domains, previous, focus)
+
+    def ensure_ontology_scope(self, db: Connection, task_id: str, config: PlanStep) -> None:
+        """对照冻结的项目身份复核知识查询和设备操作权限。
+
+        Args:
+            db: 当前验证事务。
+            task_id: 已绑定本次节点的任务。
+            config: 启动时冻结的节点与仓库身份。
+
+        Raises:
+            ValueError: 项目、仓库登记或读取授权发生变化。
+        """
+        key = config["repository_id"]
+        project, catalog = self.environment.get_scope(db, task_id)
+        check(key in catalog and get_ontology_scope(project, catalog[key]) == config["ontology_scope"],
+              "项目知识归属或仓库权限发生变化")
 
     def verified_candidate(self, task_id: str) -> VerifiedCandidate:
         """只向交付方提供仍有效的已验证版本，不执行交付。
@@ -254,6 +321,7 @@ class Verification:
     def start(
         self, task_id: str, expected_revision: int | None = None, expected_plan: int | None = None,
         expected_commits: dict[str, str] | None = None, *, clarify_run_id: str | None = None, clarification: str = "",
+        knowledge_versions: dict[str, int] | None = None,
     ) -> str:
         """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
 
@@ -264,6 +332,7 @@ class Verification:
             expected_commits: 分仓库确认页展示的受测版本。
             clarify_run_id: 需要补充说明的待定运行。
             clarification: 带给新一轮各节点的澄清。
+            knowledge_versions: 工作台确认时显示的仓库知识版本。
 
         Returns:
             新建的验证运行 ID。
@@ -274,7 +343,7 @@ class Verification:
         startup = VerificationStartup(self.environment, self.plans, self.service.materials, self.service.trace)
         return startup.start(
             task_id, expected_revision, expected_plan, expected_commits,
-            clarify_run_id=clarify_run_id, clarification=clarification,
+            clarify_run_id=clarify_run_id, clarification=clarification, knowledge_versions=knowledge_versions,
         )
 
     @staticmethod

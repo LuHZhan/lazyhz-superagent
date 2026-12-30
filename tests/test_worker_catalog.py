@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from sa.errors import BackendError
-from sa.workers.catalog import WorkerTypeCatalog
+from sa.workers.catalog import WorkerType, WorkerTypeCatalog
 
 
 class WorkerTypeCatalogTest(unittest.TestCase):
@@ -20,6 +20,17 @@ class WorkerTypeCatalogTest(unittest.TestCase):
             '[types.claude]\nname = "Claude Code"\nruntime = "acp"\n'
             f"command = '{self.command}'\n"
         )
+
+    def test_effort_is_part_of_codex_binding(self) -> None:
+        """调整推理强度需要新绑定，未设置时保留历史配置指纹。"""
+        import hashlib
+        import json
+
+        default = WorkerType("codex", "Codex", "codex", model="test")
+        legacy = ("codex", "codex", "None", (), (), "None", "", "test")
+        self.assertEqual(default.config_id, hashlib.sha256(json.dumps(legacy).encode()).hexdigest())
+        high = WorkerType("codex", "Codex", "codex", model="test", reasoning_effort="high")
+        self.assertNotEqual(default.config_id, high.config_id)
 
     def test_real_and_demo_defaults_are_isolated(self) -> None:
         real = WorkerTypeCatalog.load(self.path)

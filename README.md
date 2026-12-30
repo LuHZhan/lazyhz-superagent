@@ -109,7 +109,18 @@ SIWC 凭据默认保存在 `%LOCALAPPDATA%\LazyHzSuperAgent\auth-siwc`，Windows
 
 `python -m sa --auth-status` 查看本地授权摘要，不执行模型请求；`python -m sa --logout` 停止本地使用并尝试撤销远端可续期会话。订阅使用权限缺失、授权失效、权限拒绝或额度受限时，停止相关请求并保留任务，不自动重发输入、不切换账号或计费路径。登录成功不等于模型可用；真实文本请求与等待答复时的重启恢复已验收，自然续期和撤销后停止仍待联调。
 
-只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。`SA_CODEX_MODEL` 可指定需要验证的模型；可选模型列表本身不能证明账号有权限。2026-12-02 本人官方授权、订阅权限、独立进程读取、真实文本推理及双测试仓的动态工具联调已通过。未启用工作区工具时用于材料分析和本地问答；真实业务 BUG 修复与 MR 交付仍待验收。
+只有显式设置 `SA_CODEX_AUTH_MODE=cli` 才保留旧的官方 CLI 托管登录，`--login` 此时调用 `codex login`，默认使用 `codex-home`。SIWC 失败不会回退到该模式，也不会读取桌面登录缓存。可选模型列表本身不能证明账号有权限。
+
+Worker 模型和推理强度可通过项目 `.env.local` 或同名进程环境变量设置，进程环境变量优先。下面使用 GPT-6.3 Astra 的 high 强度。
+
+```dotenv
+SA_CODEX_MODEL=gpt-6.3-astra
+SA_CODEX_REASONING_EFFORT=high
+```
+
+重新启动 SA 后生效。推理强度适用于新建和恢复会话的每次请求，包括权限解析和验证角色。留空时不覆盖 Codex App Server 的推理强度。支持的值取决于模型。
+
+2026-12-02 本人官方授权、订阅权限、独立进程读取、真实文本推理及双测试仓的动态工具联调已通过。未启用工作区工具时用于材料分析和本地问答；真实业务 BUG 修复与 MR 交付仍待验收。
 
 运行中的 Worker 会检查本地授权变化，观察到退出、重登或暂停后终止本机 App Server。已经送达 OpenAI 的请求无法撤回。身份或刷新失效时重新授权；仅 `rate_limited` 暂停且本人已在官方 Usage 核对可用额度后，先运行 `python -m sa --auth-status`，再将显示的 `authEpoch` 传给 `python -m sa --resume-auth-epoch EPOCH`。该操作只解除对应版本的本地限额暂停，不请求模型、不扩大额度、不重新注册应用；其他授权错误、待核对刷新及过期确认均拒绝恢复。随后重启 SA，结果不明的原回合仍须先核对，不能直接重发。工作台「接入状态」显示授权及重启要求。
 
@@ -256,7 +267,7 @@ python -m unittest discover -s tests -p "test_*.py" -v
 - **开发交接**　使用任务分支上已提交的候选改动。开发工作区存在未提交文件时，先由开发环节处理。验证不会代为提交业务代码，也不会推送或创建 MR。
 - **编码测试**　默认只读。任务已获仓库读取权限时，配置 [`test_paths`](examples/repositories.toml) 并在编码测试节点开启写入，即可独立补充指定范围内的测试，无需给开发 Worker 增加写权限。用户明确禁写时仍为只读。测试文件由 SA 工具单独提交，测试命令在只读、禁网的 Docker 中运行，临时文件写入 `/tmp`。
 - **VaC 测试**　在「测试资源」中登记 MuMu 和 Metro，准备好 `adb` 和兼容的 Android Dev Client。在[仓库测试方案](openspec/changes/establish-codex-superagent/repository-verification-plans/overview.human.html)中绑定设备、服务、包名和 Scheme。项目 Skill 可选，用来限定控件与动作。
-- **项目本体**　默认关闭。双击 VaC 节点并勾选「构建并复用项目本体」，SA 会先用独立会话从受测源码建立或复核页面定义，再由 Tester 编写规则。在 Test 中可查看[本体版本、控件来源和验收缺口](openspec/changes/establish-codex-superagent/vac/overview.human.html#product)。每轮都独立执行和判定。开发者可以[单独调用 `sa.ontology` 查询对象关系](openspec/changes/establish-codex-superagent/vac/implementation.ai.md#单独查询项目本体)。
+- **项目知识**　交接后，在 Test 的「项目知识」选择仓库和公共领域，点击「构建并发布项目」。也可以先用「仅初始化领域」准备共享定义。选择 React 时，Builder 从元模型和带出处的 React 资料生成公共技术本体，再由独立会话结合仓库证据建立项目领域本体。技术本体按输入复用，项目术语无需设备映射。仓库方案双击 VaC 节点勾选「使用已发布的项目知识」。在验收清单为对应项设置 VaC 规格，再核对版本、操作与预期并启动。Tester 按需查询，SA 预检整批程序，执行并取证。见[独立维护与验收契约](openspec/changes/establish-codex-superagent/vac/implementation.ai.md#项目本体的首建与复用)。
 - **视觉比对**　新建自定义 Agent 的 Skill，按需勾选截图、界面树、设备状态或日志。把节点接在VaC 测试之后并沿用其设备配置，即可对当前页面截图。两步各用独立的 Agent 会话和工具授权。点击、滑动由 VaC 驱动。
 - **结果**　人工节点需勾选实际验收项并填写依据。任一节点执行异常会使整轮验证失败。点「重新验证」从编码测试开始，待定时须先补充说明。通过节点的证据共同覆盖全部确认项后，才显示「验证完成」。历史记录和原文可在验证页查看，无需启用 Trace。
 

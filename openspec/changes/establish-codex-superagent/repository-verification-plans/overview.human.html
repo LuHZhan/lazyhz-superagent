@@ -521,7 +521,7 @@
         <span class="badge badge-accent">LazyHz SuperAgent</span>
         <span class="badge badge-ok">首版设计已确认</span>
         <span class="badge badge-warn">仓库方案与 Skill 可在工作台配置 · 实机待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-27 · VaC 项目本体</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-30 · VaC 编写与审查</span>
       </div>
       <div class="actions">
         <a class="top-link" href="../overview.human.html">项目总览</a>
@@ -555,7 +555,7 @@
             <h3>测试资源</h3>
             <p>在「全部」中搜索资源 ID、类型或端口。点「查看配置」核对详情。配置已锁定的设备仍可能空闲，实际占用数量可在页头查看。</p>
             <p>MuMu 从本机安装中选择，填写实例编号和 ADB 服务端口。Metro 选择 Docker 环境并填写端口。编辑前可查看引用。</p>
-            <p>VaC 测试默认无需 Skill。需要限定控件与动作时，可从「测试资源 → Skill」新建预设，在节点中选用。</p>
+            <p>VaC 测试分别展示 Writer 与 Reviewer 指令。两名角色独立编写和审查，SA 执行已审程序。默认无需 Skill。需要限定控件与动作时，可从「测试资源 → Skill」新建预设，在节点中选用。</p>
           </div>
           <div class="box">
             <h3>仓库配置</h3>
@@ -574,7 +574,7 @@
         </table>
         <p>可新建、复制、改名、停用或删除方案。点击「设为默认」不会改变已有任务的选择。首个编码测试固定，后续还可加入自定义 Agent。</p>
         <p>为 VaC 测试选择 Metro 和 MuMu，填写包名与 Scheme。单击节点查看固定角色指令、Skill 正文、补充 Prompt 和执行权限。人工节点显示验收说明。双击节点可编辑配置。</p>
-        <p>双击 VaC 节点，勾选「构建并复用项目本体」可增加一次只读建模会话。默认关闭。开启后可分别查看建模和测试指令，在 Test 回看<a href="../vac/overview.human.html#product">本体版本与证据缺口</a>。</p>
+        <p>双击 VaC 节点可勾选「使用已发布的项目知识」，默认关闭。在任务中独立维护领域依赖和项目映射，确认对应验收规格。见<a href="../vac/overview.human.html#product">知识版本和验收范围</a>。</p>
         <p>要让「视觉比对」截取 VaC 测试结束时的页面，在自定义 Skill 中勾选「截图」，把节点紧接在 VaC 测试之后，选择「沿用上一节点的设备配置」。也可单独选择设备和服务。</p>
         <p class="muted">如果两个方案共用「VaC 测试」，编辑时默认只修改当前方案。勾选同步后，才一起更新列出的其他方案。</p>
         <p>点击「预览 TOML」可切换查看测试方案和仓库配置。资源页也能预览环境、服务和设备，安装路径已隐藏。预览窗口只读，修改方案请使用表单。</p>
@@ -637,7 +637,7 @@
           </div>
           <div class="box">
             <h3>Agent 如何操作应用</h3>
-            <p>默认由 AI 指定控件。开启建模后，SA 先核对源码并固定页面版本，再由独立的 Tester 引用控件。使用预设时仍受其控件和动作限制。SA 在指定应用内执行并判定。</p>
+            <p>默认按原规则指定控件。启用项目知识时读取固定版本，按验收规格组合基础动作。项目预设仍限制控件和动作。</p>
           </div>
         </div>
         <p class="callout">设备操作和服务网络分开控制。即使 Agent 没有执行命令的权限，仍可使用获准的设备工具。普通测试容器保持离线。</p>
@@ -686,7 +686,7 @@
         </table>
         <p>复制 Docker 环境时，<code>copy_from</code> 指向源环境，<code>id</code> 是新环境。SA 保存后只更新这个 ID 的运行配置。停用保留引用，节点与 Metro 再次启动时都会核对。</p>
         <p>新建 Skill 时，SA 先检查控件和授权，生成 <code>SKILL.md</code> 预览。确认后写入 <code>.sa/verification-skills/&lt;id&gt;/SKILL.md</code>。ID 与角色固定。若文件被他人修改，需刷新后再编辑。</p>
-        <p>只有 VaC 节点可设置 <code>ontology</code>。启用后两个会话都可查询本体，只有建模会话能调用 <code>vac_source_search</code>。两者均无设备操作权限。</p>
+        <p>只有 VaC 节点可设置 <code>ontology</code>。Tester 通过 <code>browse_semantics</code> 与 <code>resolve_semantics</code> 按需查询。<code>source_search</code> 只在独立维护会话可用。</p>
         <p>没有节点时，用 <code>planRevision</code> 区分两种情况。版本为 0 表示还没选方案，保存空选择后版本大于 0，表示用户选了「本次不测试」。两者都不会创建运行。</p>
         <p class="muted">以下是配置示例。工作台提交安装选项 ID，SA 保存时重新检查管理程序并写入本机目录。若其他窗口已经修改配置，刷新后再编辑。</p>
         <div class="qa-list">
@@ -729,7 +729,7 @@ prompt = "使用 Jest 运行相关回归测试，必要时补充测试用例。"
 [steps.android]
 name = "VaC 测试"
 role = "real_test"
-ontology = false  # 可选。改为 true 时先建模，再生成规则
+ontology = false  # 可选。改为 true 时只查询固定版本
 service = "castloop-metro"
 device = "mumu-0"
 skill = ""  # 默认使用内置能力

@@ -514,7 +514,7 @@
       <div class="meta-tags">
         <a class="top-link" href="../overview.human.html">← 返回项目总览</a>
         <span class="badge badge-ok">本地验证与 VaC 已接入 · 真实模型与设备待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-27 · VaC 项目本体</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-30 · VaC 编写与审查</span>
       </div>
       <div class="actions">
         <a class="top-link" href="decision-ac-coverage.html">防漏测决策页</a>
@@ -557,7 +557,7 @@
             <h3>内置角色（卡片显示灰色立方体）</h3>
             <ul>
               <li><strong>编码测试（带锁，固定首位）</strong>：必选，使用平台基础测试指令，可追加用户指令。</li>
-              <li><strong>VaC 测试</strong>按仓库方案启用。选择 Metro 和 MuMu，填写包名与 Scheme。项目 Skill 可留空。需要多次复用控件时可勾选「构建并复用项目本体」，默认关闭。</li>
+              <li><strong>VaC 测试</strong>按仓库方案启用。选择 Metro 和 MuMu，填写包名与 Scheme。项目 Skill 可留空。可勾选「使用已发布的项目知识」。在工作台独立维护知识并确认各项 VaC 规格，默认关闭。</li>
               <li><strong>人工验收</strong>　本人至少勾选一项实际检查过的条件，写明依据后提交通过或未通过。<a href="../从mock合并的决策.html#human-review">查看例子</a></li>
             </ul>
           </div>
@@ -606,7 +606,7 @@
           </thead>
           <tbody>
             <tr><td><strong>编码测试</strong></td><td>名称、补充指令、授权测试文件写入（默认关闭）</td><td>首位、类型和平台指令固定，不可删除。执行测试命令必开</td></tr>
-            <tr><td><strong>VaC 测试</strong></td><td>应用与设备、可选 Skill、项目本体开关、补充指令</td><td>AI 只读代码和材料，SA 执行规则并判定。</td></tr>
+            <tr><td><strong>VaC 测试</strong></td><td>应用与设备、可选 Skill、项目知识开关、补充指令</td><td>Writer 编写程序，Reviewer 独立审查，SA 执行并判定。可逐版查看程序和意见。</td></tr>
             <tr><td><strong>自定义 Agent</strong></td><td>名称、Skill、补充指令、执行命令、可选设备</td><td>仓库只读。设备工具按本节点的 Skill 授权，不能直接操作设备。</td></tr>
             <tr><td><strong>人工验收</strong></td><td>名称、验收说明</td><td>无 Skill 和执行权限，由本人填写真实依据提交结论</td></tr>
           </tbody>
@@ -660,21 +660,21 @@
           <ul>
             <li><strong>流程编排</strong>。编码测试固定在首位，VaC 测试、自定义 Agent 和人工验收按需配置。用户确认计划和验收清单后，SA 锁定计划，按顺序逐个派发节点。</li>
             <li><strong>节点隔离</strong>。每个 Agent 使用独立会话，接收固定任务信息和前序交接材料。仅首位编码测试可按授权写入测试文件，后续节点只读同一受测版本。</li>
-            <li><strong>可选建模</strong>。VaC 节点可先用独立会话只读查找控件。SA 核对来源，Tester 查询本次固定的页面定义。旧验收结论不能复用。</li>
+            <li><strong>可选项目知识</strong>。独立维护时由 Builder 查找源码，测试时只读取固定版本。其他节点的通过记录不能替代指定节点的验收。</li>
             <li><strong>并发与资源管理</strong>。不同任务的编码测试可独立运行。SA 独占设备后回收残留连接，重启目标应用并核对本轮代码，准备成功才生成规则。</li>
             <li><strong>防作弊与防漏测</strong>。各节点只能用本阶段的实测记录举证，并列出未覆盖项。所有必需节点通过、整条链路的有效证据覆盖全部验收项后，SA 才标记验证完成。</li>
             <li><strong>覆盖数</strong>　SA 只统计已通过节点中有编号的验收项。专项证据保留在节点内，可以从 Test 查看原件。</li>
             <li><strong>中断处理</strong>　执行中断会结束本轮。保留已提交的改动、原始记录和证据，下一轮从编码测试开始。</li>
           </ul>
           <p id="sec-arch-vac" style="margin-bottom:6px;"><strong>核心亮点 · VaC（Verification as Code，验证即代码）</strong> <span class="muted">本地已接入</span></p>
-          <p>规则生成结束后，AI 会话关闭。SA 将规则限定在测试方案指定的应用内，操作设备并记录结果。若选择 Skill，则只能使用预设的控件和动作。</p>
+          <p>Reviewer 先独立列出检查点，随后审查 Writer 的程序。SA 只在指定的应用内执行已审版本，通过即提交，失败或证据不足时由 Reviewer 另作诊断。独立复跑不推进原任务。若选择 Skill，则只能使用预设的控件和动作。</p>
           <div class="link-row"><a class="link-btn" href="../vac/overview.human.html#architecture">查看 VaC 独立模块 →</a></div>
         </div>
         <p class="muted">目标架构 · 四类节点按已确认的计划逐个执行。虚线表示可选的 Trace 观察。</p>
         <div class="diagram-wrap">
           <svg viewBox="0 0 880 410" role="img" aria-labelledby="arch-title arch-desc" font-family="Segoe UI, Microsoft YaHei, sans-serif">
             <title id="arch-title">测试环节与 VaC 核验框架</title>
-            <desc id="arch-desc">SA 从固定计划中逐个派发节点。VaC 测试使用独占、重置后的环境，AI 编写规则，VaC 独立执行并返回判定依据。SA 核对节点结果和验收清单，Trace 仅观察。</desc>
+            <desc id="arch-desc">SA 从固定计划中逐个派发节点。VaC 测试独占设备，Writer 编写，Reviewer 审查并发起执行，VaC 返回判定依据。SA 核对节点结果和验收清单，Trace 仅观察。</desc>
             <defs>
               <marker id="arrow-main" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
                 <path d="M0 1 L10 5 L0 9 Z" fill="var(--accent)"/>
@@ -984,14 +984,14 @@ def run_pipeline(run):
     return parse_step_output(raw)</code></pre>
 
         <h3 style="margin:16px 0 6px; font-size:15px;">② 续 · VaC 测试如何执行</h3>
-        <p>开启项目本体时，SA 先核对页面定义和证据缺口。Tester 只引用已关联的目标。关闭时沿用内置控件选择或项目预设。全部规则通过预检后才执行第一个手势。</p>
+        <p>启用项目知识时核对领域和项目版本、源文件摘要与用户确认的验收规格。Tester 组合基础动作，SA 完成整批预检后才执行测试手势。</p>
         <pre><code data-lang="python">def run_vac_step(step, step_input):
     if step.get("ontology"):
-        tools.ontology = build_ontology(tools, step)  # 独立会话结束后由 SA 校验并发布
-        if not tools.ontology.coverage:
+        tools.ontology = load_ontology(tools, step)  # 读取固定版本并复核来源
+        if not tools.ontology.bindings:
             return report_gaps(tools.ontology.gaps)  # 无可执行项，待定
-        step_input["ontology"] = tools.ontology.read("")
-    with readonly_session(tools=tools) as tester:    # 开启时增加 vac_ontology_read
+        step_input["ontology"] = tools.ontology.manifest()
+    with readonly_session(tools=tools) as tester:    # 开启时增加 browse_semantics 和 resolve_semantics
         rules = tester.generate(step_input)
     return tools.run_rules(rules)                    # SA 预检、执行并汇总</code></pre>
         <div class="callout">例如，点击遮罩后弹层仍可见。SA 根据失败报告停止推进，无需再让 AI 提交结论。</div>

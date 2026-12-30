@@ -80,11 +80,18 @@ class WorkbenchTest(unittest.TestCase):
             })
             self.assertEqual(status, 200)
             base = "/api/tasks/" + task["taskId"]
-            for asset in ("/verification", "/verification.css", "/verification.js", "/api/verification/skills"):
+            for asset in ("/verification", "/verification.css", "/verification.js",
+                          "/verification-knowledge.js", "/api/verification/skills"):
                 self.assertEqual(request(server, asset)[0], 200)
             draft = request(server, base + "/verification")[1]
             self.assertIsNone(draft["run"])
             self.assertFalse(draft["confirmed"])
+            self.assertEqual(request(server, base + "/verification/ontology", {
+                "repository_id": "app", "domains": ["react"],
+            })[0], 400)
+            self.assertEqual(request(server, base + "/verification/ontology/domains", {
+                "domains": ["react"], "previous": {"react": None}, "terms": {},
+            })[0], 400)
             self.assertEqual([c["id"] for c in draft["criteria"]], ["AC-1", "AC-2"])
             self.assertEqual(request(server, base + "/verification/start", {})[0], 400)
             self.assertEqual(request(server, base + "/verification/steps/code/retry", {"attemptId": "old"})[0], 400)

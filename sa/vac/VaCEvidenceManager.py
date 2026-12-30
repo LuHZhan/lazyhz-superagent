@@ -7,6 +7,7 @@ from sqlite3 import Row
 from typing import NamedTuple, TypedDict, cast
 from uuid import uuid4
 
+from .program import GESTURES, ensure_acceptance
 from .VaCIR import (
     AssertionResult,
     CheckReport,
@@ -178,12 +179,16 @@ class ReportReview(TypedDict):
     evidence: list[EvidenceEntry]
 
 
-def _verified_reports(rows: Iterable[Row], criteria: set[str]) -> dict[str, CheckReport]:
+def _verified_reports(
+    rows: Iterable[Row], criteria: set[str], specs: dict[str, dict] | None, knowledge_version: int | None,
+) -> dict[str, CheckReport]:
     """先核对摘要、验收项和原始记录，再将完整报告交给结论校验。
 
     Args:
         rows: 当前尝试和代码版本下的全部 VaC 记录。
         criteria: 本次允许核验的验收项。
+        specs: 已确认的验收规格，非本体模式为空。
+        knowledge_version: 冻结的项目知识版本。
 
     Returns:
         按报告编号索引的完整报告。
@@ -209,26 +214,56 @@ def _verified_reports(rows: Iterable[Row], criteria: set[str]) -> dict[str, Chec
             originals = evidence_by_check.setdefault((report_id, criterion_id), {})
             originals[row["id"]] = StoredEvidence(row["kind"], record["data"])
 
+    reviewed = set()
     for report_id, report in reports.items():
         originals = evidence_by_check.pop((report_id, report["criterion_id"]), {})
         _verify_report_evidence(report, originals)
+        if specs is not None:
+            key = report["criterion_id"]
+            if key in reviewed:
+                raise ValueError("同一验收规格存在重复报告")
+            reviewed.add(key)
+            spec = specs.get(key)
+            plan = next(iter(originals.values())).data
+            if knowledge_version is not None and plan.get("ontology", {}).get("version") != knowledge_version:
+                raise ValueError("VaC 请求与冻结的项目知识版本不符")
+            if not spec or plan.get("bindings", {}).get("spec") != spec:
+                raise ValueError("VaC 报告与已确认的独立验收规格不符")
+            ensure_acceptance(plan, spec)
+            gestures = []
+            for step in report["steps"]:
+                if step["action"] not in GESTURES:
+                    continue
+                detail = originals[step["ref"]].data["detail"]
+                if step["action"] != "back" and detail.get("target") != step["target"]:
+                    raise ValueError("VaC 手势目标与计划不一致")
+                coordinates = [] if step["action"] == "back" else detail.get("coordinates")
+                gestures.append({"action": step["action"], "coordinates": coordinates})
+            receipts = [r.data.get("arguments") for r in originals.values() if r.kind == "vac_receipt"]
+            if gestures != receipts:
+                raise ValueError("VaC 手势或坐标与设备回执不一致")
     if evidence_by_check:
         raise ValueError("存在未完成的 VaC 核验")
     return reports
 
 
-def review_reports(rows: Iterable[Row], output: ReportReview, criteria: set[str]) -> None:
+def review_reports(
+    rows: Iterable[Row], output: ReportReview, criteria: set[str], *, specs: dict[str, dict] | None = None,
+    knowledge_version: int | None = None,
+) -> None:
     """从存储核对整个尝试，防止只引用通过的记录。
 
     Args:
         rows: SA 按任务、运行、尝试和版本过滤的 VaC 记录，按写入顺序排列。
         output: 已通过通用节点协议的输出。
         criteria: 本次固定验收项编号。
+        specs: 已确认的验收规格，非本体模式为空。
+        knowledge_version: 启动时冻结的项目知识版本。
 
     Raises:
         ValueError: 记录不完整、验收项错配或节点结论与报告冲突。
     """
-    reports = _verified_reports(rows, criteria)
+    reports = _verified_reports(rows, criteria, specs, knowledge_version)
     results = {report["result"] for report in reports.values()}
     if output["result"] == "pass" and results != {"pass"}:
         raise ValueError("真实测试通过需要本次全部 VaC 核验通过")
