@@ -4,6 +4,8 @@
 
 ## 模块接入
 
+验证角色与普通 Worker 共用模型配置。`SA_CODEX_MODEL` 指定启动或恢复线程的模型，`SA_CODEX_REASONING_EFFORT` 指定每次 `turn/start` 的 `effort`，包括独立权限解析回合。进程环境变量优先于项目 `.env.local`。留空时省略对应参数，支持的强度由所选模型决定。独立的 SA 配置不会更改桌面客户端的模型设置。
+
 建议使用 `sa/verification/` 承载协议、计划、阶段状态、控制原语与交接，TaskService 负责入口协调，现有 Worker / WorkerRuntime 承载角色执行，WorkspaceTools / DockerExecutor 落实代码只读或受控测试写入隔离。涉及真机、模拟器（如 MuMu/ADB）或外部测试服务时，通过 SA 宿主侧注册的受控测试工具桥接（不放开代码容器联网或宿主机 shell），并在 `sa/verification/` 维护按设备/环境 ID 串行排队的轻量资源占用。Runtime 为每个阶段建立独立会话和执行身份，不能把编码 threadId 复用给所有角色。具体文件拆分和接口路由在实现时明确，不在本文预写完整细节。
 
 ## 前端交互与验收（VERIFY-09）
@@ -141,18 +143,16 @@ Trace 按 `runId` 和 `attemptId` 关联节点，分别记录开始、等待人�
 
 <a id="vac"></a>
 
-**VaC 测试**。保留 `real_test` 标识。会话只读仓库及材料，生成一次 `checks`，不接受节点结论。SA 在会话关闭后绑定应用和能力，预检整批规则、按序执行并复核本次报告。输入、动作与判定见 [VaC 技术实现](../vac/implementation.ai.md)。
+**VaC 测试**。保留 `real_test` 标识。Writer 提交 `checks`，Reviewer 在执行前批准具体摘要。SA 提交 Runtime 判定，通过无需模型复核。仅在失败或证据不足时写入单独的 `review_diagnosis`。输入、动作与判定见 [VaC 技术实现](../vac/implementation.ai.md)。
 
 ```python
 def run_vac_step(step, step_input):
     if step.get("ontology"):
-        tools.ontology = build_ontology(tools, step)  # 独立会话结束后由 SA 校验并发布
-        if not tools.ontology.coverage:
+        tools.ontology = load_ontology(tools, step)  # 读取固定版本并复核来源
+        if not tools.ontology.bindings:
             return report_gaps(tools.ontology.gaps)  # 无可执行项，待定
-        step_input["ontology"] = tools.ontology.read("")
-    with readonly_session(tools=tools) as tester:    # 开启时增加 vac_ontology_read
-        rules = tester.generate(step_input)
-    return tools.run_rules(rules)                    # SA 预检、执行并汇总
+        step_input["ontology"] = tools.ontology.manifest()
+    return VaCReview(engine, tools).run()  # 先审查再执行，只有未通过的报告进入诊断
 ```
 
 ## 有序节点列表与串行执行器
@@ -337,12 +337,12 @@ test_paths = ["tests/**", "__tests__/**", "src/**/*.test.ts", "src/**/*.test.tsx
 
 ### 2. 测试角色 Prompt 基座与 Skill 配置格式
 
-- **平台内置基座 Prompt**：存放于 `sa/verification/prompts/{coding_test,real_test,custom_agent}.md`，与用户补充指令拼接；用户指令与 Skill 均不得覆盖输出协议、只读限制与实测举证要求。
+- **平台内置 Prompt** 存放于 `sa/verification/prompts/`。Reviewer 独立使用固定指令，其他角色按计划拼接项目方法与补充说明。补充说明和 Skill 均不得覆盖输出协议、只读限制与举证要求。
   - `coding_test.md`：独立编码测试身份；禁改业务源码，仅在授权 `write_paths` 补充测试并经受控 Git 提交后执行；代码无法覆盖的项如实填入 `uncovered`；每条 `evidence` 须引用本阶段工具回执。
-  - `real_test.md` 仅要求 AI 按验收项编写 VaC 规则。执行和判定不再进入模型会话。
+  - `real_test.md` 配置 Writer，`vac_reviewer.md` 配置 Reviewer。两个角色的指令分别冻结为 `instructions` 和 `review_instructions`。审批、执行、诊断和独立复跑按[VaC 协议](../vac/implementation.ai.md)交接。
   - `custom_agent.md`：受控自定义检查身份；加载指定 Skill 方法论，代码只读，遵守统一 JSON 契约与本步举证约束。
 - **编码测试**。仓库方案固定勾选「执行测试命令」。保存计划和启动验证都要检查 `coding_test.execute`，关闭时拒绝执行。已保存的旧版独立计划如曾关闭命令，保留原值，由用户在节点配置中显式开启。`write` 独立授权，关闭时仍可运行已有测试。
-- **VaC 测试**。绑定仓库、设备与服务。默认模式可通过 `screen` 与 `targets` 指定控件，项目 Skill 可预设控件和授权。可选 `ontology = true` 时由 SA 从已核对的本体绑定控件，Tester 仅提交 `criterion_id` 和 `request`。已选预设失效时提示修正，禁止静默切换。
+- **VaC 测试**。默认模式仍支持动态控件或选用 Skill。启用 ontology 后，使用[固定版本和独立验收规格](../vac/implementation.ai.md#项目本体的首建与复用)，Tester 仅交回 criterion_id 与 request。
 - **Skill 配置格式**：沿用标准 Markdown + YAML Frontmatter，存放于 `.sa/verification-skills/<skill-id>/SKILL.md`：
 
 ```markdown

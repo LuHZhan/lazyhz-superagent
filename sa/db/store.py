@@ -29,6 +29,12 @@ def now() -> str:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS ontology_versions (
+    kind TEXT NOT NULL CHECK(kind IN ('domain','project')),
+    scope TEXT NOT NULL, version INTEGER NOT NULL CHECK(version >= 1),
+    content TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(kind, scope, version)
+);
 CREATE TABLE IF NOT EXISTS workbench_preferences (
     name TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
 );
@@ -121,9 +127,19 @@ CREATE INDEX IF NOT EXISTS attachments_by_task ON task_attachments(task_id);
 
 
 class Store:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, read_only: bool = False):
+        """独占任务目录。独立复跑只读已有库，不触发迁移、恢复或调度。
+
+        Args:
+            directory: 本机 SA 任务数据目录。
+            read_only: 只读模式下保留后台互斥锁并禁止修改任务库。
+        """
         directory = Path(directory)
-        directory.mkdir(parents=True, exist_ok=True)
+        if read_only:
+            if not (directory / "tasks.sqlite3").is_file():
+                raise ValueError("找不到原始 SA 任务库")
+        else:
+            directory.mkdir(parents=True, exist_ok=True)
         self._guard = threading.RLock()
         self._lockfile = (directory / "backend.lock").open("a+b")
         self._closed = False
@@ -142,12 +158,17 @@ class Store:
             raise RuntimeError("此任务目录已有 SA 后台运行") from error
 
         try:
+            if read_only:
+                uri = (directory / "tasks.sqlite3").resolve().as_uri() + "?mode=ro"
+                self._db = sqlite3.connect(uri, uri=True, check_same_thread=False)
+                self._db.row_factory = sqlite3.Row
+                return
             self._db = sqlite3.connect(directory / "tasks.sqlite3", check_same_thread=False)
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute("PRAGMA journal_mode=WAL")
             version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
                 raise ValueError("无法识别此 SA 数据库版本")
             with self.transaction() as db:
                 # 在脚本内显式开启事务，让建表、迁移和版本号更新一起提交或回滚。
@@ -158,6 +179,10 @@ class Store:
                     columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
                     if "guidance_json" not in columns:
                         db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN guidance_json TEXT")
+                if version < 9:
+                    columns = {row["name"] for row in db.execute("PRAGMA table_info(task_acceptance_criteria)")}
+                    if "vac_json" not in columns:
+                        db.execute("ALTER TABLE task_acceptance_criteria ADD COLUMN vac_json TEXT")
                 task_columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
                 if "workspace_kind" not in task_columns:
                     db.execute("ALTER TABLE tasks ADD COLUMN workspace_kind TEXT")
@@ -178,7 +203,7 @@ class Store:
                     if name not in permission_columns:
                         db.execute(f"ALTER TABLE repository_permissions ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
                         db.execute(f"UPDATE repository_permissions SET {name}=revision")
-                db.execute("PRAGMA user_version=8")
+                db.execute("PRAGMA user_version=9")
                 recover_steps(db, now())
                 recover_claims(db)
         except BaseException:

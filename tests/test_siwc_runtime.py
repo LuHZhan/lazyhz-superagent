@@ -81,6 +81,10 @@ for line in sys.stdin:
                 {'type':'agentMessage','text':'{"kind":"result","text":"history"}'}]}]}})
     elif method == 'turn/start':
         assert 'test-access-token' not in json.dumps(params)
+        if mode == 'high':
+            assert params['effort'] == 'high'
+        else:
+            assert 'effort' not in params
         reply({'turn': {'id':'turn-siwc'}})
         if mode == 'hold':
             continue
@@ -133,6 +137,36 @@ class SiwcRuntimeTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn("test-access-token", text)
             self.assertNotIn("test-subject", text)
+
+    def test_effort_on_resume(self) -> None:
+        """新线程与恢复的线程都向 App Server 显式传递推理强度。"""
+        self.worker = CodexWorkerRuntime(sys.executable, self.root / "high-home", self.root / "high-work",
+                                         auth=self.auth, model="test-model", reasoning_effort="high")
+        self.addCleanup(self.worker.close)
+        self.assertEqual(self.run_peer(mode="high").text, "success")
+        self.assertEqual(self.run_peer(mode="high", session="native-siwc").text, "success")
+
+    def test_public_ontology_isolation(self) -> None:
+        """公共建模禁用仓库指令和记忆，普通 Worker 仍走原通道。"""
+        self.task["ontologyBuild"] = "domain"
+        with patch.object(self.worker, "_argv", return_value=[
+            sys.executable, "-u", "-c", PEER, "ok", str(self.log),
+        ]) as arguments:
+            self.assertEqual(self.worker.run_turn(self.task, "model", None, lambda *_: None).text, "success")
+            arguments.assert_called_once_with(permission_only=True)
+        flags = self.worker._argv(permission_only=True)
+        self.assertIn("project_doc_max_bytes=0", flags)
+        self.assertTrue(any("use_memories=false" in arg for arg in flags))
+
+    def test_project_build_turn_timeout(self) -> None:
+        """只有项目 Builder 能使用较长的单轮时限。"""
+        import asyncio
+
+        for phase, expected in [(None, 300), ("domain", 300), ("project", 900)]:
+            self.task["ontologyBuild"] = phase
+            with self.subTest(phase=phase), patch("sa.workers.codex.asyncio.timeout", wraps=asyncio.timeout) as limit:
+                self.assertEqual(self.run_peer().text, "success")
+                limit.assert_any_call(expected)
 
     def test_provider_is_official_and_disables_retries(self):
         args = self.worker._argv()
@@ -216,6 +250,9 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.assertNotIn("SENSITIVE", str(error))
 
     def test_permission_limit_after_delivery_retains_reason_and_native_ids(self):
+        self.worker = CodexWorkerRuntime(sys.executable, self.root / "perm-home", self.root / "perm-work",
+                                         auth=self.auth, model="test-model", reasoning_effort="high")
+        self.addCleanup(self.worker.close)
         context = {
             "messages": [{"id": "event:1", "text": "只读前端"}],
             "repositories": [{"id": "web", "role": "frontend", "description": "前端"}],
@@ -242,6 +279,7 @@ class SiwcRuntimeTests(unittest.TestCase):
         self.assertEqual(saved[-1], ("permission-native", "permission-turn"))
         self.assertEqual([call.args[0] for call in rpc.rpc.call_args_list],
                          ["thread/start", "mcpServerStatus/list", "turn/start"])
+        self.assertEqual(rpc.rpc.call_args_list[-1].args[1]["effort"], "high")
         rpc.output.assert_awaited_once()
 
     def test_interrupted_confirmation_requires_full_input_only_history(self):

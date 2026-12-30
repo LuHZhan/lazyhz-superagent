@@ -3,7 +3,40 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { collectChecks, devicePreparation, evidenceView, fileTitle } from '../public/verification-evidence.js';
+import { buildSpec, knowledgeLabel, specLabel } from '../public/verification-knowledge.js';
 import { appendSuggestions, coverageSummary, planScope, withDefaultPlans } from '../public/verification.js';
+
+test('没有设备映射的项目也能展示业务知识数量', () => {
+  const entry = {version:2, targets:[], counts:{terms:12,relations:15,constraints:3}};
+  assert.equal(knowledgeLabel(entry), 'v2 · 12 个术语 · 15 条关系 · 3 条约束');
+});
+
+const available = ['chapters','entry','more','panel','background'];
+const edit = {step:'app:android',screen:'chapters',target:'panel',action:'outside',
+  prepare:' entry，more ',touch:'background',property:'visible',expected:'false'};
+
+test('弹层外点击保留排除区域、准备顺序及布尔预期，AI 不能改写或创建规格', () => {
+  const vac = buildSpec(edit, available);
+  assert.deepEqual(vac,{step_id:'app:android',screen:'chapters',target:'panel',prepare:['entry','more'],
+    trigger:{action:'tap',target:'background',exclude:'panel'},property:'visible',expected:false});
+  assert.match(specLabel(vac),/排除 panel.*可见 = 否/);
+  const item = {description:'弹层关闭',vac};
+  assert.deepEqual(appendSuggestions([item],[{...item,vac:{}},{description:'另一项',vac}]),
+    [item,{description:'另一项'}]);
+});
+
+test('滑动、返回和只读核验的触发方式相互独立', () => {
+  const trigger = action=>buildSpec({...edit,action,direction:'up'},available).trigger;
+  assert.deepEqual(trigger('swipe'),{action:'swipe',target:'background',direction:'up'});
+  assert.deepEqual(trigger('back'),{action:'back',target:'panel'});
+  assert.equal(trigger(''),null);
+});
+
+test('验收编辑器拒绝未确认的预期、跨项目控件、自我排除和重复触发', () => {
+  for (const bad of [{expected:''},{prepare:'other'},{touch:'panel'},{touch:'other'},{prepare:'entry,background'}]) {
+    assert.throws(()=>buildSpec({...edit,...bad},available));
+  }
+});
 
 test('AI 补充验收草稿保留编号和手写顺序，只追加未重复的建议', () => {
   const draft = [{id:'AC-3',description:'点击空白处关闭'}, {description:' 下滑关闭 '}];
@@ -1026,6 +1059,42 @@ test('本体版本随核验请求展示，建模记录不能充当验收报告',
   assert.match(card, /chapters · v0/);
   assert.match(card, /chapter_dialog · tap_outside/);
   assert.doesNotMatch(card, /VaCOracle 判定/);
+});
+
+test('VaC 在执行前即可查看独立检查点、修订版本及审查结果，旧尝试和损坏记录不可混入', () => {
+  const view = evidenceView({
+    $: () => ({ querySelectorAll: () => [], addEventListener() {} }),
+    escapeText: value => String(value).replaceAll('<', '&lt;'), labels: {}, shade: () => 'idle',
+    icon: () => '', path: () => '/task/',
+  });
+  const attempt = { id: 'new', status: 'running' };
+  const history = [
+    { attempt_id: 'old', id: 'old', kind: 'review_draft', detail: { program: '过期草稿' } },
+    { attempt_id: 'new', id: 'one', kind: 'review_criteria', detail: { points: { 'AC-1': ['核对状态'] } } },
+    { attempt_id: 'new', id: 'two', kind: 'review_draft',
+      detail: { revision: 2, digest: '1234567890abc', session: 'session-abcdefgh', program: { checks: [] } } },
+    { attempt_id: 'new', id: 'three', kind: 'review_decision',
+      detail: { decision: 'changes_requested', reason: '<b>不能补做动作</b>' } },
+    { attempt_id: 'new', id: 'four', kind: 'review_evidence', damaged: true, detail: { reason: '伪造结果' } },
+    { attempt_id: 'new', id: 'five', kind: 'review_proposal', detail: { program: { checks: [] } } },
+    { attempt_id: 'new', id: 'six', kind: 'review_diagnosis',
+      detail: { decision: 'product_defect', reason: '仍然可见' } },
+  ];
+  view.update(attempt, history, []);
+  const panel = view.panel(attempt);
+  assert.match(panel, /核对状态/);
+  assert.match(panel, /第 2 版 · 1234567890/);
+  assert.match(panel, /会话 abcdefgh/);
+  assert.match(panel, /退回修改/);
+  assert.match(panel, /&lt;b>不能补做动作/);
+  assert.match(panel, /记录摘要不匹配/);
+  assert.match(panel, /未审查、未执行/);
+  assert.match(panel, /诊断意见（不改变机器判定）/);
+  assert.match(panel, /产品差异/);
+  assert.match(panel, /仍然可见/);
+  assert.doesNotMatch(panel, /过期草稿|伪造结果|<b>不能补做动作|VaCOracle 判定/);
+  view.update(null, history, []);
+  assert.equal(view.reviewHistory(), '');
 });
 
 test('设备断开和记录损坏均不产生业务判定', () => {

@@ -2,6 +2,18 @@
 
 2026-12-27 · 本地已接入，真机待联调。下文的伪代码说明职责，函数签名以源码为准。 [Human 实现页](overview.human.html#implementation) · [测试节点的接入边界](../task-verification/implementation.ai.md#vac)
 
+## 双 Agent 执行协议
+
+`real_test` 依次完成独立列出验收点、编写、预检、审查、执行与机器判定。Writer 提交受限 JSON 测试程序。Reviewer 只提交审查决定和说明，执行请求必须指明 SA 下发的版本摘要。审查前的盲评输入排除开发交接、测试代码和其他会话记录。每个角色通过只读工具检索受测提交和观察设备。
+
+预检或审查退回最多修改两次。`review_criteria`、`review_draft`、`review_decision` 绑定独立会话和已审摘要。对照所有实际请求和报告校验证据。通过路径不再生成 `review_evidence`。只有已执行的失败和待定报告进入 `diagnosis`，只允许 `artifact_read`。诊断另存为 `review_diagnosis`，模型不可用或回复越权记为 `unavailable`。不改写节点结果，不再要求 Writer 修改或重放操作。
+
+### 无模型复跑
+
+在独立进程运行 `python -m sa.verification.vac_replay --project-dir <配置根目录> --data-dir <任务数据目录> --task <任务ID> --attempt <节点尝试ID> --digest <已审程序SHA-256> --output <新目录>`。沿用本机工作区权限，使用 worktree 时保持 `SA_WORKTREE_ENABLED=1`。数据目录须未被后台占用。复跑只接受本地任务最近一轮已完成的 VaC 节点，核对验收清单、方案版本、提交、设备、镜像及 Skill 权限。启用本体时要求知识与受测提交一致。没有从外部 JSON 注入动作的入口。
+
+一次调用只执行一次，启动新 MuMu 应用会话，写入 `source.json`、`program.json`、逐条原始记录、`result.json` 和获准采集的截图。禁止覆盖已有目录。退出码 0 表示节点通过，1 表示业务失败，2 表示证据不足，3 表示执行错误。复跑永远不调用模型，也不推进工作台节点。
+
 ## 本次要验证什么
 
 每次核验都从一条已确认的验收条件开始。AI 选择操作和要检查的属性，VaC 按请求执行。具体操作、检查目标和预期值都由请求提供。
@@ -16,93 +28,55 @@
 
 ## 项目本体的首建与复用
 
-仓库方案中仅 `real_test` 节点可设置 `ontology = true`。未设置时工具集和规则格式保持不变。启用后，SA 冻结内置 Builder 的指令。Builder 用 `vac_source_search` 在本次受测仓库中搜索符号、引用和标识，结合 `test_read` 阅读上下文。用 `vac_ontology_read` 按页面查询可复用版本。源码和界面是事实依据，期望始终来自验收条件。
+### 初始化与维护
 
-Builder 一次返回 `pages`、`coverage` 和 `gaps`。页面按 `screen` 区分，可提交完整定义或引用经核对的版本。SA 验证定义、证据和当前授权后发布。Tester 用同名查询工具读取本次页面，交回 `checks`。每项只含 `criterion_id` 和 `request`，由 SA 注入目标绑定。编译、证据采集和 Oracle 保持原有顺序。
+单独准备领域使用 POST `/api/tasks/{task}/verification/ontology/domains`，例如 `{"domains":["react","web"],"previous":{"react":null,"web":1}}`。基线来自 `knowledge.domainVersions`。React 的构建输入为公共模板、内置文档摘要与出处。模型提交 terms、relations、constraints，来源只能引用平台提供的资料编号。SA 校验命名空间和关系，保存来源与输入指纹。生成前后复核权限与版本，不向该会话开放仓库工具。
 
-### 单独查询项目本体
+构建项目使用 POST `/api/tasks/{task}/verification/ontology`，例如 `{"repository_id":"app","domains":["react","react-native"],"previous":null}`。首次传 `previous: null`，更新传工作台显示的项目版本。可选 `focus` 最长 1000 字。Builder 使用 `source_search(query,path_filter)` 搜索只读导出，并以 `source_context(ref)` 展开本轮命中附近的源码。临时 S 编号由 SA 解析为文件位置与摘要。项目 Builder 的 Codex 回合包含多轮只读检索与最终成图，上限为 900 秒。公共领域与普通任务仍为 300 秒。超时不自动重发，不发布不完整的图。拒绝伪造来源、未选择的领域和悬空引用。
 
-通过 `sa.ontology` 的公开接口即可构建和查询关系。下面只给出 #4729 的语义部分。缺少控件标识、来源和授权时，程序仍能查询弹层与遮罩之间的关系，不能据此操作设备。
+项目候选仍包含 terms、mappings、relations、constraints。选择 React 时，术语还须给出 kind，区分 entity、capability、state、event、component 和 service。项目内关系描述业务与实现，跨层关系指向所选领域中的既有术语。mappings 允许为空。已发布仓库的维护信息通过 counts 返回 terms、relations、constraints 的数量。技术领域不能反向引用项目，设备运行状态不写入知识库。React 项目候选返回了非空术语但未通过图校验时，在原会话反馈错误，仅允许修正一次。重新核对授权及提交，沿用本轮来源。空候选、回合中断或修正失败均不发布。
 
-```python
-from sa.ontology import build_ontology
+可选字段 `frameworks` 用已选领域名关联来源，例如 `{"react":"S5","react-native":"S6"}`。SA 从对应 `package.json` 的命中行提取项目声明，按原文保留版本范围，未查证的项留空。会话清单里的 `frameworks` 只说明项目声明，`dependencies` 固定公共领域本体版本，`version` 固定项目知识版本，`metamodel` 标识结构版本。
 
-model = build_ontology(
-    classes={
-        "Mask": {},
-        "Dialog": {"slots": {"outside": "Mask"}, "actions": ["tap_outside"]},
-    },
-    instances={
-        "chapter_dialog": {"class": "Dialog", "slots": {"outside": "backdrop"}},
-        "backdrop": {"class": "Mask"},
-    },
-)
-dialog = model.instances["chapter_dialog"]
-mask = model.instances[dialog.relations["outside"]]
-assert mask.kind.is_a("Mask")
-assert "tap_outside" in dialog.kind.actions
-```
+`sa.ontology` 校验对象和依赖，`sa.db.ontology_dao` 在 SQLite 追加不可变版本。项目与领域分别以范围和版本为键，校验内容摘要。项目依赖精确版本，运行计划记录项目版本。工作台将预览返回的 `knowledgeVersions` 随提交清单发给启动接口。任一启用仓库的版本发生变化，均需重新确认。SQLite v9 在验收项上以 `vac_json` 存储可选规格。原有验收项迁移后该列为空，历史页面记录保留供回看。Tester 收到 manifest、可执行项和缺口，使用 `browse_semantics(query)` 查候选、`resolve_semantics(id)` 查定义、映射、关系、约束与证据，再按需 `test_read`。源码材料不能充当实测。
 
-### #4729 的数据如何流转
+### 确认与执行
 
-| 阶段 | 实现入口 | 数据与边界 |
-|---|---|---|
-| 固定范围 | `sa/verification/engine.py` | 同一 VaC 尝试内分别创建 Builder 和 Tester。冻结建模 Skill、规则指令、项目预设和受测仓库。 |
-| 寻找证据 | `sa/verification/skills/build-ontology/SKILL.md`、`sa/execution/source_search.py` | 按业务名查找入口，再追踪定义与调用点。每次最多返回 24 行命中，单文件上限 2 MiB，扫描上限 64 MiB。截断时缩小路径范围。 |
-| 构建本体 | `sa/ontology/builder.py`、`sa/ontology/model.py` | `build_ontology` 解析单继承、类型与单值关系，返回只读的类和实例。只保存动作声明，不触碰设备。 |
-| 核对来源 | `sa/ontology/sources.py`、`sa/ontology/versions.py` | 将本次检索编号解析为可复查的位置。跨提交核对文件摘要，来源改变或缺失时拒绝复用。 |
-| 适配 VaC | `sa/verification/vac_ontology.py`、`sa/verification/vac_targets.py` | 校验定位常量、动作依赖与预设，将实例关联映射为驱动目标。操作前的一份界面树仅提供定位提示。 |
-| 发布或复用 | `sa/verification/ontology_session.py`、`sa/db/ontology_dao.py` | 会话核对本次仓库和尝试，页面版本与建模记录在同一事务中写入。Tester 只能查询固定版本。 |
-| 编译与判定 | `sa/verification/vac_rules.py`、`sa/verification/tools.py` | SA 注入绑定，逐项预检目标、属性与指定动作。整批通过后才操作设备。最终断言由 VaCOracle 根据当次证据判定。 |
-
-以章节详情为例，`Dialog` 是类，`chapter_dialog` 是页面上的实例。`visible` 是运行时读取的布尔槽，`outside` 是指向外部遮罩的关系槽。「只能指向一个 Mask 实例」就是这个槽的侧面（facet）。`tap_outside` 是需要该槽的动作。以下为示例，搜索编号只在当前建模会话中有效。
+验收项可附加 `vac`，与描述一起保存、确认和冻结。示例中的名称均为夹具。`dismiss_region` 必须对应本入口实际接收点击的区域。可视遮罩、弹层与可点击区域要分别取证。核对触发前的目标可见性，准备阶段仅允许依次点击已确认的入口。触发后只允许读取。无触发的状态检查用 null。控件与包名受 SA 和所选 Skill 限定。
 
 ```json
-{
-  "pages": [{
-    "screen": "chapters",
-    "classes": {
-      "Screen": {},
-      "Button": {"actions": ["tap_element"]},
-      "Mask": {},
-      "Dialog": {
-        "slots": {"visible": "bool", "outside": "Mask"},
-        "actions": ["wait_until_visible", "tap_outside"]
-      }
-    },
-    "instances": {
-      "chapters": {"class": "Screen", "id": "chapters", "sources": ["S1"]},
-      "chapter_entry": {"class": "Button", "id": "chapter_entry", "sources": ["S2"]},
-      "backdrop": {"class": "Mask", "id": "backdrop", "sources": ["S3"]},
-      "chapter_dialog": {
-        "class": "Dialog", "id": "chapter_dialog", "label": "章节详情",
-        "slots": {"outside": "backdrop"}, "sources": ["S4", "S3"]
-      }
-    }
-  }],
-  "coverage": {"AC-2": {"screen": "chapters", "target": "chapter_dialog", "trigger": "tap_outside"}},
-  "gaps": {"AC-1": "按钮组尚无可靠标识", "AC-3": "未确认拖动把手"}
-}
+{"step_id":"app:android","screen":"chapters","target":"panel","prepare":["entry"],
+ "trigger":{"action":"tap","target":"dismiss_region","exclude":"panel"},"property":"visible","expected":false}
 ```
 
-- **共享定义**存入 `verification_ontology_versions`。主键为隔离范围、页面名和版本号。范围包含项目、仓库登记、受测包、Skill ID 和预设。版本从 0 开始。SA 用路径、行号与文件 SHA-256 替换临时编号，不持久化搜索片段。相同定义沿用版本。两个会话同时改同一页且内容不同，后提交者需重新核对。
-- **历史查询**返回 `reusable`。提交不同时，SA 重新读取该页面引用的所有文件并核对摘要。缺失或变化时只返回待复核路径。只有本次已核对的页面才能用 `{"screen":"chapters","version":0}` 引用。修订时重新检索来源，交回完整页面。
-- **本次记录**存入 `ontology_build`。其中 `versions`、`reused`、`pages`、`coverage`、`gaps` 和 `observations` 用于回看。页面不在前台时没有定位提示，未唯一确认的控件记为 `null`。验收项逐一关联或说明缺口。全部缺失时只生成待定结果，无测试会话和手势。
-- **测试规则**仍使用用户确认的预期。AC-2 要求点击空白处，`tap_outside` 必须针对该弹层执行一次，之后只能读取或等待。若 `trigger` 为空，Tester 可以从其他控件准备页面，但不能对核对对象发起手势或调用 `press_back`。每份 `vac_request` 记录 `ontology` 关联及版本。实测仍可见时，`expected=false`、`observed=true`，判定为 `fail`。建模成功不增加任何通过项。
+```json
+{"checks":[{"criterion_id":"AC-2","request":{"steps":[
+ {"action":"tap","target":"entry"},{"action":"wait_until","target":"panel"},
+ {"action":"tap","target":"dismiss_region","point":{"safe_point":{"subtract":[{"bounds":"dismiss_region"},{"bounds":"panel"}]}}}],
+ "expect":[{"target":"panel","property":"visible","expected":false}]}}]}
+```
 
-源码字面量只能证明该标识出现过。组件是否真的挂载、事件是否生效、自然语言是否被正确理解，仍须依靠当次执行和验收审查。下面的原有交接示例描述关闭建模时的流程。
+设备节点沿用 Metro 和 MuMu 的会话准备流程。测试程序在设备会话就绪后生成，整批检查通过之前不会发出测试手势。有限顺序 DSL 最多 32 个步骤，无任意代码执行。编译后与确认规格比较并复核驱动绑定。触发时使用同一份新界面树计算差集和安全点。预期仅用于判定。缺失前提、歧义和不稳定界面为待定，观测明确不符为失败。请求保存规格和版本，复核时逐项核对步骤、目标、手势坐标、设备回执和独立断言。下面的交接示例描述未启用本体的模式。
 
 ## Test 与 VaC 如何交接
 
-**AI 只生成规则。SA 在生成会话结束后完成校验、执行、判定及报告复核。**
+**Writer 编写程序，Reviewer 审查并发起执行，SA 控制设备和报告的最终判定。**
 
 | JSON | 交接方向 | 交接内容 |
 | --- | --- | --- |
-| ① | Test → AI | SA 提供只读代码、交接材料、应用包名和固定验收项。 |
-| ② | AI → SA | 返回 `checks`，每项含验收项 ID、页面、目标、操作与断言。会话结束。 |
+| ① | Test → Reviewer | 按验收原文独立列出检查点，阶段内禁用工具。 |
+| ② | Writer → SA → Reviewer | 提交 `checks`，每项含验收项 ID、页面、目标、操作与断言。预检后审查，按摘要批准执行。 |
 | ③ | VaC → SA 存储 | VaC 校验整份请求，按序执行，采集所需属性，逐项判定并保存报告。 |
 | ④ | VaC → SA | 返回报告编号、程序判定与实测摘要。 |
-| ⑤ | SA → Test | 汇总本次全部报告及未覆盖项，复核证据并推进。 |
+| ⑤ | SA → Test | 程序、执行授权及原始证据一致后提交机器结果。只对失败与待定报告附加 Reviewer 诊断。 |
+
+默认模式的 `source_files`、`source_search`、`source_lines` 和 `test_read` 在隔离 Docker 中访问受测提交的普通源码。截图和分页 UI 树用于确认定位，不能凭模型描述认定通过。index 与 parent_index 表示当前快照中的序号和最近可展示祖先的序号。定位允许 id、description、text 或 description_prefix。container 限定祖先，has 要求包含指定后代，引用不含 container 或 has 的基础选择器。selected 读取唯一目标的选中态。lower_half 使用目标中心相对应用窗口中线的位置。same_label 比较独立标签与 compare_to 容器内唯一匹配的完整文本。标题截断或不能独立关联时待定。
+
+模型观察时，`device_ui_tree(offset=0)` 开始一次新快照，其后的分页复用同一份 XML 和记录编号，避免动态列表导致序号错位。切换角色、阶段或发送手势后不能沿用旧快照。Runtime 每次操作与断言仍从设备取证。
+
+当需要导航时，Writer 写入导航步骤，SA 获批后从已授权的普通入口到达场景。普通动态程序以 `tap_element` 起步时，驱动最多等待 30 秒确认页面和唯一目标，等待只读，无需改写程序或多发手势。只有进入场景后的 `read_visibility` 才能作为 `appeared` 的基准。对同一目标使用最近一次读取，其后必须恰有一次触发动作，其余步骤只读。Reviewer 核对准备操作是否必要、是否绕过被测行为。首次触发前就已在目标页时无需导航。
+
+已核验的 Android 设备明确返回 `could not get idle state` 时，SA 用本机 JDK、Android SDK 与 D8 临时构建随包的只读 UIAutomator 测试类，读取当前窗口后清理本次临时文件。缺少工具链或采集失败时不得猜测坐标。此兼容路径依赖设备支持 `uiautomator runtest`。
 
 设备占用由仓库方案决定。整批规则预检通过后才能执行首个动作。
 
@@ -252,7 +226,7 @@ assert "tap_outside" in dialog.kind.actions
 | `action` | `target` 示例 | 动作与前提 |
 | --- | --- | --- |
 | `tap_element` | `chapter_entry` | 定位唯一且可点击的控件，取安全点击点并调用 tap。 |
-| `wait_until_visible` | `chapter_dialog` | 在时限内反复读取可见性。确认可见后继续，等待期间不点击。 |
+| `wait_until_visible` | `chapter_dialog` | 在时限内反复读取可见性。普通动态目标使用 30 秒等待窗口，仍受单项 90 秒总时限限制。确认可见后继续，等待期间不点击。 |
 | `tap_outside` | `chapter_dialog` | 重新确认弹窗可见，找安全的外部空白点，轻点一次。 |
 | `swipe_down` | `chapter_dialog` | 确认可拖动区域，避开内部列表，向下滑动一次。 |
 | `press_back` | `chapter_dialog` | 确认弹窗位于前台且没有软键盘拦截，再执行一次系统返回。 |
@@ -262,7 +236,9 @@ assert "tap_outside" in dialog.kind.actions
 
 **行为与断言分开**　行为清单列出可用能力，具体执行哪些由 `steps` 决定。`expect` 独立声明要核对的结果。仅当验收条件明确需要前后对比时，才在请求中安排相应采集步骤，并由已授权的读取函数使用本次记录。
 
-**权限**。模型只能调用 `test_read`、`artifact_read` 和 `vac_capability_read`。后者以 `id="index"` 获取当前可用能力，再按标识读取 `sa/vac/actions/` 或 `sa/vac/assertions/` 中的单项说明。只接受允许列表中的标识。草稿阶段的 `prepare_criteria` 返回同一份 `sa/vac/capabilities.md` 的平台索引。设备指令由驱动执行。`vac_device` 仅作为历史兼容的证据来源标记。
+**权限**。除前文的只读源码检索和设备观察，角色还可以用 `artifact_read` 按编号读取本次执行证据，用 `vac_capability_read` 配合 `id="index"` 获取当前可用能力，再按标识读取 `sa/vac/actions/` 或 `sa/vac/assertions/` 的单项说明。草稿阶段的 `prepare_criteria` 返回同一份 `sa/vac/capabilities.md` 的平台索引。设备指令由驱动执行。`vac_device` 仅作为历史兼容的证据来源标记。
+
+**运行环境**。Writer 和 Reviewer 的每个 Codex 回合限时 900 秒。只读源码快照仅在本次独占 Docker 容器的临时盘内复用。已核验的设备在 `uiautomator dump` 明确返回 `could not get idle state` 时，SA 使用本机 JDK、Android SDK 和 D8 构建自带的 `Hierarchy.java`，在设备临时目录读取动态窗口并清理临时文件。此过程只重试读取，不重复操作。缺少采集条件不能判定通过。
 
 </details>
 
@@ -339,17 +315,18 @@ SA 从存储复核本次全部报告，AC-2 失败时停止推进。未接受任
 <summary>Test · 规则生成与独立执行</summary>
 
 ```python
-with readonly_session(test_read, artifact_read, vac_capability_read) as ai:
-    payload = ai.generate(step_input)  # 一次返回整批 checks
-output = tools.run_rules(payload)     # 此时会话已关闭
-
-# run_rules 内部
-rules = bind_rules(payload, step, criteria)
-if not rules:
-    return record_gap(payload["reason"])
-checks = [prepare_vac(run, *rule) for rule in rules]
-reports = [execute() for execute in checks]
-return build_result(reports, criteria)
+reviewer.analyze(criteria)
+feedback = ""
+for revision in range(3):
+    program = writer.write(criteria, feedback)
+    digest = sha256(encode(program))
+    checks = tools.prepare_rules(program)
+    decision = reviewer.review(program, digest)
+    if decision.approves(digest) and checks:
+        reports = [execute() for execute in checks]
+        return audit(reviewer, reports)
+    feedback = decision.reason
+return record_gap(feedback)
 ```
 
 </details>
@@ -535,7 +512,7 @@ SA 统一生成结论并关联本次报告，不能只选择成功记录。历�
 | --- | --- |
 | [规则入口](../../../../sa/verification/vac_rules.py) | 绑定平台能力与控件，汇总判定 |
 | [角色与结果协议](../../../../sa/verification/protocol.py) | `validate` 校验举证类型，VaC 测试通过须引用本次 VaC 报告 |
-| [节点执行](../../../../sa/verification/engine.py) | `_run_agent` 只生成规则，关闭后由 `TestTools.run_rules` 独立执行 |
+| [节点执行](../../../../sa/verification/vac_review.py) | `VaCReview.run` 编排两名独立 Worker，SA 只执行审查通过的程序 |
 | [证据存储](../../../../sa/db/verification_dao.py) | 复用 `artifact` 留存依据，`accept` 在保存节点结果和推进前完成核对，区分工具调用成功与业务断言通过 |
 
 ## 实施后应验证

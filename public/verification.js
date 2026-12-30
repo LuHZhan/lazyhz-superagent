@@ -1,3 +1,4 @@
+import {knowledgeEditor, knowledgeLabel, specLabel} from './verification-knowledge.js';
 import {devicePreparation, evidenceView} from './verification-evidence.js';
 
 export function withDefaultPlans(choices, selected) {
@@ -418,6 +419,31 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     }catch(e){notify(e.message);}
     finally{busy=false;render();}
   }
+  const knowledge = knowledgeEditor($, async (body,domainsOnly=false)=>{
+    $('openKnowledge').disabled=true;
+    $('openKnowledge').textContent='正在构建…';
+    try {
+      if(domainsOnly) {
+        await act('verification/ontology/domains',body,updated=>{
+          const versions=updated.knowledge.domainVersions;
+          notify('公共领域已就绪 · '+body.domains.map(name=>name+' v'+versions[name]).join('、'));
+        });
+        return;
+      }
+      await act('verification/ontology',body,updated=>{
+        const value=updated.knowledge.repositories[body.repository_id];
+        notify(body.repository_id+' 项目知识已发布 · '+knowledgeLabel(value));
+      });
+    } finally {
+      $('openKnowledge').disabled=false;
+      $('openKnowledge').textContent='项目知识';
+    }
+  });
+  $('openKnowledge').onclick=()=>{
+    if(!readOnly()) knowledge.openKnowledge(data.knowledge);
+  };
+  const specSteps=()=>data.steps.filter(s=>s.ontology && s.repository_id);
+  const specText=item=>item.vac?'<span class="vac-spec-text">'+escapeText(specLabel(item.vac))+'</span>':'';
   function configButton(repo,planId='',hasChanges){
     const button=document.createElement('button');
     button.type='button';
@@ -594,10 +620,15 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       const preview=await api(path()+'verification/preview');
       if(id!==task().id || preview.planRevision!==versions.planRevision || data.revision!==versions.revision)
         throw Error('任务或计划已变化，请刷新后重试');
+      for(const step of specSteps()){
+        if(!preview.knowledgeVersions?.[step.repository_id]) throw Error('请先在「项目知识」中初始化 '+step.repository_id);
+        if(!data.criteria.some(c=>c.vac?.step_id===step.id)) throw Error('请编辑验收清单，为 '+step.name+' 添加 VaC 规格');
+      }
       const sections=data.selections.map(({repository_id:key,supplement},i)=>{
         const steps=data.steps.filter(s=>s.repository_id===key);
         return `<section class="repo-choice"><strong>${i+1}. ${escapeText(key)} · ${escapeText(steps[0].plan_name)}</strong>
           <p><code>${escapeText(preview.commits[key])}</code></p>
+          ${preview.knowledgeVersions?.[key]?'<p>项目知识 · v'+escapeText(String(preview.knowledgeVersions[key]))+'</p>':''}
           <p>${steps.map(s=>escapeText(s.name)+(s.role==='real_test' && !s.name.includes('VaC')?' (VaC)':'')).join(' → ')}</p>
           ${supplement?'<p class="sub plan-note">本次补充 · '+escapeText(supplement)+'</p>':''}</section>`;
       });
@@ -606,11 +637,11 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       if(data.selections.length+preview.skipped.length>1){
         sections.push('<p class="sub">各仓库共用下方清单。只测试部分仓库时，仍需覆盖全部验收项。</p>');
       }
-      sections.push('<strong>固定验收条件</strong>'+data.criteria.map(c=>'<p>'+escapeText(c.id+' · '+c.description)+'</p>').join(''));
+      sections.push('<strong>固定验收条件</strong>'+data.criteria.map(c=>'<p>'+escapeText(c.id+' · '+c.description)+specText(c)+'</p>').join(''));
       $('reviewRows').innerHTML=sections.join('');
       $('confirmStart').onclick=()=>{
         $('startReview').close();
-        if(id===task().id) act('verification/start',{...versions,commits:preview.commits});
+        if(id===task().id) act('verification/start',{...versions,commits:preview.commits,knowledgeVersions:preview.knowledgeVersions});
       };
       $('startReview').showModal();
     }catch(e){ notify(e.message); }
@@ -622,6 +653,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     const index=Math.max(0,Math.min(target,stages.length-1));
     const groups=stages.filter(s=>s.repository_id && s.role==='coding_test');
     const legacyDevice=!historyId && stages.some(needsRepo);
+    $('openKnowledge').hidden=!!historyId || data.locked || !Object.keys(data.knowledge?.repositories || {}).length;
     $('choosePlans').hidden=readOnly() || !stages.length || (!data.choices.length && !data.selections.length);
     $('choosePlans').classList.toggle('primary',legacyDevice);
     $('choosePlans').textContent=groups.length?'重新选择方案':'选择测试方案';
@@ -632,6 +664,16 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     const scope=pendingPlans();
     const notices=$('planNotices');
     notices.replaceChildren();
+    if(!historyId && !data.locked){
+      for(const step of specSteps()){
+        const entry=data.knowledge?.repositories[step.repository_id];
+        if(!entry?.error && entry?.version && (draft||data.criteria).some(c=>c.vac?.step_id===step.id)) continue;
+        const row=document.createElement('div');
+        row.textContent=step.name+' · '+(entry?.error || (entry?.version
+          ?'请在验收清单中设置 VaC 规格':'请先在「项目知识」中初始化 '+step.repository_id));
+        notices.append(row);
+      }
+    }
     for(const {id,repo,plan,problem} of scope.rows){
       if(!problem && !plan?.busyDevices.length) continue;
       if(!r && plan?.problemNode){
@@ -738,13 +780,15 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       <p>${escapeText(step.prompt || '由人工核对验收条件并提交依据，不调用模型。')}</p>`;
     const full=source.prompts[step.id];
     const builder=source.builderPrompts?.[step.id];
+    const reviewer=source.reviewPrompts?.[step.id];
     const skill='skill' in step ? `<div class="info-row"><span>项目 Skill</span>${escapeText(step.skill || (step.role==='real_test'?'使用 SA 内置能力':'待选择'))}</div>` : '';
     const extra=step.prompt ? `<div class="info-row"><span>补充 Prompt</span><p>${escapeText(step.prompt)}</p></div>` : '';
     return `${step.problem?'<p class="plan-warning">'+escapeText(step.problem)+'</p>':''}<details class="node-prompt">
       <summary class="info-title">${icon('code')}节点 Prompt<span class="sub">${source===data?'预览':'启动时'}</span>
         <span class="push"><span>展开全文</span><span>收起全文</span>${icon('arrow')}</span></summary>
       ${builder?`<h4>本体建模</h4><pre>${escapeText(builder)}</pre><h4>编写测试规则</h4>`:''}
-      <pre>${escapeText(full)}</pre>
+      ${reviewer?'<h4>Writer · 编写程序</h4>':''}<pre>${escapeText(full)}</pre>
+      ${reviewer?`<h4>Reviewer · 执行前审查与异常诊断</h4><pre>${escapeText(reviewer)}</pre>`:''}
     </details>
     <div class="prompt-preview"><p>${escapeText(full.split('\n',1)[0])}</p>${skill}${step.service?`<div class="info-row"><span>测试环境</span><p>${escapeText(step.service)} → ${escapeText(step.device)} · ${escapeText(step.package)}<br>预装 Dev Client · 核对受测版本后执行</p></div>`:''}${extra}</div>`;
   }
@@ -804,7 +848,8 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       vac:tab==='vac'?evidence.panel(a,focusedCheck?.id):'',
       info:`${nodePrompt(step,r || data)}${step.kind==='code'?testPaths(r || data,step):''}
         ${files.filter(f=>f.attempt_id===a?.id && f.kind==='device_session').map(link).join('　')}
-        ${files.filter(f=>f.attempt_id===a?.id && f.kind==='ontology_build')
+        ${evidence.reviewHistory()}
+        ${files.filter(f=>f.attempt_id===a?.id && ['ontology_build','ontology_snapshot'].includes(f.kind))
           .map(f=>`<p>${link(f)}　${escapeText(f.summary||'')}</p>`).join('')}
         ${a?.error||o?.description?`<p class="node-result">${escapeText(a?.error||o.description)}</p>`:''}${proof}
         ${o?.uncertainty?`<p>待定原因　${escapeText(o.uncertainty.reason)}<br>继续条件　${escapeText(o.uncertainty.resume_condition)}</p>`:''}
@@ -853,7 +898,8 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       $('draftList').innerHTML=draft.map((c,i)=>`<div class="draft-row"><code>${c.id||'+'}</code>
         <textarea aria-label="验收条件 ${i+1}" rows="2" maxlength="2000">${escapeText(c.description)}</textarea>
         <button class="del" data-remove="${i}" aria-label="删除验收项">${icon('trash')}</button>
-        ${guidanceView(c)}</div>`).join('');
+        ${guidanceView(c)}
+        ${specSteps().length || c.vac?`<div class="vac-spec"><button type="button" class="btn" data-spec="${i}">${c.vac?'编辑':'设置'} VaC 规格</button>${specText(c)}</div>`:''}</div>`).join('');
       return;
     }
     if(manual && manualAttempt!==current.id){
@@ -876,11 +922,11 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       const s=item?.tone || (current?.covered_ac.includes(c.id)?shade(current.result):'idle');
       const title=`<span class="${s}">${icon(s)}</span><code>${escapeText(c.id)}</code> ${escapeText(c.description)}`;
       if(real) return `<div class="check"><button type="button" class="ac-focus" data-criterion="${escapeText(c.id)}"
-        aria-pressed="${focusedCheck?.id===c.id}">${title}</button>${guidanceView(c)}${item?.body||'<p>暂无核验记录</p>'}</div>`;
+        aria-pressed="${focusedCheck?.id===c.id}">${title}</button>${specText(c)}${guidanceView(c)}${item?.body||'<p>暂无核验记录</p>'}</div>`;
       const observed=current?.output?.evidence.find(e=>e.criterion_id===c.id)?.observed;
       const note=observed || (current?.output?.uncovered.includes(c.id)?'本节点未覆盖':'');
       return `<div class="check"><label>${manual?`<input type="checkbox" value="${escapeText(c.id)}" ${manualIds.has(c.id)?'checked':''}>`:''}
-        ${title}</label>${guidanceView(c)}${note?`<p>${escapeText(note)}</p>`:''}</div>`;
+        ${title}</label>${specText(c)}${guidanceView(c)}${note?`<p>${escapeText(note)}</p>`:''}</div>`;
     }).join('');
   }
 
@@ -1028,6 +1074,16 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     item.description=e.target.value;
   };
   $('draftList').onclick=e=>{
+    const edit=e.target.closest('[data-spec]');
+    if(edit && !readOnly()){
+      const item=draft[Number(edit.dataset.spec)];
+      knowledge.editSpec(item,specSteps(),data.knowledge,value=>{
+        if(value) item.vac=value;
+        else delete item.vac;
+        renderCriteria();
+      });
+      return;
+    }
     const button=e.target.closest('[data-remove]');
     if(button){draft.splice(+button.dataset.remove,1);renderCriteria();}
   };

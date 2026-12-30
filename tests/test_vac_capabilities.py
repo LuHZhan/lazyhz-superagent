@@ -20,9 +20,10 @@ class CapabilityTests(unittest.TestCase):
         """索引、文件与驱动公开的内置能力逐个对应，示例可解析。"""
         catalog = read_capability("index")
         keys = re.findall(r"^- `(\w+)`", catalog, flags=re.MULTILINE)
-        expected = BUILTIN_ACTIONS + ["visible", "position_unchanged"]
+        assertions = ["visible", "position_unchanged", "selected", "lower_half", "same_label", "appeared"]
+        expected = BUILTIN_ACTIONS + assertions
         self.assertCountEqual(keys, expected)
-        for folder, names in [("actions", BUILTIN_ACTIONS), ("assertions", ["visible", "position_unchanged"])]:
+        for folder, names in [("actions", BUILTIN_ACTIONS), ("assertions", assertions)]:
             self.assertCountEqual([path.stem for path in (CAPABILITIES / folder).glob("*.md")], names)
             for name in names:
                 content = read_capability(name)

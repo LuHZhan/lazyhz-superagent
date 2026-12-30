@@ -485,7 +485,7 @@ class _StdioSession:
 class CodexWorkerRuntime:
     def __init__(self, binary: str, home: Path, workspace: Path, tools: WorkerTools | None = None,
                  *, auth: "SiwcAuth | None" = None, model: str | None = None,
-                 trace=None, rollout_root: Path | None = None):
+                 reasoning_effort: str | None = None, trace=None, rollout_root: Path | None = None):
         self.binary = str(binary)
         self.home = Path(home).resolve()
         self.workspace = Path(workspace).resolve()
@@ -503,6 +503,8 @@ class CodexWorkerRuntime:
         self.tools = tools
         self.auth = auth
         self.model = model
+        effort = (reasoning_effort or "").strip()
+        self._turn_options = {"effort": effort} if effort else {}
         self.provider = "openai_chatgpt_plan" if auth is not None else "openai"
         self._blocked_reason: str | None = None
         self.trace = None
@@ -670,7 +672,7 @@ class CodexWorkerRuntime:
         # 此 V8 宿主仅编排已注册工具；不开放内置 shell、文件或网络工具。
         args.extend(("--enable" if self.tools is not None and not permission_only else "--disable", "code_mode_host"))
         if permission_only:
-            # 权限解释不加载当前项目或上级目录的 AGENTS.md，避免材料进入授权上下文。
+            # 权限解释和公共领域建模均不应加载工作区指令或其他项目记忆。
             args.extend(("-c", "project_doc_max_bytes=0", "-c",
                          "memories={use_memories=false,generate_memories=false,dedicated_tools=false}"))
         return args
@@ -830,6 +832,7 @@ class CodexWorkerRuntime:
                         "threadId": thread_id,
                         "input": [{"type": "text", "text": json.dumps(context, ensure_ascii=False), "text_elements": []}],
                         "outputSchema": permission_schema(context),
+                        **self._turn_options,
                     })
                     turn_id = started["turn"]["id"]
                     if not isinstance(turn_id, str) or not turn_id:
@@ -899,7 +902,9 @@ class CodexWorkerRuntime:
             }
         if task.get("verificationPrompt"):
             instructions = task["verificationPrompt"]
-        async with self._connection() as rpc:
+        build = task.get("ontologyBuild")
+        connection = self._connection(permission_only=True) if build == "domain" else self._connection()
+        async with connection as rpc:
             self._bind_trace(rpc, task)
             if session_id:
                 self._account_binding(task, session_id, rpc.account)
@@ -952,8 +957,11 @@ class CodexWorkerRuntime:
             if rpc.check_auth is not None:
                 await asyncio.to_thread(rpc.check_auth)
             try:
-                async with asyncio.timeout(300):
-                    started = await rpc.rpc("turn/start", {"threadId": thread_id, "input": inputs, "outputSchema": schema})
+                # 项目构建在同一回合内完成多次只读源码检索与整图输出。
+                async with asyncio.timeout(900 if build == "project" or task.get("vacRole") else 300):
+                    started = await rpc.rpc("turn/start", {
+                        "threadId": thread_id, "input": inputs, "outputSchema": schema, **self._turn_options,
+                    })
                     turn_id = started["turn"]["id"]
                     if not isinstance(turn_id, str) or not turn_id:
                         raise ValueError("缺少 Codex Turn ID")

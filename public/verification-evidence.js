@@ -1,12 +1,19 @@
+import {triggerLabel} from './verification-knowledge.js';
 // 只使用当前尝试的持久化记录。设备工具按调用串行留证，异常中断时可能没有报告。
 const observe = new Set(['device_screenshot','device_ui_tree','device_logs']);
 const names = {
-  ontology_build:'项目本体与证据缺口',
+  review_criteria:'Reviewer 独立检查点', review_draft:'Writer 测试程序', review_decision:'Reviewer 审查意见',
+  review_preflight:'SA 预检错误', review_evidence:'Reviewer 证据复核',
+  review_diagnosis:'Reviewer 诊断意见（不改变机器判定）',
+  review_proposal:'Writer 修订建议（未审查、未执行）',
+  ontology_build:'项目本体与证据缺口', ontology_snapshot:'项目知识版本与验收范围',
   device_session:'设备版本回执', device_screenshot:'截图', device_ui_tree:'界面树', device_logs:'设备日志',
   vac_request:'核验请求', vac_report:'VaC 报告', vac_step:'动作结果', vac_receipt:'设备回执',
   rule_gap:'规则生成说明', vac_error:'执行异常', vac_source:'原始界面树', vac_focus:'焦点检查', coding_patch:'开发改动',
 };
 const actions = {
+  tap:'点击', swipe:'滑动', back:'返回键', find:'定位', bounds:'读取边界',
+  wait_until:'等待可见', require:'确认可见', visible:'读取可见性',
   find_element:'查找元素', read_visibility:'读取可见性', tap_element:'点击元素',
   wait_until_visible:'等待元素出现', tap_outside:'点击外部', open_dialog:'打开弹层',
   check_visibility:'检查可见性', swipe_down:'向下滑动', press_back:'返回',
@@ -84,7 +91,7 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
   const tone=status=>status==='observation'?'idle':shade(status);
   const value=v=>v===null || v===undefined?'未知':esc(JSON.stringify(v));
   const buttons=[...$('vacViewer').querySelectorAll('[data-view]')];
-  let calls=[], criteria=[], current, piece, attempt;
+  let calls=[], criteria=[], reviews=[], current, piece, attempt;
   function link(f,original=false){
     const href=path()+'verification/artifacts/'+encodeURIComponent(f.id);
     const label=original?'打开原文件 ↗':esc(fileTitle(f))+' · '+esc(f.id.slice(0,8));
@@ -184,6 +191,17 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
       const pre=document.createElement('pre');
       if(file.mime_type.startsWith('application/json')){
         const data=await response.json();
+        if(file.kind==='ontology_snapshot'){
+          box.innerHTML='<h3>项目知识 v'+esc(data.version)+'</h3>'+
+            Object.entries(data.dependencies).map(([key,n])=>'<p>'+esc(key)+' · 本体 v'+esc(n)+
+              (data.frameworks?.[key]?' · 项目声明 '+esc(data.frameworks[key]):'')+'</p>').join('')+
+            Object.values(data.resolved).map(record=>{
+              const sources=Object.values(record.evidence).filter(e=>e.path).map(e=>esc(e.path)+' L'+esc(e.line));
+              return '<p><b>'+esc(record.id)+'</b> · '+esc(record.term.definition)+'<br>'+sources.join('、')+'</p>';
+            }).join('')+
+            Object.entries(data.gaps).map(([key,reason])=>'<p>'+esc(key)+' · '+esc(reason)+'</p>').join('')+json(data);
+          return;
+        }
         if(file.kind==='ontology_build'){
           box.innerHTML=ontologyDetails(data);
           return;
@@ -199,24 +217,44 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
   function update(a,files,items){
     attempt=a;
     criteria=items;
+    reviews=a?files.filter(f=>f.attempt_id===a.id && f.kind.startsWith('review_')):[];
     calls=collectChecks(a,files);
     if(!current) return;
     const next=calls.find(c=>c.id===current.id);
     if(!next) $('vacViewer').close();
     else if(next.status!==current.status || next.records.length!==current.records.length) open(current.id,piece);
   }
+  function reviewHistory(){
+    if(!reviews.length) return '';
+    const decisions={execute:'批准执行',changes_requested:'退回修改',confirm:'认可原判',test_defect:'测试缺陷',
+      product_defect:'产品差异',inconclusive:'证据不足',unavailable:'诊断未完成'};
+    const entries=reviews.map(f=>{
+      const d=f.damaged?null:f.detail;
+      const detail=d?.points ? Object.entries(d.points).map(([k,v])=>k+' · '+v.join(' / ')).join('\n')
+        : d?.program ? JSON.stringify(d.program,null,2) : d?.reason;
+      const status=[d?.revision?'第 '+d.revision+' 版':'',decisions[d?.decision],d?.digest?.slice(0,10)].filter(Boolean);
+      const session=d?.session?'会话 '+d.session.slice(-8):'';
+      return `<details><summary>${esc(fileTitle(f))}　${esc(status.join(' · '))}</summary>
+        <p class="sub">${esc(session)}　${link(f)}</p>
+        <pre>${esc(f.damaged?'记录摘要不匹配':detail||'记录不可用')}</pre></details>`;
+    });
+    return `<section class="vac-card vac-reviews"><strong>本次程序与独立审查</strong>
+      <p class="sub">Runtime 执行已审程序并独立判定。通过后直接提交结果，失败或证据不足时另附诊断意见。</p>
+      ${entries.join('')}</section>`;
+  }
   function panel(a, criterionId){
+    const review=reviewHistory();
     if(criterionId){
       const matches=calls.filter(c=>c.criterion===criterionId);
       const heading=`<div class="vac-filter"><strong>${esc(criterionId)}</strong>
         <button type="button" data-all-checks>查看全部核验记录</button></div>`;
-      return heading+(matches.length?cards(matches):'<p class="empty">此项暂无核验记录</p>');
+      return heading+(matches.length?cards(matches):'<p class="empty">此项暂无核验记录</p>')+review;
     }
     if(!calls.length){
       const msg=a?.error || a?.output?.uncertainty?.reason || (a?.status==='running'?'正在准备 VaC 规则':'本次尝试还没有核验记录');
-      return '<p class="empty">'+esc(msg)+'</p>';
+      return review+'<p class="empty">'+esc(msg)+'</p>';
     }
-    return cards(calls);
+    return review+cards(calls);
   }
   function cards(records){
     return records.map(c=>{
@@ -225,7 +263,7 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
         <div class="vac-head"><code>${esc(c.criterion||'—')}</code><strong>${esc(title||'核验记录')}</strong>
         <span class="badge ${tone(c.status)}">${esc(label(c.status))}</span></div>
         ${c.request?.ontology?`<p class="sub">项目本体　${esc(c.request.ontology.screen)} · v${esc(c.request.ontology.version)}
-          · ${esc(c.request.ontology.target)}${c.request.ontology.trigger?' · '+esc(c.request.ontology.trigger):''}</p>`:''}
+          · ${esc(c.request.ontology.target)}${c.request.ontology.trigger?' · '+esc(triggerLabel(c.request.ontology.trigger)):''}</p>`:''}
         ${steps(c)}${verdict(c)}
         <div class="vac-links">${c.request?`<button data-call="${esc(c.id)}" data-part="request">核验请求</button>`:''}
         ${c.report?`<button data-call="${esc(c.id)}" data-part="report">核验报告</button>`:''}
@@ -242,5 +280,5 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
     return {status:c.status, tone:tone(c.status), body:`<button class="vac-check" data-call="${esc(c.id)}">
       ${esc(label(c.status))}${title?' · '+esc(title):''}　›</button>`};
   }
-  return {update, panel, criterion, link:f=>link(f), open, preview};
+  return {update, panel, criterion, link:f=>link(f), open, preview, reviewHistory};
 }

@@ -61,6 +61,7 @@ def auth_mode(env) -> str:
 def runtime_settings(env, project_root: Path) -> dict[str, str]:
     """Read only documented keys; OAuth credentials never come from project env files."""
     names = ("SA_CODEX_BIN", "SA_CODEX_HOME", "SA_CODEX_AUTH_MODE", "SA_CODEX_MODEL",
+             "SA_CODEX_REASONING_EFFORT",
              "SA_TRACE_ENABLED", "SA_CODEX_ROLLOUT_TRACE", "DEEPSEEK_API_KEY", "SA_DEEPSEEK_MODEL",
              "SA_WORKSPACE_EXECUTION", "SA_DOCKER_BIN", "SA_WORKTREE_ENABLED")
     settings = dict(env)
@@ -111,6 +112,7 @@ class Application:
                            in ("1", "true", "yes"))
                 return CodexWorkerRuntime(str(binary), home, directory / "worker" / key, tools,
                     auth=self.auth, model=env.get("SA_CODEX_MODEL") or None, trace=self.trace,
+                    reasoning_effort=env.get("SA_CODEX_REASONING_EFFORT"),
                     rollout_root=directory.resolve() / "trace" / "codex-rollouts" / key if rollout else None)
         else:
             raise ValueError("SA_MODE 可选 demo、worker 或 live")

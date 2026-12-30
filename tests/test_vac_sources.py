@@ -9,7 +9,12 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from sa.execution.docker import DockerExecutor, WorkspaceMount
-from sa.execution.source_search import MAX_MATCHES, search_source, source_digests
+from sa.execution.source_search import (
+    MAX_MATCHES,
+    search_source,
+    source_context,
+    source_digests,
+)
 
 
 class SourceSearchTests(unittest.TestCase):
@@ -78,6 +83,19 @@ class SourceSearchTests(unittest.TestCase):
         with patch("sa.execution.source_search.MAX_FILE_BYTES", 4):
             self.assertEqual(search_source(self.root, "testID", "")["matches"], [])
 
+    def test_context_window(self) -> None:
+        """相邻行独立编号，窗口有界，文件摘要变化或路径越界时拒读。"""
+        self.source.write_text("\n".join(f"event{i};" for i in range(50)), encoding="utf8")
+        hit = search_source(self.root, "event24;", "")["matches"][0]
+        anchor = {k: hit[k] for k in ("path", "line", "sha256")}
+        window = source_context(self.root, anchor)
+        self.assertTrue(window["truncated"])
+        self.assertEqual([m["line"] for m in window["matches"]], list(range(13, 38)))
+        self.assertEqual(window["matches"][13]["excerpt"], "event25;")
+        self.assertEqual(source_context(self.root, {**anchor, "path": "../章节.tsx"})["matches"], [])
+        self.source.write_text("changed", encoding="utf8")
+        self.assertEqual(source_context(self.root, anchor)["matches"], [])
+
     def test_container_protocol(self) -> None:
         """用隔离解释器执行实际容器脚本，确认查询只走标准输入，项目模块不被加载。"""
         (self.root / "json.py").write_text("raise RuntimeError('project module')", encoding="utf8")
@@ -120,6 +138,9 @@ class SourceSearchTests(unittest.TestCase):
         self.assertEqual(self.executor.source_digests(*args, ["章节.tsx"]),
                          {"章节.tsx": result["matches"][0]["sha256"]})
         self.assertEqual(self.executor.search_source(*args, '$(echo "x")', "")["matches"], [])
+        anchor = {k: result["matches"][0][k] for k in ("path", "line", "sha256")}
+        window = self.executor.source_context(*args, anchor)
+        self.assertEqual([m["line"] for m in window["matches"]], [1, 2])
         self.assertEqual(len(set(programs)), 1)
 
     def test_mount_permissions(self) -> None:
@@ -131,6 +152,8 @@ class SourceSearchTests(unittest.TestCase):
                 self.executor.search_source("attempt", "default", mounts, "app", "testID", "")
             with self.subTest(mounts=mounts), self.assertRaises(ValueError):
                 self.executor.source_digests("attempt", "default", mounts, "app", ["章节.tsx"])
+            with self.subTest(mounts=mounts), self.assertRaises(ValueError):
+                self.executor.source_context("attempt", "default", mounts, "app", {})
         for query in ["", " " * 3, "line\nbreak", "a" * 161]:
             with self.subTest(query=query), self.assertRaises(ValueError):
                 self.executor.search_source("attempt", "default", self.mounts, "app", query, "")

@@ -43,6 +43,6 @@ packages = [
 package-dir = {"sa.web_assets" = "public"}
 
 [tool.setuptools.package-data]
-"sa.vac" = ["capabilities.md", "actions/*.md", "assertions/*.md"]
+"sa.vac" = ["capabilities.md", "actions/*.md", "assertions/*.md", "android/*.java"]
 "sa.verification" = ["prompts/*.md", "skills/*/SKILL.md"]
 "sa.web_assets" = ["*.html", "*.css", "*.js", "architecture.png", "favicon.svg"]

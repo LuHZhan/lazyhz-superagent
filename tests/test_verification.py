@@ -22,7 +22,7 @@ from sa.tasks.scheduler import Scheduler
 from sa.tasks.service import TaskService
 from sa.tasks.workspace_tools import WorkspaceTools
 from sa.tasks.workspaces import _config_identity
-from sa.verification import mumu
+from sa.verification import mumu, vac_replay
 from sa.verification.engine import Verification
 from sa.verification.protocol import encode, plan, validate
 from sa.verification.tools import Device, TestTools
@@ -238,9 +238,39 @@ class VerificationTests(unittest.TestCase):
         """
         def turn(task, text, session, record):
             record(session or identity.worker_id, "turn")
+            if task.get("vacRole") == "reviewer":
+                context = json.loads(text)
+                phase = context["phase"]
+                if phase == "criteria":
+                    self.assertIsNone(session)
+                    self.reviewer_definitions = tools.definitions(task)
+                    self.assertEqual(set(context), {"phase", "acceptance_criteria"})
+                    return WorkerOutput("result", encode({"points": {
+                        item["id"]: [item["description"]] for item in context["acceptance_criteria"]
+                    }}))
+                self.assertEqual(session, identity.worker_id)
+                if phase == "diagnosis":
+                    self.assertEqual(tools.definitions(task), self.reviewer_definitions)
+                    with self.assertRaisesRegex(ValueError, "诊断只能"):
+                        tools.call(task, "device_screenshot", {}, "no-live-image")
+                    with self.assertRaisesRegex(ValueError, "诊断只能"):
+                        tools.call(task, "artifact_read", {"id": "other", "offset": 0}, "other-check")
+                    ref = context["reports"][0]["report_id"]
+                    raw = tools.call(task, "artifact_read", {"id": ref, "offset": 0}, "report")
+                    self.assertEqual(json.loads(raw["text"])["report_id"], ref)
+                    self.diagnosed = [r["result"] for r in context["reports"]]
+                    self.assertNotIn("pass", self.diagnosed)
+                    if getattr(self, "diagnosis_error", None):
+                        raise self.diagnosis_error
+                decision = "inconclusive" if phase == "diagnosis" else (
+                    "execute" if context["program"]["checks"] else "inconclusive")
+                if getattr(self, "decisions", None):
+                    decision = self.decisions.pop(0)
+                return WorkerOutput("result", encode({"decision": decision, "reason": "核对验收点",
+                                                     "digest": getattr(self, "digest", context["digest"])}))
             if not tools:
                 return WorkerOutput("result", "保留末尾失败信息" if "END-OF-REPORT" in text else "")
-            if session:
+            if session and task.get("vacRole") != "writer":
                 return WorkerOutput("result", "bad")
             if "prepare_criteria" in task["verificationPrompt"]:
                 self.assertEqual([t["name"] for t in tools.definitions(task)], ["prepare_criteria"])
@@ -264,8 +294,13 @@ class VerificationTests(unittest.TestCase):
             if context["role"] == "custom" and any(t["name"] == "device_screenshot" for t in tools.definitions(task)):
                 return WorkerOutput("result", encode(self.compare(task, tools)))
             if context["role"] == "real_test":
-                self.assertEqual({d["name"] for d in tools.definitions(task)},
-                                 {"test_read", "artifact_read", "vac_capability_read"})
+                expected = {"test_read", "artifact_read", "vac_capability_read",
+                            "source_search", "source_lines", "source_files"}
+                expected.update(set(tools.host.config.get("tools", ["device_screenshot", "device_ui_tree"]))
+                                & {"device_screenshot", "device_ui_tree"})
+                self.assertEqual({d["name"] for d in tools.definitions(task)}, expected)
+                with self.assertRaisesRegex(ValueError, "未授权"):
+                    tools.call(task, "device_action", {}, "denied")
                 catalog = tools.call(task, "vac_capability_read", {"id": "index"}, "index")["content"]
                 self.assertIn("`visible`", catalog)
                 detail = tools.call(task, "vac_capability_read", {"id": "visible"}, "visible")["content"]
@@ -390,7 +425,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual([s["role"] for s in steps], ["coding_test", "real_test"])
         self.assertEqual(steps[1]["skill"], "")
         self.assertIn("test_write_tool", draft["prompts"]["code-test"])
-        self.assertIn("编写 VaC 规则", draft["prompts"]["real-test"])
+        self.assertIn("VaC Writer", draft["prompts"]["real-test"])
         self.assertNotIn("instructions", steps[0])
         steps[0]["prompt"] = "执行回归"
         self.assertEqual(self.engine.view("task")["steps"][0]["prompt"], "")
@@ -541,12 +576,14 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(self.run_step()["status"], "running")
 
     def test_builtin_vac(self) -> None:
-        """只调用一次模型，模型会话退出后才执行手势。"""
+        """独立审查当前程序，只有审查通过才能执行手势。"""
         self._start_builtin()
         calls = iter(self.client.call.side_effect)
 
         def respond(*args, **kwargs):
-            self.assertFalse(self.engine.active)
+            with self.store.transaction() as db:
+                review = db.execute("SELECT content FROM verification_artifacts WHERE kind='review_decision'").fetchone()
+                self.assertEqual(json.loads(review[0])["decision"], "execute")
             return next(calls)
 
         self.client.call.side_effect = respond
@@ -557,6 +594,151 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(request["bindings"]["package"], "com.example.reader")
         self.assertEqual(request["bindings"]["targets"], self.rules["checks"][0]["targets"])
         self.assertEqual(run["attempts"][-1]["output"]["uncovered"], ["AC-1"])
+        phases = [r["detail"] for r in run["artifacts"] if r["kind"].startswith("review_")]
+        self.assertEqual([r["phase"] for r in phases], ["criteria", "draft", "decision"])
+        self.assertEqual(len({p["session"] for p in phases}), 2)
+        self.assertEqual(phases[0]["session"], phases[-1]["session"])
+        self.assertNotEqual(phases[0]["session"], phases[1]["session"])
+
+    def test_revise_before_execution(self) -> None:
+        """退回首稿后复审，只有最终程序可以执行一次。"""
+        self._start_builtin()
+        self.decisions = ["changes_requested", "execute"]
+        run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        self.assertEqual(self.inputs[-1]["feedback"], "核对验收点")
+        self.assertEqual([f["kind"] for f in run["artifacts"]].count("vac_request"), 1)
+
+    def test_review_binding(self) -> None:
+        """审查摘要不匹配时不操作设备。"""
+        self._start_builtin()
+        self.digest = "other"
+        run = self.run_step()
+        self.assertIn("摘要不一致", run["error"])
+        self.client.call.assert_not_called()
+
+    def test_review_execution_match(self) -> None:
+        """即使执行请求摘要完整，也不能借用其他控件的审查通过记录。"""
+        self._start_builtin()
+        run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        with self.store.transaction() as db:
+            completed = records.get_latest_run(db, "task")
+            step = records.get_latest_attempt(db, completed["id"])
+            output = json.loads(step["output_json"])
+            row = db.execute("SELECT id,content FROM verification_artifacts WHERE kind='vac_request'").fetchone()
+            other = json.loads(row["content"])
+            other["data"]["bindings"]["targets"]["chapter_entry"]["id"] = "unreviewed"
+            changed = encode(other).encode()
+            db.execute("UPDATE verification_artifacts SET content=?,digest=? WHERE id=?",
+                       (changed, hashlib.sha256(changed).hexdigest(), row["id"]))
+            with self.assertRaisesRegex(ValueError, "执行目标与已审程序不一致"):
+                records.check_output(db, completed, step, output)
+
+    def test_review_limit(self) -> None:
+        """连续退回时有界结束，不能推断产品失败。"""
+        self._start_builtin()
+        self.decisions = ["changes_requested"] * 3
+        run = self.run_step()
+        self.assertEqual(run["status"], "inconclusive", run["error"])
+        self.client.call.assert_not_called()
+
+    def test_independent_replay(self) -> None:
+        """同一份批准程序能在无 Worker 时重跑，观测改变必须改变结论。"""
+        self._start_builtin()
+        run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        digest = next(r["detail"]["digest"] for r in run["artifacts"] if r["kind"] == "review_decision")
+        args = self.tools, self.root, "task", run["attempts"][-1]["id"], digest
+        before = run["attempts"][-1]["output"]
+        refs = set(before["artifacts"])
+        with patch.object(self.engine, "worker", side_effect=AssertionError("禁止创建模型会话")):
+            for index, (page, verdict) in enumerate(((CLOSED, "pass"), (CLOSED, "pass"), (OPENED, "fail"))):
+                folder = self.root / f"replay-{index}"
+                self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", page, page, b"png"]
+                result = vac_replay.replay_vac(*args, folder)
+                self.assertEqual(result["result"], verdict)
+                self.assertFalse(set(result["artifacts"]) & refs)
+                refs.update(result["artifacts"])
+                self.assertEqual(hashlib.sha256((folder / "program.json").read_bytes()).hexdigest(), digest)
+                self.assertEqual(json.loads((folder / "result.json").read_text("utf8"))["output"], result)
+        self.assertEqual(self.engine.view("task")["run"]["attempts"][-1]["output"], before)
+
+    def test_replay_guards(self) -> None:
+        """不信任外部摘要、过期验收项或丢失的审批。拒绝时设备不能被触碰。"""
+        self._start_builtin()
+        run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        decision = next(r for r in run["artifacts"] if r["kind"] == "review_decision")
+        digest = decision["detail"]["digest"]
+        args = self.tools, self.root, "task", run["attempts"][-1]["id"]
+        folder = self.root / "forbidden"
+        self.client.call.reset_mock()
+        with patch.object(mumu, "session") as session:
+            with self.assertRaisesRegex(ValueError, "摘要与已审程序不一致"):
+                vac_replay.replay_vac(*args, "0" * 64, folder)
+            with self.store.transaction() as db:
+                db.execute("UPDATE task_acceptance_sets SET revision=revision+1")
+            with self.assertRaisesRegex(ValueError, "清单"):
+                vac_replay.replay_vac(*args, digest, folder)
+            with self.store.transaction() as db:
+                db.execute("UPDATE task_acceptance_sets SET revision=revision-1")
+                db.execute("DELETE FROM verification_artifacts WHERE id=?", (decision["id"],))
+            with self.assertRaisesRegex(ValueError, "审查记录"):
+                vac_replay.replay_vac(*args, digest, folder)
+            session.assert_not_called()
+        self.client.call.assert_not_called()
+        self.assertFalse(folder.exists())
+
+    def test_pass_skips_diagnosis(self) -> None:
+        """程序通过后不再调用模型，额外回复不会改变判定。"""
+        self._start_builtin()
+        self.diagnosis_error = BackendError("不允许调用模型")
+        self.decisions = ["execute", "inconclusive"]
+        run = self.run_step()
+        self.assertEqual(run["status"], "verified", run["error"])
+        self.assertEqual(self.decisions, ["inconclusive"])
+        self.assertFalse(hasattr(self, "diagnosed"))
+        self.assertEqual([f["kind"] for f in run["artifacts"]].count("vac_request"), 1)
+
+    def test_defect_no_replay(self) -> None:
+        """测试缺陷只记为诊断，不能改写失败、重写程序或重新发手势。"""
+        self._start_builtin()
+        self.decisions = ["execute", "test_defect"]
+        self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED]
+        run = self.run_step()
+        self.assertEqual(run["status"], "failed", run["error"])
+        self.assertEqual(self.diagnosed, ["fail"])
+        self.assertEqual(run["attempts"][-1]["result"], "fail")
+        self.assertNotIn("Reviewer", run["attempts"][-1]["output"]["summary"])
+        kinds = [f["kind"] for f in run["artifacts"]]
+        self.assertEqual(kinds.count("vac_request"), 1)
+        self.assertEqual(kinds[-1], "review_diagnosis")
+        self.assertEqual(run["artifacts"][-1]["detail"]["decision"], "test_defect")
+        self.assertEqual(len([i for i in self.inputs if i["role"] == "real_test"]), 1)
+
+    def test_diagnosis_offline(self) -> None:
+        """诊断模型离线仍须保存原始设备失败。"""
+        self._start_builtin()
+        self.diagnosis_error = BackendError("模型不可用")
+        self.client.call.side_effect = [CLOSED, "", OPENED, OPENED, "", OPENED, OPENED]
+        run = self.run_step()
+        self.assertEqual(run["attempts"][-1]["result"], "fail", run["error"])
+        self.assertEqual(run["artifacts"][-1]["detail"]["decision"], "unavailable")
+
+    def test_diagnosis_cannot_pass(self) -> None:
+        """Reviewer 越权返回通过，无权将缺证提升为成功。"""
+        self._start_builtin()
+        self.rules["checks"][0]["request"] = {
+            "steps": [{"action": "find_element", "target": "chapters"}],
+            "expect": CHECK["request"]["expect"],
+        }
+        self.client.call.side_effect = [CLOSED] * 3
+        self.decisions = ["execute", "pass"]
+        run = self.run_step()
+        self.assertEqual(run["status"], "inconclusive", run["error"])
+        self.assertEqual(run["artifacts"][-1]["detail"]["decision"], "unavailable")
+        self.assertEqual(self.diagnosed, ["inconclusive"])
 
     def test_vac_preflight(self) -> None:
         """后续规则越权或伪造判定时，第一条也不能执行。"""
@@ -588,6 +770,8 @@ class VerificationTests(unittest.TestCase):
         self.client.call.side_effect = [CLOSED] * 3
         run = self.run_step()
         self.assertEqual(run["status"], "inconclusive", run["error"])
+        self.assertEqual(self.diagnosed, ["inconclusive"])
+        self.assertEqual(run["artifacts"][-1]["kind"], "review_diagnosis")
 
     def test_vac_mixed_reports(self) -> None:
         """同一批的失败项不能被后面的通过项覆盖。"""
@@ -602,6 +786,7 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(run["attempts"][-1]["result"], "fail")
         self.assertEqual([f["detail"]["result"] for f in run["artifacts"] if f["kind"] == "vac_report"],
                          ["fail", "pass"])
+        self.assertEqual(self.diagnosed, ["fail"])
 
     def test_real_test_handoff(self) -> None:
         """编码测试后由真实节点提交报告，平台复核原始证据再推进。"""
@@ -883,8 +1068,35 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual({p["id"]: p["writable"] for p in run["testPaths"]}, {"app": True, "api": False})
         self.assertEqual({p["id"]: p["patterns"] for p in run["testPaths"]}, {"app": ["tests/**"], "api": []})
 
+    def test_tree_paging(self) -> None:
+        """动态页面翻页只采一帧，刷新、切换角色或审查阶段后各自重新取证。"""
+        self._start_builtin()
+        job = self.engine.claim()
+        config = json.loads(job["plan_snapshot_json"])[job["step_index"]]
+        with self.store.transaction() as db:
+            run, _ = self.engine.bound(db, "task", job["id"], "running")
+        repos = self.engine.verify_version("task", run)
+        tools = TestTools(self.engine, job, repos, config, str(self.root), self.engine.guard, self.client)
+        self.addCleanup(tools.close)
+        xml = CHAPTERS.format("".join(f'<node package="com.example.reader" text="row{i}"/>' for i in range(80)))
+        self.client.call.side_effect = [xml, CLOSED, xml, CLOSED]
+        writer = {"assignmentId": job["id"], "workerId": "writer", "vacPhase": "write"}
+        reviewer = {**writer, "workerId": "reviewer", "vacPhase": "review"}
+        with self.assertRaisesRegex(ValueError, "独立检查点"):
+            tools.call(reviewer | {"vacPhase": "criteria"}, "device_ui_tree", {"offset": 0}, "blind")
+        first = tools.call(writer, "device_ui_tree", {"offset": 0}, "initial")
+        next_page = tools.call(writer, "device_ui_tree", {"offset": 80}, "page")
+        self.assertEqual(first["id"], next_page["id"])
+        self.assertEqual([n["text"] for n in next_page["nodes"]], ["row78", "row79"])
+        self.assertEqual(self.client.call.call_count, 1)
+        refresh = tools.call(writer, "device_ui_tree", {"offset": 0}, "refresh")
+        other = tools.call(reviewer, "device_ui_tree", {"offset": 80}, "independent")
+        last = tools.call(reviewer | {"vacPhase": "evidence"}, "device_ui_tree", {"offset": 80}, "audit")
+        self.assertEqual(len({f["id"] for f in (first, refresh, other, last)}), 4)
+        self.assertEqual([f["total"] for f in (first, refresh, other, last)], [82, 2, 82, 2])
+
     def test_direct_device_actions(self) -> None:
-        """规则生成会话只读代码和材料，自定义 Agent 可按授权观察设备。"""
+        """两种角色均可按授权观察窗口，均不能提交直接手势。"""
         self._start_device()
         job = self.engine.claim()
         config = json.loads(job["plan_snapshot_json"])[job["step_index"]]
@@ -900,7 +1112,7 @@ class VerificationTests(unittest.TestCase):
                 self.addCleanup(tools.close)
                 names = {tool["name"] for tool in tools.definitions(task)}
                 self.assertNotIn("device_action", names)
-                self.assertEqual("device_ui_tree" in names, node["role"] == "custom")
+                self.assertIn("device_ui_tree", names)
                 self.assertNotIn("vac_device", names)
                 with self.assertRaisesRegex(ValueError, "未授权工具"):
                     tools.call(task, "vac_device", CHECK, "direct")

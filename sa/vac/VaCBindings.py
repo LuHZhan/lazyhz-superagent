@@ -35,8 +35,8 @@ def _ensure_valid_target(name: str, spec: dict, targets: dict) -> None:
     Raises:
         ValueError: 控件名、定位标识或关联配置无效。
     """
-    selector_keys = {"id", "description"}
-    link_keys = set(REQUIRED_TARGET_LINKS.values())
+    selector_keys = {"id", "description", "text", "description_prefix"}
+    link_keys = {*REQUIRED_TARGET_LINKS.values(), "compare_to", "has"}
     if (
         not isinstance(name, str)
         or not re.fullmatch(r"[\w.-]{1,100}", name)
@@ -46,7 +46,7 @@ def _ensure_valid_target(name: str, spec: dict, targets: dict) -> None:
         or any(not isinstance(value, str) or not value.strip() for value in spec.values())
         or any(spec[link] not in targets or spec[link] == name for link in spec.keys() & link_keys)
     ):
-        raise ValueError("VaC 目标需要唯一 resource-id 或 content-desc，关联目标须已登记")
+        raise ValueError("VaC 目标需要唯一 resource-id、content-desc、文本或描述前缀，关联目标须已登记")
 
 
 def check_bindings(config: dict, tools: list[str]) -> None:
@@ -85,6 +85,9 @@ def check_bindings(config: dict, tools: list[str]) -> None:
     targets = config["targets"]
     for name, spec in targets.items():
         _ensure_valid_target(name, spec, targets)
+    for spec in targets.values():
+        if "has" in spec and {"container", "has"} & targets[spec["has"]].keys():
+            raise ValueError("has 需要独立的子控件选择器，不能嵌套 has 或 container")
 
     if "region" in config or {"tap", "swipe"} & set(actions):
         region = config.get("region")

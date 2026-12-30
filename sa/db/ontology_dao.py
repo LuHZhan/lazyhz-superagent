@@ -1,91 +1,111 @@
-"""项目本体的不可变页面版本。读写和尝试记录共用调用方的 SQLite 事务。"""
+"""SA 公共知识版本。由调用方持有短事务，项目版本固定领域依赖。"""
 
 import hashlib
 import json
 from sqlite3 import Connection
 
+from ..ontology.semantics import METAMODEL, SemanticSnapshot
 from .store import now
 
 
-def list_versions(db: Connection, scope: str) -> dict[str, int]:
-    """列出当前授权范围内每个页面的最新版本号。
+def get_latest(db: Connection, kind: str, scope: str) -> int | None:
+    """读取指定领域或仓库的最新版本，尚未初始化时返回 None。"""
+    return db.execute(
+        "SELECT MAX(version) FROM ontology_versions WHERE kind=? AND scope=?", (kind, scope),
+    ).fetchone()[0]
+
+
+def read_version(db: Connection, kind: str, scope: str, version: int) -> dict:
+    """核对摘要、归属和元模型，禁止静默换用其他版本。
 
     Args:
-        db: 验证服务提供的数据库连接。
-        scope: 项目、仓库、包和预设共同确定的隔离标识。
+        db: 持有本次读事务的连接。
+        kind: domain 或 project。
+        scope: SA 确定的领域名或仓库隔离键。
+        version: 固定的精确版本。
 
     Returns:
-        按页面名索引的版本号，首次发布从 0 开始。
-    """
-    rows = db.execute(
-        """SELECT screen, MAX(version) AS version FROM verification_ontology_versions
-           WHERE scope=? GROUP BY screen ORDER BY screen""",
-        (scope,),
-    )
-    return {row["screen"]: row["version"] for row in rows}
-
-
-def read_version(db: Connection, scope: str, screen: str, version: int) -> tuple[str, dict]:
-    """读取固定版本并核对摘要，不在读取过程中换到更新的版本。
-
-    Args:
-        db: 验证服务提供的数据库连接。
-        scope: 当前授权范围。
-        screen: 选定的页面标记。
-        version: 本次建模开始时记录的版本号。
-
-    Returns:
-        首次发布该版本的受测提交和页面定义。
+        发布内容和初次发布时的来源提交。
 
     Raises:
-        ValueError: 版本缺失或定义已损坏。
+        ValueError: 版本丢失、损坏或不兼容。
     """
+    if type(version) is not int or version < 1:
+        raise ValueError("无效的知识版本")
     row = db.execute(
-        """SELECT commit_id, definition_json, digest FROM verification_ontology_versions
-           WHERE scope=? AND screen=? AND version=?""",
-        (scope, screen, version),
+        "SELECT content,digest FROM ontology_versions WHERE kind=? AND scope=? AND version=?",
+        (kind, scope, version),
     ).fetchone()
-    if row is None or hashlib.sha256(row["definition_json"].encode()).hexdigest() != row["digest"]:
-        raise ValueError("本体版本不存在或摘要不匹配")
-    return row["commit_id"], json.loads(row["definition_json"])
+    if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
+        raise ValueError("知识版本不存在或摘要不匹配")
+    data = json.loads(row[0])
+    if (data["kind"], data["scope"], data["version"], data["document"]["metamodel"]) != (
+        kind, scope, version, METAMODEL,
+    ):
+        raise ValueError("知识版本归属或元模型不匹配")
+    return data
 
 
-def publish_page(
-    db: Connection, scope: str, page: dict, previous: int | None, commit_id: str, attempt: str,
+def publish_version(
+    db: Connection, kind: str, scope: str, document: dict, previous: int | None, commit: str = "",
 ) -> int:
-    """按建模时看到的基线追加页面，内容相同的并发结果直接复用。
+    """按已读取的基线追加版本，内容完全相同时并发复用。
 
     Args:
-        db: 持有本次发布事务的连接。
-        scope: 当前授权范围。
-        page: 已核验的页面与来源，不含验收条件或运行时取值。
-        previous: 构建开始时的最新版本号，未建模时为 None。
-        commit_id: 本次受测提交。
-        attempt: 发布该版本的节点尝试。
+        db: 持有发布事务的连接。
+        kind: domain 或 project。
+        scope: 领域名或受信隔离键。
+        document: 已核对来源和引用的完整定义。
+        previous: 开始构建时的版本，首次为 None。
+        commit: 项目源码提交，领域无需提交。
 
     Returns:
-        本次选定的不可变版本号。
+        发布或复用的版本号。
 
     Raises:
-        ValueError: 其他尝试已发布不同定义，需要重新核对。
+        ValueError: 基线已改变或旧版本损坏。
     """
-    screen = page["screen"]
-    row = db.execute(
-        """SELECT version FROM verification_ontology_versions
-           WHERE scope=? AND screen=? ORDER BY version DESC LIMIT 1""",
-        (scope, screen),
-    ).fetchone()
-    latest = row["version"] if row else None
-    if latest is not None and read_version(db, scope, screen, latest)[1] == page:
+    latest = get_latest(db, kind, scope)
+    if latest is not None and read_version(db, kind, scope, latest)["document"] == document:
         return latest
-    if latest != previous:
-        raise ValueError(f"页面 {screen} 已发布新版本，请重新核对本体")
-    version = 0 if latest is None else latest + 1
-    content = json.dumps(page, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    if previous != latest:
+        raise ValueError("已发布不同的知识版本，请刷新后重新维护")
+    version = (latest or 0) + 1
+    content = json.dumps(
+        {"kind": kind, "scope": scope, "version": version, "document": document, "commit": commit},
+        sort_keys=True, ensure_ascii=False, allow_nan=False,
+    )
     db.execute(
-        """INSERT INTO verification_ontology_versions
-           (scope, screen, version, commit_id, attempt_id, definition_json, digest, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (scope, screen, version, commit_id, attempt, content, hashlib.sha256(content.encode()).hexdigest(), now()),
+        "INSERT INTO ontology_versions(kind,scope,version,content,digest,created_at) VALUES(?,?,?,?,?,?)",
+        (kind, scope, version, content, hashlib.sha256(content.encode()).hexdigest(), now()),
     )
     return version
+
+
+def publish_domains(db: Connection, documents: dict[str, dict], baselines: dict[str, int | None]) -> dict[str, int]:
+    """从受信目录发布领域版本，不修改任何项目的已固定依赖。
+
+    Args:
+        db: 本次发布的事务。
+        documents: 按领域名索引、由平台生成的定义。
+        baselines: 用户看到或 Builder 开始前读取的版本，未发布时为 None。
+
+    Returns:
+        可由项目显式绑定的版本。
+
+    Raises:
+        ValueError: 基线缺失、格式不符或并发发布了不同定义。
+    """
+    if (not isinstance(baselines, dict) or baselines.keys() != documents.keys()
+            or any(n is not None and (type(n) is not int or n < 1) for n in baselines.values())):
+        raise ValueError("请核对所选领域的基线版本")
+    return {key: publish_version(db, "domain", key, value, baselines[key]) for key, value in documents.items()}
+
+
+def load_snapshot(db: Connection, scope: str, version: int) -> SemanticSnapshot:
+    """只加载指定项目版本及其显式依赖，各领域更新不影响已发布的项目。"""
+    data = read_version(db, "project", scope, version)
+    project = data["document"]
+    domains = {key: read_version(db, "domain", key, number)["document"]
+               for key, number in project["dependencies"].items()}
+    return SemanticSnapshot(version, data["commit"], project, domains)

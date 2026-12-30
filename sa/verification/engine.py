@@ -6,22 +6,29 @@ import threading
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict
+from sqlite3 import Connection
 from tempfile import TemporaryDirectory
 
+from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from ..db.store import identifier
 from ..errors import BackendError
 from ..execution.docker import DockerExecutor
 from ..observability import safe_emit
+from ..ontology.semantics import ensure_domains
 from ..tasks.permissions import config_identity
 from ..workers.tools import WorkerTools
 from ..workers.worker import Worker, Workers
 from . import mumu
 from .criteria import CriteriaDraft
-from .ontology_session import OntologySession, get_ontology_scope
+from .ontology_session import (
+    OntologyBuilder,
+    describe_knowledge,
+    get_ontology_scope,
+    prepare_domains,
+)
 from .plans import DEVICE_FIELDS, RepositoryPlans, selections
 from .protocol import (
-    BUILDER_SKILL,
     build_prompt,
     check,
     encode,
@@ -31,7 +38,8 @@ from .protocol import (
     skills,
 )
 from .tools import Device, TestTools
-from .vac_ontology import VaCOntologySnapshot
+from .vac_ontology import VaCOntologySnapshot, bind_snapshot
+from .vac_review import VaCReview
 from .workspace import Candidate, candidates, describe_paths
 
 logger = logging.getLogger(__name__)
@@ -147,6 +155,8 @@ class Verification:
             data = dbs.build_verification_snapshot(db, task_id, run_id)
             row = dbs.get_latest_run(db, task_id)
             scope = self._scope(db, task_id) if not run_id and not data["locked"] else None
+            if scope:
+                data["knowledge"] = describe_knowledge(db, *scope)
         data["project"] = scope[0] if scope else None
         data["choices"] = self.plans.choices(*scope) if scope else []
         data["selections"] = selections(data["steps"])
@@ -166,9 +176,7 @@ class Verification:
                 return data | {"prompts": {}, "testPaths": []}
             catalog = skills(self.root) if any(s.get("skill") for s in steps) else {}
             data["prompts"] = {s["id"]: build_prompt(s, catalog) for s in steps if s["role"] != "human"}
-            if any(s.get("ontology") for s in steps):
-                builder_prompt = BUILDER_SKILL.read_text(encoding="utf8")
-                data["builderPrompts"] = {s["id"]: builder_prompt for s in steps if s.get("ontology")}
+            data["reviewPrompts"] = {s["id"]: role_prompt("vac_reviewer") for s in steps if s["role"] == "real_test"}
             with self.store.transaction() as db:
                 task = dbs.get_task_row(db, task_id)
                 try:
@@ -185,6 +193,54 @@ class Verification:
                 else:
                     data["testPaths"] = self._paths(repos, steps)
         return data
+
+    def initialize_domains(
+        self, task_id: str, domains: list[str], previous: dict[str, int | None],
+    ) -> dict[str, int]:
+        """单独构建公共领域，模型只接收公共资料，不读取任何项目源码。
+
+        Args:
+            task_id: 用户打开项目知识的任务。
+            domains: 明确勾选的领域名称。
+            previous: 工作台显示的各领域版本。
+
+        Returns:
+            每个领域的发布版本。
+        """
+        ensure_domains(domains)
+        check(isinstance(previous, dict) and previous.keys() == set(domains)
+              and all(v is None or type(v) is int and v > 0 for v in previous.values()), "请核对所选领域的基线版本")
+        with self.store.transaction() as db:
+            dbs.ensure_editable(db, task_id)
+            check(self._scope(db, task_id)[1], "没有获准读取的项目仓库")
+            check(all(ontology_dao.get_latest(db, "domain", name) == previous[name] for name in domains),
+                  "领域基线版本已变化，请刷新")
+        documents = prepare_domains(self, task_id, previous)
+        with self.store.transaction() as db:
+            dbs.ensure_editable(db, task_id)
+            check(self._scope(db, task_id)[1], "没有获准读取的项目仓库")
+            return ontology_dao.publish_domains(db, documents, previous)
+
+    def maintain_ontology(
+        self, task_id: str, repository_id: str, domains: list[str], previous: int | None, focus: str = "",
+    ) -> dict:
+        """按工作台显式请求维护一份项目知识，不创建测试运行或设备会话。
+
+        Args:
+            task_id: 任务编号。
+            repository_id: 已交接的仓库标识。
+            domains: 本次选择的领域依赖。
+            previous: 工作台看到的项目基线版本，首次为 None。
+            focus: 可选的构建关注范围。
+
+        Returns:
+            本次发布的项目版本与依赖清单。
+
+        Raises:
+            ValueError: 仓库、基线或候选校验失败。
+        """
+        builder = OntologyBuilder(self, task_id, repository_id)
+        return builder.build(domains, previous, focus)
 
     def verified_candidate(self, task_id):
         """只向交付方提供仍有效的版本和验证引用，不执行交付。"""
@@ -334,14 +390,19 @@ class Verification:
             scope = self._scope(db, task_id)
             keys = [group["repository_id"] for group in groups]
             repos = candidates(self.workspace, db, dbs.get_task_row(db, task_id), keys)
+            versions = {
+                key: ontology_dao.get_latest(db, "project", get_ontology_scope(scope[0], scope[1][key]))
+                for key in keys if key in scope[1] and any(s.get("ontology") and s["repository_id"] == key for s in steps)
+            }
         frozen = self.plans.confirmed_steps(*scope, steps)
         busy = self.plans.preview_resources(frozen)
         return {"commits": {key: repos[key].head() for key in keys}, "planRevision": revision,
-                "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}
+                "knowledgeVersions": versions, "skipped": [key for key in scope[1] if key not in keys], "busyDevices": busy}
 
     def start(
         self, task_id: str, expected_revision: int | None = None, expected_plan: int | None = None,
         expected_commits: dict[str, str] | None = None, *, clarify_run_id: str | None = None, clarification: str = "",
+        knowledge_versions: dict[str, int] | None = None,
     ) -> str:
         """绑定开发交接，在 Git 操作前后复核计划、授权及任务输入。
 
@@ -352,6 +413,7 @@ class Verification:
             expected_commits: 分仓库确认页展示的受测版本。
             clarify_run_id: 需要补充说明的待定运行。
             clarification: 带给新一轮各节点的澄清。
+            knowledge_versions: 工作台确认时显示的仓库知识版本。
 
         Returns:
             新建的验证运行 ID。
@@ -396,8 +458,7 @@ class Verification:
                     step["runtime"] = mumu.freeze(self.root.parent, step, self.workspace.executor)
                 if step.get("ontology"):
                     project, catalog = scope
-                    step["ontology_scope"] = get_ontology_scope(project, catalog[step["repository_id"]], step)
-                    step["builder_instructions"] = BUILDER_SKILL.read_text(encoding="utf8")
+                    step["ontology_scope"] = get_ontology_scope(project, catalog[step["repository_id"]])
         else:
             plan_snapshot = plan(steps, skills(self.root), freeze=True)
             self._check_device_plan(plan_snapshot)
@@ -408,8 +469,26 @@ class Verification:
         check(any(patches.values()), "没有已提交的候选改动，请先完成开发交接")
         run_id = identifier()
         with self.plans.edit_lock, self.store.transaction() as db:
-            self._check_resources(plan_snapshot)
             check(captured == capture(db), "任务或计划已变化，请刷新后重新启动")
+            enabled = {step["id"]: step for step in plan_snapshot if step.get("ontology")}
+            for item in items:
+                if spec := item.get("vac"):
+                    check(spec["step_id"] in enabled, f'{item["id"]} 的 VaC 规格未绑定启用项目知识的节点')
+            for step in enabled.values():
+                version = ontology_dao.get_latest(db, "project", step["ontology_scope"])
+                check(version is not None, f'{step["repository_id"]} 尚未初始化项目知识，请先独立维护')
+                check(any(c.get("vac", {}).get("step_id") == step["id"] for c in items),
+                      f'{step["id"]} 缺少已确认的 VaC 规格')
+                # 启动前检查引用完整性。损坏的知识不能使无关仓库或历史记录不可读。
+                ontology_dao.load_snapshot(db, step["ontology_scope"], version)
+                step["ontology_version"] = version
+            if enabled:
+                check(knowledge_versions is not None, "请先确认所选仓库的项目知识版本")
+            if knowledge_versions is not None:
+                check(isinstance(knowledge_versions, dict) and all(type(n) is int for n in knowledge_versions.values())
+                      and knowledge_versions == {s["repository_id"]: s["ontology_version"] for s in enabled.values()},
+                      "知识版本已变化，请刷新后重新确认")
+            self._check_resources(plan_snapshot)
             if clarify_run_id:
                 dbs.finish_inconclusive(db, clarify_run_id)
             dbs.create_run(
@@ -620,16 +699,14 @@ class Verification:
                 tools = TestTools(self, job, repos, config, directory, lock, device)
                 try:
                     if config.get("ontology"):
-                        tools.ontology = self._build_ontology(tools, config)
-                        if not tools.ontology.coverage:
+                        tools.ontology = self._load_ontology(tools, config)
+                        if not tools.ontology.bindings:
                             gaps = tools.ontology.gaps
                             reason = "；".join(f"{key} {reason}" for key, reason in gaps.items())
                             return tools.run_rules({"checks": [], "reason": reason})
-                    output = self._run_agent(job, tools, config)
                     if config["role"] == "real_test":
-                        # 规则生成会话已经关闭。设备操作和最终结论只由 SA 负责。
-                        return tools.run_rules(output)
-                    return output
+                        return VaCReview(self, tools).run()
+                    return self._run_agent(job, tools, config)
                 finally:
                     tools.close()
         finally:
@@ -661,30 +738,62 @@ class Verification:
             safe_emit(self.service.trace, "verification.run.finished", task_id=task_id, run_id=step["run_id"],
                       data={"status": run_status})
 
-    def _build_ontology(self, tools: TestTools, config: dict) -> VaCOntologySnapshot:
-        """先关闭只读建模会话，再由 SA 观测和发布。Tester 使用独立会话。
+    def ensure_ontology_scope(self, db: Connection, task_id: str, config: dict) -> None:
+        """对照冻结的项目身份复核知识查询和设备操作权限。
 
         Args:
-            tools: 当前节点尝试的工具集。
-            config: 含建模指令和版本隔离键的冻结方案。
+            db: 当前验证事务。
+            task_id: 已绑定本次节点的任务。
+            config: 启动时冻结的节点与仓库身份。
+
+        Raises:
+            ValueError: 项目、仓库登记或读取授权发生变化。
+        """
+        key = config["repository_id"]
+        project, catalog = self._scope(db, task_id)
+        check(key in catalog and get_ontology_scope(project, catalog[key]) == config["ontology_scope"],
+              "项目知识归属或仓库权限发生变化")
+
+    def _load_ontology(self, tools: TestTools, config: dict) -> VaCOntologySnapshot:
+        """读取启动时冻结的项目版本，跨提交核对全部证据，不调用 Builder。
+
+        Args:
+            tools: 当前尝试的受控源码读取工具。
+            config: 冻结的仓库、节点和版本。
 
         Returns:
-            与本次验收项对应的固定页面及缺口。
+            本次独立的规格绑定和证据缺口。
         """
-        builder = OntologySession(tools, config["ontology_scope"])
-        with self.worker(tools.task_id, tools.attempt, config["builder_instructions"], builder) as (worker, task):
-            text = builder.build_input()
-            with self.store.transaction() as db:
-                self.bound(db, tools.task_id, tools.attempt, "running")
-            response = worker.execute(task, text, lambda session, turn: self._record_turn(task, session, turn))
-            if tools.execution_error:
-                raise ValueError(tools.execution_error)
-            check(response.kind == "result", "建模会话需要返回候选本体和证据缺口")
-            proposal = json.loads(response.text)
-        return builder.publish(proposal)
+        tools.check_ontology_access()
+        key = config["repository_id"]
+        with self.store.transaction() as db:
+            run, _ = self.bound(db, tools.task_id, tools.attempt, "running")
+            self.ensure_ontology_scope(db, tools.task_id, config)
+            knowledge = ontology_dao.load_snapshot(db, config["ontology_scope"], config["ontology_version"])
+            commit = json.loads(run["repo_commits_json"])[key]
+        changed = []
+        if knowledge.commit != commit:
+            paths = sorted({entry["path"] for entry in knowledge.project["evidence"].values()})
+            with tools.source_mounts() as (environment, mounts):
+                digests = tools.executor.source_digests(tools.attempt, environment, mounts, key, paths)
+            changed = knowledge.changed_sources(digests)
+        criteria = json.loads(tools.job["input_json"])["acceptance_criteria"]
+        result = bind_snapshot(knowledge, criteria, config, changed)
+        tools.check_ontology_access()
+        with self.store.transaction() as db:
+            run, _ = self.bound(db, tools.task_id, tools.attempt, "running")
+            check(json.loads(run["repo_commits_json"])[key] == commit, "本次受测提交已变化")
+            used = {name for config in result.bindings.values() for name in config["targets"]}
+            record = {**result.manifest(), "commit": commit, "changed": changed,
+                      "resolved": {name: knowledge.resolve(name) for name in sorted(used)}}
+            ref = dbs.save_artifact(db, run, tools.attempt, "ontology_snapshot", encode(record),
+                                    tool="ontology", mime="application/json")
+            summary = f"项目知识 v{knowledge.version}，可核验 {len(result.bindings)} 项，未绑定 {len(result.gaps)} 项"
+            dbs.save_summary(db, tools.attempt, ref, summary, None)
+        return result
 
     def _record_turn(self, task: dict, session: str, turn: str | None) -> None:
-        """更新当前尝试的会话位置，不将建模会话复用于编写测试的 Worker。
+        """更新当前验证尝试的会话位置。
 
         Args:
             task: 当前会话的专属任务上下文。
@@ -698,7 +807,7 @@ class Verification:
             dbs.record_session(db, attempt, session, turn)
 
     def _run_agent(self, job: dict, tools: TestTools, config: dict) -> dict:
-        """VaC 只生成一次规则。其他角色返回节点结论并允许一次格式自纠。
+        """非 VaC 角色返回节点结论并允许一次格式自纠。
 
         Args:
             job: 已领取的尝试。
@@ -718,8 +827,6 @@ class Verification:
                 self.bound(db, task_id, attempt, "running")
             task["attachments"], task["inputImages"] = self.service.materials.worker_input(task_id)
             text = job["input_json"]
-            if tools.ontology:
-                text = encode({**json.loads(text), "ontology": tools.ontology.read("")})
             for correction in range(2):
                 response = worker.execute(task, text, lambda session, turn: self._record_turn(task, session, turn))
                 if tools.execution_error:
@@ -727,9 +834,6 @@ class Verification:
                 with self.store.transaction() as db:
                     run, step = self.bound(db, task_id, attempt, "running")
                 self.verify_version(task_id, run)
-                if config["role"] == "real_test":
-                    check(response.kind == "result", "VaC 需要完整的测试规则")
-                    return json.loads(response.text)
                 try:
                     check(response.kind == "result", "请返回节点结果")
                     output = json.loads(response.text)
@@ -773,6 +877,9 @@ class Verification:
             steps: 本次尚待执行的冻结节点。
         """
         for step in steps:
+            if step.get("ontology"):
+                check(step.get("ontology_version") and step.get("ontology_scope"),
+                      "旧版建模计划需要重新确认已发布的项目版本")
             if step["role"] == "real_test" or step.get("tools"):
                 check(step.get("repository_id") and step.get("runtime"), DEVICE_PLAN_REQUIRED)
 

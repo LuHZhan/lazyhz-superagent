@@ -286,6 +286,7 @@ class RepositoryPlans:
                 result.append(item)
         data = resources.inventory(self.root.parent / "environments.toml", busy=self.busy_instances())
         data["rolePrompts"] = {role: role_prompt(role) for role in ROLES if role != "human"}
+        data["reviewPrompt"] = role_prompt("vac_reviewer")
         data["ontologyPrompts"] = {
             "builder": BUILDER_SKILL.read_text(encoding="utf8"), "tester": role_prompt("ontology_test"),
         }
@@ -410,7 +411,8 @@ class RepositoryPlans:
     def confirmed_steps(self, project, repositories, steps):
         """确认范围与启动时都按当前配置重新解析，防止静默替换已选节点。"""
         frozen = self.resolve(project, repositories, selections(steps), freeze=True)
-        preview = [{k: v for k, v in step.items() if k not in ("instructions", "tools", "vac")} for step in frozen]
+        preview = [{k: v for k, v in step.items() if k not in ("instructions", "review_instructions", "tools", "vac")}
+                   for step in frozen]
         check(preview == steps, "所选仓库方案已变化，请重新选择并确认")
         return frozen
 

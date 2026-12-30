@@ -29,9 +29,16 @@ def bind_targets(package: str, screen: str, targets: dict, *, actions: set[str] 
     config = {"package": package, "actions": allowed, "screen": screen, "targets": targets}
     check_bindings(config, ["device_ui_tree", "device_action"])
     for spec in targets.values():
-        selector = spec.get("id", spec.get("description"))
+        seen = set()
+        parent = spec.get("container")
+        while parent:
+            if parent in seen:
+                raise ValueError("定位容器不能循环引用")
+            seen.add(parent)
+            parent = targets[parent].get("container")
+        selector = next(spec[k] for k in ("id", "description", "text", "description_prefix") if k in spec)
         if len(selector) > 512 or selector != selector.strip():
             raise ValueError("控件标识过长或有首尾空白")
-        if ":" in spec.get("id", "") and not selector.startswith(package + ":id/"):
+        if ":" in spec.get("id", "") and selector != "android:id/content" and not selector.startswith(package + ":id/"):
             raise ValueError("控件 ID 超出受测应用")
     return {**config, "dynamic": True}

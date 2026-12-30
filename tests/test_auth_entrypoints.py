@@ -97,9 +97,12 @@ class AuthenticationEntrypoints(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / '.env.local').write_text('SA_CODEX_AUTH_MODE=siwc\nSA_CODEX_MODEL=selected-model\n'
-                                           'ACCESS_TOKEN=never-import-this\n', encoding='utf-8')
+                                           'SA_CODEX_REASONING_EFFORT=high\nACCESS_TOKEN=never-import-this\n', encoding='utf-8')
             values = runtime_settings({}, root)
             self.assertEqual(values['SA_CODEX_MODEL'], 'selected-model')
+            self.assertEqual(values['SA_CODEX_REASONING_EFFORT'], 'high')
+            overridden = runtime_settings({'SA_CODEX_REASONING_EFFORT': 'medium'}, root)
+            self.assertEqual(overridden['SA_CODEX_REASONING_EFFORT'], 'medium')
             self.assertNotIn('ACCESS_TOKEN', values)
             self.assertEqual(runtime_settings({'SA_CODEX_AUTH_MODE': 'cli'}, root)['SA_CODEX_AUTH_MODE'], 'cli')
 

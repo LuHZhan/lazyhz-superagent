@@ -62,7 +62,7 @@ prompt = "使用 Jest 运行相关回归测试，必要时补充测试用例。"
 [steps.android]
 name = "VaC 测试"
 role = "real_test"
-ontology = false  # 可选。改为 true 时先建模，再生成规则
+ontology = false  # 可选。改为 true 时只查询固定版本
 service = "castloop-metro"
 device = "mumu-0"
 skill = ""  # 省略或留空使用内置能力，选填 mumu-app 可限定控件和动作
@@ -142,7 +142,7 @@ adb_server_port = 5038
 
 ### 4. Skill 描述测试方法和工具
 
-VaC 的规则生成会话可调用 `test_read`、`artifact_read` 和 `vac_capability_read`。开启 `ontology` 后增加 `vac_ontology_read`，此前的独立建模会话还可调用 `vac_source_search`。工作台通过 `ontologyPrompts.builder` 和 `ontologyPrompts.tester` 预览指令。SA 按[本体交接约定](../vac/implementation.ai.md#项目本体的首建与复用)绑定目标。下方 Skill 仍可限定目标和动作。
+VaC 的规则会话可调用 test_read、artifact_read 和 vac_capability_read。开启 ontology 后增加 browse_semantics 与 resolve_semantics。独立维护会话仅使用 source_search。详见[知识交接约定](../vac/implementation.ai.md#项目本体的首建与复用)。
 
 工作台的 `public/skill-editor.js` 提交结构化字段，`sa/verification/skill_files.py` 生成文件。两次请求使用同一份数据。
 

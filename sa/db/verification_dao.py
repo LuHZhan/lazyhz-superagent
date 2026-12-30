@@ -4,6 +4,7 @@ import hashlib
 import json
 from sqlite3 import Connection, Row
 
+from ..vac.program import compile_program, validate_spec
 from ..vac.VaCEvidenceManager import review_reports
 from ..verification.protocol import (
     check,
@@ -87,7 +88,7 @@ def get_criteria(db: Connection, task_id: str) -> tuple[list[dict], int, bool]:
         return [], 0, False
 
     rows = db.execute(
-        'SELECT id, description, guidance_json FROM task_acceptance_criteria WHERE task_id=? AND deleted=0 ORDER BY "index"',
+        'SELECT id, description, guidance_json, vac_json FROM task_acceptance_criteria WHERE task_id=? AND deleted=0 ORDER BY "index"',
         (task_id,),
     )
     items = []
@@ -95,6 +96,8 @@ def get_criteria(db: Connection, task_id: str) -> tuple[list[dict], int, bool]:
         item = {"id": row["id"], "description": row["description"]}
         if row["guidance_json"] is not None:
             item["guidance"] = json.loads(row["guidance_json"])
+        if row["vac_json"] is not None:
+            item["vac"] = validate_spec(json.loads(row["vac_json"]))
         items.append(item)
     return items, checklist["revision"], checklist["confirmed_at"] is not None
 
@@ -210,7 +213,8 @@ def _save_criteria(
             if remaining.pop(criterion_id) != description:
                 guidance = None
         annotation = encode(validate_guidance(guidance)) if guidance is not None else None
-        criteria_rows.append((task_id, criterion_id, description, index, annotation))
+        spec = encode(validate_spec(item["vac"])) if "vac" in item else None
+        criteria_rows.append((task_id, criterion_id, description, index, annotation, spec))
 
     saved = db.execute(
         """
@@ -228,9 +232,9 @@ def _save_criteria(
     )
     db.executemany(
         """
-        INSERT INTO task_acceptance_criteria(task_id, id, description, "index", guidance_json) VALUES(?,?,?,?,?)
+        INSERT INTO task_acceptance_criteria(task_id, id, description, "index", guidance_json, vac_json) VALUES(?,?,?,?,?,?)
         ON CONFLICT(task_id,id) DO UPDATE SET description=excluded.description, "index"=excluded."index",
-            guidance_json=excluded.guidance_json
+            guidance_json=excluded.guidance_json, vac_json=excluded.vac_json
     """,
         criteria_rows,
     )
@@ -445,6 +449,8 @@ def advance_run(db: Connection, run: Row, index: int) -> tuple[str, dict] | None
     # 标注只供用户选方案，不能成为测试输入、执行依据或通过证据。
     for criterion in context["acceptance_criteria"]:
         criterion.pop("guidance", None)
+        if criterion.get("vac", {}).get("step_id") != step["id"]:
+            criterion.pop("vac", None)
     repositories = []
     context.pop("chat_handoff", None)  # 聊天跳转信息包含其他仓库的版本，不交给节点。
     context.pop("test_paths", None)  # 仅供工作台查看配置，Agent 只接收实际授权路径。
@@ -497,6 +503,89 @@ def advance_run(db: Connection, run: Row, index: int) -> tuple[str, dict] | None
     return (attempt_id, step) if is_human else None
 
 
+def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict, str]:
+    """只从当前节点的执行前审查记录恢复程序，不使用上次结果或事后诊断。
+
+    Args:
+        db: 当前事务。
+        run: 原验证运行。
+        step: 指定的 VaC 尝试。
+
+    Returns:
+        已核对的最终程序及其 SHA-256 摘要。
+
+    Raises:
+        ValueError: 编写者、审查者、审批顺序或程序摘要不匹配。
+    """
+    check(step["run_id"] == run["id"] and step["role"] == "real_test", "需指定本次 VaC 节点")
+    events = {}
+    for row in db.execute(
+        """SELECT kind,tool,content,digest FROM verification_artifacts
+           WHERE task_id=? AND run_id=? AND attempt_id=? AND commit_id=?
+           AND kind IN ('review_criteria','review_draft','review_decision','review_preflight','vac_request')
+           ORDER BY rowid""",
+        (run["task_id"], run["id"], step["id"], _evidence_version(run, step)),
+    ):
+        if row["kind"] == "vac_request":
+            break
+        check(hashlib.sha256(row["content"]).hexdigest() == row["digest"], "VaC 审查记录摘要不匹配")
+        kind = row["kind"]
+        item = json.loads(row["content"])
+        role = "writer" if kind in ("review_draft", "review_preflight") else "reviewer"
+        check(row["tool"] == role and item.get("phase") == kind.removeprefix("review_"), "VaC 审查角色不匹配")
+        if kind == "review_criteria":
+            check(not events, "VaC 检查点必须先于程序")
+        if kind == "review_preflight":
+            events.pop("review_draft", None)
+        if kind in ("review_draft", "review_preflight"):
+            events.pop("review_decision", None)
+        if kind == "review_decision":
+            check("review_draft" in events and kind not in events, "VaC 审批顺序无效")
+        events[kind] = item
+    check(events.keys() >= {"review_criteria", "review_draft", "review_decision"},
+          "VaC 执行需要独立检查点、编写和审查记录")
+    draft, initial = events["review_draft"], events["review_criteria"]
+    decision = events["review_decision"]
+    digest = hashlib.sha256(encode(draft["program"]).encode()).hexdigest()
+    check(all(nonempty(draft.get(k)) and nonempty(initial.get(k))
+              and draft[k] != initial[k] == decision.get(k) for k in ("session", "worker")),
+          "VaC 审查身份与编写者未隔离")
+    check(decision.get("decision") == "execute" and draft.get("digest") == digest == decision.get("digest")
+          and draft["program"].get("checks"), "VaC 程序版本或审查意见不一致")
+    return draft["program"], digest
+
+
+def _check_review(db: Connection, run: Row, step: Row, version: str, output: dict) -> None:
+    """对比执行前批准的程序与本次所有实际请求、报告。"""
+    program, digest = get_approved_vac(db, run, step)
+    checks = program["checks"]
+    requests, reports = [], []
+    for row in db.execute(
+        """SELECT id,kind,content FROM verification_artifacts
+           WHERE task_id=? AND run_id=? AND attempt_id=? AND commit_id=?
+           AND kind IN ('vac_request','vac_report') ORDER BY rowid""",
+        (run["task_id"], run["id"], step["id"], version),
+    ):
+        if row["kind"] == "vac_request":
+            requests.append(json.loads(row["content"]))
+        else:
+            reports.append(row["id"])
+    check(len(requests) == len(checks) == len(reports) > 0
+          and reports == output["artifacts"], "VaC 程序版本、审查意见或报告不一致")
+    config = json.loads(run["plan_snapshot_json"])[step["step_index"]]
+    for item, request, report in zip(checks, requests, reports, strict=True):
+        actual = request["data"]
+        expected = compile_program(item["request"]) if config.get("ontology") else item["request"]
+        check(request["report_id"] == report and request["criterion_id"] == item["criterion_id"]
+              and actual.get("review_digest") == digest
+              and encode({k: actual.get(k) for k in ("steps", "expect")}) == encode(expected),
+              "VaC 执行步骤、断言或验收项与已审程序不一致")
+        if "targets" in item:
+            bound = actual["bindings"]
+            check(bound["package"] == config["package"] and bound["screen"] == item["screen"]
+                  and bound["targets"] == item["targets"], "VaC 执行目标与已审程序不一致")
+
+
 def check_output(db: Connection, run: Row, step: Row, output: dict) -> list:
     """复核输出和证据，不修改执行进度。
 
@@ -526,6 +615,9 @@ def check_output(db: Connection, run: Row, step: Row, output: dict) -> list:
         c["id"] for c in json.loads(step["input_json"])["acceptance_criteria"]
     }
     covered = validate(output, criteria_ids, records, step["role"])
+    # 普通节点可以提交辅助证据，但不能代替指定的设备检查。
+    required = {c["id"]: c["vac"] for c in json.loads(run["context_json"])["acceptance_criteria"] if "vac" in c}
+    covered = [key for key in covered if key not in required or required[key]["step_id"] == step["step_id"]]
     if step["role"] == "real_test":
         rows = db.execute(
             """SELECT id,kind,content,digest FROM verification_artifacts
@@ -533,7 +625,14 @@ def check_output(db: Connection, run: Row, step: Row, output: dict) -> list:
                           AND kind GLOB 'vac_*' ORDER BY rowid""",
             (run["task_id"], run["id"], step["id"], version),
         )
-        review_reports(rows, output, criteria_ids)
+        config = json.loads(run["plan_snapshot_json"])[step["step_index"]]
+        specs = None
+        if config.get("ontology_version"):
+            specs = {key: spec for key, spec in required.items() if spec["step_id"] == step["step_id"]}
+        review_reports(rows, output, criteria_ids, specs=specs, knowledge_version=config.get("ontology_version"))
+        # 通过必须能追溯到执行前审批。失败与待定沿用机器证据，不能因诊断缺失而丢失。
+        if output["result"] == "pass" and config.get("review_instructions"):
+            _check_review(db, run, step, version, output)
         if output["result"] == "fail":
             reports = (json.loads(r["report"]) for r in records.values() if r["report"])
             failures = {
@@ -650,13 +749,15 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
         "attempts": [],
         "criteria": context["acceptance_criteria"],
         "prompts": {s["id"]: s["instructions"] for s in plan_snapshot if s["role"] != "human"},
-        "builderPrompts": {s["id"]: s["builder_instructions"] for s in plan_snapshot if s.get("ontology")},
+        "reviewPrompts": {s["id"]: s["review_instructions"] for s in plan_snapshot if "review_instructions" in s},
+        "builderPrompts": {s["id"]: s["builder_instructions"] for s in plan_snapshot if "builder_instructions" in s},
         "testPaths": context.get("test_paths"),
         "steps": [
             {
                 k: v
                 for k, v in s.items()
-                if k not in ("instructions", "tools", "vac", "runtime", "builder_instructions", "ontology_scope")
+                if k not in ("instructions", "tools", "vac", "runtime", "builder_instructions", "ontology_scope",
+                             "review_instructions")
             }
             for s in plan_snapshot
         ],
@@ -673,7 +774,9 @@ def build_verification_snapshot(db: Connection, task_id: str, run_id: str | None
     for artifact_row in db.execute(
         """SELECT id,attempt_id,kind,mime_type,summary,summary_error,digest,commit_id,
             tool,success,created_at,length(content) AS size,
-            CASE WHEN kind IN ('vac_request','vac_step','vac_report','vac_error','device_session')
+            CASE WHEN kind IN ('vac_request','vac_step','vac_report','vac_error','device_session',
+                               'review_criteria','review_draft','review_decision','review_preflight','review_evidence',
+                               'review_proposal','review_diagnosis')
                  THEN content END AS detail FROM verification_artifacts
             WHERE run_id=? ORDER BY rowid""",
         (row["id"],),

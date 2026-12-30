@@ -196,7 +196,7 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
             if role == "real_test":
                 step["execute"] = False
                 if "ontology" in raw:
-                    check(type(raw["ontology"]) is bool, "构建并复用项目本体需要布尔值")
+                    check(type(raw["ontology"]) is bool, "使用已发布的项目知识需要布尔值")
                     step["ontology"] = raw["ontology"]
         if role == "coding_test":
             check(step["execute"], "编码测试必须开启「执行测试命令」，请在节点配置中确认")
@@ -220,6 +220,8 @@ def plan(steps: list, catalog: dict, *, freeze: bool = False, repository_draft: 
         check(not set(raw).difference(step) and not {"tools", "vac"}.intersection(raw), "包含角色不允许的配置")
         if freeze and role != "human":
             step["instructions"] = build_prompt(step, catalog)
+            if role == "real_test":
+                step["review_instructions"] = role_prompt("vac_reviewer")
         result.append(step)
     return result
 

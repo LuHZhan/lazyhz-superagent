@@ -2,7 +2,11 @@
 
 from .builder import build_ontology
 from .model import Instance, Ontology, OntologyClass
+from .semantics import SemanticSnapshot, build_domains, ground_project
 from .sources import SourceIndex
 from .versions import VersionCatalog
 
-__all__ = ["Instance", "Ontology", "OntologyClass", "SourceIndex", "VersionCatalog", "build_ontology"]
+__all__ = [
+    "Instance", "Ontology", "OntologyClass", "SemanticSnapshot", "SourceIndex", "VersionCatalog",
+    "build_domains", "build_ontology", "ground_project",
+]

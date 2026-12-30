@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from ..vac.program import compile_program
 from ..vac.VaCBindings import LINKS
 from .protocol import check, nonempty
 from .vac_ontology import VaCOntologySnapshot
@@ -29,6 +30,8 @@ def read_capability(key: str, preset: dict | None = None) -> str:
         actions = {name for name in actions if name not in LINKS or
                    any(LINKS[name] in target for target in preset["targets"].values())}
     assertions = {"visible"}
+    if not preset:
+        assertions.update({"selected", "lower_half", "same_label", "appeared"})
     if "read_position" in actions:
         assertions.add("position_unchanged")
     allowed = actions | assertions
@@ -49,7 +52,7 @@ def bind_rules(
         payload: Tester 生成的规则列表或缺口。
         step: 冻结的 VaC 节点，可能包含项目 Skill。
         criteria: 本次已确认的验收项编号。
-        ontology: 启用建模时，SA 固定的页面和验收项关联。
+        ontology: SA 固定的项目版本和验收规格。
 
     Returns:
         依次包含验收项编号、驱动绑定与原始检查请求的列表。没有可执行项时返回空列表。
@@ -68,16 +71,19 @@ def bind_rules(
     for item in checks:
         check(isinstance(item, dict) and item.get("criterion_id") in criteria, "验收项不在本次确认清单内")
         fields = {"criterion_id", "request"}
+        request = item.get("request")
         if ontology is not None:
             check(set(item) == fields, "本体模式由 SA 绑定控件，不接受 Tester 改写")
+            check(all(key != item["criterion_id"] for key, _, _ in result), "同一规格不能重复执行")
             config = ontology.bindings_for(item["criterion_id"])
+            request = compile_program(request)
         elif step.get("skill"):
             check(set(item) == fields, "不能改写所选 Skill 的控件或授权")
             config = step["vac"]
         else:
             check(set(item) == fields | {"screen", "targets"}, "VaC 需要页面标记和目标，不能指定应用或授权")
             config = bind_targets(step["package"], item["screen"], item["targets"])
-        result.append((item["criterion_id"], config, item["request"]))
+        result.append((item["criterion_id"], config, request))
     return result
 
 
