@@ -143,7 +143,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       <button class="node" data-index="${i}" draggable="${i!==0}">
         ${step.repository_id?`<span class="node-repo">${escapeText(step.repository_id)}</span>`:''}
         ${roleTag(step.kind)}
-        ${step.role==='real_test'?'<span class="vac-mark">VaC</span>':''}
+        ${step.role==='real_test'?`<span class="vac-mark">${step.sandbox?'Python':'VaC'}</span>`:''}
         ${i?`<i class="grip">${icon('grip')}</i>`:''}
         <span class="number">${pad(i+1)}</span><span class="state"></span>
         <span class="glyph">${icon(step.icon)}</span><strong>${escapeText(step.name)}</strong>
@@ -561,7 +561,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
           const move=offset=>{picked.splice(index,1);picked.splice(index+offset,0,group);draw();};
           up.onclick=()=>move(-1);down.onclick=()=>move(1);
         }
-        row.querySelector('p').textContent=group?(chosen?.steps.map((name,i)=>name+(chosen.vacSteps.includes(i) && !name.includes('VaC')?' (VaC)':'')).join(' → ')||''):
+        row.querySelector('p').textContent=group?(chosen?.steps.map((name,i)=>name+(chosen.sandboxSteps?.includes(i)?' (Python)':chosen.vacSteps.includes(i) && !name.includes('VaC')?' (VaC)':'')).join(' → ')||''):
           '本次未测试此仓库 · '+planAvailability(repo);
         const warning=rows[index]?.problem || (chosen?.busyDevices.length?queueNotice(chosen.busyDevices):'');
         if(warning){
@@ -629,7 +629,8 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
         return `<section class="repo-choice"><strong>${i+1}. ${escapeText(key)} · ${escapeText(steps[0].plan_name)}</strong>
           <p><code>${escapeText(preview.commits[key])}</code></p>
           ${preview.knowledgeVersions?.[key]?'<p>项目知识 · v'+escapeText(String(preview.knowledgeVersions[key]))+'</p>':''}
-          <p>${steps.map(s=>escapeText(s.name)+(s.role==='real_test' && !s.name.includes('VaC')?' (VaC)':'')).join(' → ')}</p>
+          <p>${steps.map(s=>escapeText(s.name)+(s.sandbox?' (Python)':s.role==='real_test' && !s.name.includes('VaC')?' (VaC)':'')).join(' → ')}</p>
+          ${steps.filter(s=>s.sandbox).map(s=>`<p class="sub">Python 沙箱 · ${escapeText(s.environment)} · 试跑也会操作 ${escapeText(s.device)} · 授权 ${escapeText(s.device_actions.join('、'))}</p>`).join('')}
           ${supplement?'<p class="sub plan-note">本次补充 · '+escapeText(supplement)+'</p>':''}</section>`;
       });
       if(preview.skipped.length) sections.push('<p class="sub">未测试仓库 · '+escapeText(preview.skipped.join('、'))+'</p>');
@@ -787,7 +788,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
       <summary class="info-title">${icon('code')}节点 Prompt<span class="sub">${source===data?'预览':'启动时'}</span>
         <span class="push"><span>展开全文</span><span>收起全文</span>${icon('arrow')}</span></summary>
       ${builder?`<h4>本体建模</h4><pre>${escapeText(builder)}</pre><h4>编写测试规则</h4>`:''}
-      ${reviewer?'<h4>Writer · 编写程序</h4>':''}<pre>${escapeText(full)}</pre>
+      ${step.sandbox?`<h4>Tester · 探索与编写程序</h4><p>试跑和正式执行都可操作设备 · ${escapeText(step.environment)} · ${escapeText(step.device_actions.join('、'))}</p>`:reviewer?'<h4>Writer · 编写程序</h4>':''}<pre>${escapeText(full)}</pre>
       ${reviewer?`<h4>Reviewer · 执行前审查与异常诊断</h4><pre>${escapeText(reviewer)}</pre>`:''}
     </details>
     <div class="prompt-preview"><p>${escapeText(full.split('\n',1)[0])}</p>${skill}${step.service?`<div class="info-row"><span>测试环境</span><p>${escapeText(step.service)} → ${escapeText(step.device)} · ${escapeText(step.package)}<br>预装 Dev Client · 核对受测版本后执行</p></div>`:''}${extra}</div>`;
@@ -911,7 +912,7 @@ function startVerification(root, surface, initialTask, signal, configureRepo, in
     const real=stages[selected]?.role==='real_test' && !!current;
     const reports=real && current.result!=='pass';
     const done=reports?items.filter(c=>evidence.criterion(c.id)?.status==='pass').length:passed;
-    $('coverage').textContent=run()?(reports?'VaC 通过 ':'本节点通过 ')+done+' / '+items.length:'';
+    $('coverage').textContent=run()?(reports?(stages[selected]?.sandbox?'程序通过 ':'VaC 通过 '):'本节点通过 ')+done+' / '+items.length:'';
     if(!chain.hidden){
       chain.querySelector('strong').textContent='全链覆盖 '+count+' / '+items.length;
       chain.querySelector('span').textContent=missing.length?'未覆盖 '+missing.join('、'):

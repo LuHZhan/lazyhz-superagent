@@ -1301,3 +1301,38 @@ test('准备回执限定本次尝试，准备失败仅展示原因', () => {
   receipt.detail.commit_id = 'v1';
   assert.equal(devicePreparation(step, attempt, run).tone, 'fail');
 });
+
+test('Python 沙箱展示原始代码、独立试跑与正式回执，不把试跑结果计为通过', () => {
+  const view = evidenceView({
+    $: () => ({ querySelectorAll: () => [], addEventListener() {} }),
+    escapeText: value => String(value).replaceAll('<', '&lt;'), labels: {pass:'通过',fail:'失败'}, shade: s => s,
+    icon: () => '', path: () => '/task/',
+  });
+  const attempt = {id:'task1',status:'running'};
+  const history = [
+    {attempt_id:'old',id:'old-report',kind:'program_report',detail:{receipt:{checks:{'AC-1':{passed:true}}}}},
+    {attempt_id:'task1',id:'observation',kind:'probe_device'},
+    {attempt_id:'task1',id:'probe',kind:'program_probe',detail:{receipt:{
+      log:'<试跑>',events:[{action:'screenshot',args:[],ref:'observation'}],checks:{'AC-1':{passed:true}}
+    }}},
+    {attempt_id:'task1',id:'review',kind:'review_draft',detail:{program:{probe_id:'probe',start:'社区',design:'核对',source:'print("<原文>")'}}},
+  ];
+  view.update(attempt,history,[]);
+  assert.equal(view.criterion('AC-1'),null);
+  assert.match(view.panel(attempt),/探索试跑 · 1/);
+  assert.match(view.panel(attempt),/送审试跑/);
+  assert.match(view.panel(attempt),/data-preview="observation"/);
+  assert.match(view.panel(attempt),/&lt;试跑>/);
+  assert.doesNotMatch(view.panel(attempt),/正式执行回执/);
+  assert.match(view.panel(attempt),/&lt;原文>/);
+  history.push({attempt_id:'task1',id:'tap',kind:'program_device'},
+    {attempt_id:'task1',id:'report',kind:'program_report',detail:{receipt:{
+      events:[{action:'tap',args:[1,2],ref:'tap'}],checks:{'AC-1':{passed:false,observed:'上 2px，下 1px'}}
+    }}});
+  attempt.output={summary:'宽度不一致'};
+  view.update(attempt,history,[]);
+  assert.equal(view.criterion('AC-1').status,'fail');
+  assert.match(view.panel(attempt),/正式执行回执 · 1/);
+  assert.match(view.panel(attempt),/上 2px，下 1px/);
+  assert.doesNotMatch(view.panel(attempt),/old-report/);
+});

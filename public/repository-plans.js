@@ -15,7 +15,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
   const marker=document.createElement('p');
   marker.textContent='正在读取本机配置…';
   container.replaceChildren(marker);
-  let {repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts,reviewPrompt}=await api(endpoint);
+  let {repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts,sandboxPrompts,reviewPrompt}=await api(endpoint);
   if(!container.contains(marker)) return;
   let repo=repositories[0], planId='', index=0, settings=false, kind='all', resourceId='';
   const $=id=>container.querySelector('#'+id);
@@ -134,11 +134,19 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
         if(['coding_test','custom'].includes(values.role) && !Object.hasOwn(values,'environment'))
           throw new Error('当前环境不可用，请选择其他环境或沿用仓库默认环境');
         const {sync,...node}=values;
+        if(node.role==='real_test' && values.sandbox){
+          node.sandbox=true;
+          node.skill='';
+          node.device_actions=Array.from(form.querySelectorAll('[data-action]:checked'),box=>box.dataset.action);
+          if(!node.environment) throw new Error('请指定 Python 测试环境');
+          if(node.device_actions.includes('type_text') && !node.device_actions.includes('ui_tree')) throw new Error('文本输入需要同时授权界面树以核对焦点');
+          if(!node.device_actions.some(a=>['screenshot','ui_tree'].includes(a))) throw new Error('请至少授权截图或界面树');
+        }
         if(node.role==='real_test' && !Object.hasOwn(node,'skill'))
           throw new Error('原 Skill 不可用，请明确选择「使用 SA 内置能力」或其他预设');
         if(!node.environment) delete node.environment;
         if(node.role!=='human') node.execute=node.role==='coding_test' || !!values.execute;
-        if(node.role==='real_test') node.ontology=!!values.ontology;
+        if(node.role==='real_test' && !node.sandbox) node.ontology=!!values.ontology;
         if(node.role==='coding_test') node.write=repo.test_paths.length?!!values.write:!!base.write;
         const next=adding || (shared.length && !sync)?'node-'+crypto.randomUUID().slice(0,8):key;
         const changed=structuredClone(doc);
@@ -159,6 +167,13 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
       form.querySelector('[data-fields]').innerHTML=human?'':`
         ${real?'':select('environments','environment','Docker 环境',undefined,'沿用仓库默认环境')}
         ${code?'':select('skills','skill',real?'项目 Skill（可选）':'项目 Skill',methods,real?'使用 SA 内置能力':'')+'<button type="button" class="resource-link" data-create-skill>＋ 新建 Skill</button>'}
+        ${real?`<label><input name="sandbox" type="checkbox" ${base.sandbox?'checked':''}> Python 沙箱测试</label>
+          <fieldset data-sandbox-options hidden disabled>
+            ${select('environments','environment','Python 环境')}
+            <p>Tester 可以在审核前实际操作设备。只授权本次必要的动作。</p>
+            ${Object.entries({screenshot:'截图',ui_tree:'界面树',tap:'点击',swipe:'滑动',back:'返回',type_text:'输入公开文本（英文与数字，会留档）'}).map(([action,label])=>
+              `<label><input type="checkbox" data-action="${action}" ${(base.device_actions||['screenshot','ui_tree']).includes(action)?'checked':''}> ${label}</label>`).join('')}
+          </fieldset>`:''}
         ${real?deviceFields():'<div data-custom-binding></div>'}
         ${real?`<p class="muted" data-vac-mode></p>
           <label><input name="ontology" type="checkbox" ${base.ontology?'checked':''}> 使用已发布的项目知识</label>
@@ -183,7 +198,21 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
               :'Writer 阅读受测代码并观察设备，Reviewer 独立审查。SA 只在指定应用内执行已审程序。';
             if(preset && (!base.package || selectSkill.value!==base.skill)) form.elements.package.value=preset.package;
           };
-          selectSkill.onchange();
+          const toggleMode=()=>{
+            const enabled=form.elements.sandbox.checked;
+            const fields=form.querySelector('[data-sandbox-options]');
+            fields.hidden=fields.disabled=!enabled;
+            for(const field of [selectSkill, form.elements.ontology]){
+              field.disabled=enabled;
+              field.closest('label').hidden=enabled;
+            }
+            form.querySelector('[data-create-skill]').hidden=enabled;
+            form.elements.ontology.closest('label').nextElementSibling.hidden=enabled;
+            form.querySelector('[data-vac-mode]').hidden=enabled;
+          };
+          form.elements.sandbox.onchange=toggleMode;
+          toggleMode();
+          if(!base.sandbox) selectSkill.onchange();
         }else{
           const binding=form.querySelector('[data-custom-binding]');
           selectSkill.onchange=()=>{
@@ -310,7 +339,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
       return reason?`${kinds[type]}「${id}」${reason}`:'';
     };
     if(step.role==='human') return '';
-    if(step.role!=='real_test'){
+    if(step.role!=='real_test' || step.sandbox){
       const env=problem('environments',step.environment||repo.environment);
       if(env || step.role==='coding_test') return env;
     }
@@ -357,18 +386,19 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
             <p>应用包名　${escape(binding.package)}</p><p>Scheme　${escape(binding.scheme)}</p>`:''}
           ${step.skill?`<p>项目 Skill　${resourceLink('skills',step.skill,step.role)}${skill?' · '+escape(skill.name):''}</p>`:''}
           ${step.role==='custom' && tools.length?`<p>观察工具　${escape(tools.join('、'))}</p>`:''}
-          ${step.ontology?'<p>控件定位　项目知识 · 按已确认规格和固定版本执行</p>':
+          ${step.sandbox?`<p>Python 沙箱　${resourceLink('environments',step.environment)}</p>
+          <p>试跑与正式执行授权　${escape(step.device_actions.join('、'))}</p>`:step.ontology?'<p>控件定位　项目知识 · 按已确认规格和固定版本执行</p>':
             step.role==='real_test' && !step.skill?'<p>控件定位　SA 内置能力 · AI 根据代码指定控件</p>':''}
-          ${step.role==='real_test' && !issue?'<p>Writer 编写程序，Reviewer 审查和批准执行。SA 独立判定，只有失败或证据不足时才请 Reviewer 诊断。</p>':''}
+          ${step.role==='real_test' && !issue?'<p>测试者编写程序，Reviewer 审查和批准执行。SA 独立判定，只有失败或证据不足时才请 Reviewer 诊断。</p>':''}
           <p>仓库权限　${write?'仅可补充测试':'只读'}</p>
           ${write?`<p>测试写入　${repo.test_paths.map(path=>`<code>${escape(path)}</code>`).join(' ')}</p>`:''}
           ${step.role==='real_test'?'':`<p>执行命令　${step.role==='coding_test'?'必需':step.execute===false?'关闭':'允许'}</p>`}
         </div><div><h3>节点 Prompt</h3>
           ${step.ontology?`<details><summary>独立维护指令（测试时不运行）</summary><pre>${escape(ontologyPrompts.builder)}</pre></details>`:''}
-          <p>${step.role==='real_test'?'Writer · 编写程序':'固定角色指令'}</p><pre>${escape(step.ontology?ontologyPrompts.tester:rolePrompts[step.role])}</pre>
+          <p>${step.sandbox?'Tester · 探索和编写程序':step.role==='real_test'?'Writer · 编写程序':'固定角色指令'}</p><pre>${escape(step.sandbox?sandboxPrompts.tester:step.ontology?ontologyPrompts.tester:rolePrompts[step.role])}</pre>
           ${skill?`<p>Skill 正文</p><pre>${escape(skill.body)}</pre>`:''}
           <p>补充 Prompt</p><pre>${escape(step.prompt||'无')}</pre>
-          ${step.role==='real_test' && reviewPrompt?`<p>Reviewer · 执行前审查与异常诊断</p><pre>${escape(reviewPrompt)}</pre>`:''}</div></div>`;
+          ${step.role==='real_test' && reviewPrompt?`<p>Reviewer · 执行前审查与异常诊断</p><pre>${escape(step.sandbox?sandboxPrompts.reviewer:reviewPrompt)}</pre>`:''}</div></div>`;
   }
 
   function unavailable(type,id,role){
@@ -417,7 +447,7 @@ export async function mountPlans(container, page, {api,setSettingsTab,openTask,t
 
   function refreshResources(result){
     const before=repo;
-    ({repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts,reviewPrompt}=result);
+    ({repositories,resources,installations,resourceRevision,resourceToml,lockedResources,busyDevices,rolePrompts,ontologyPrompts,sandboxPrompts,reviewPrompt}=result);
     repo=repositories.find(r=>r.id===before?.id && r.project===before?.project)||repositories[0];
     if(repo && !repo.config?.plans[planId]) selectRepo(repo);
   }

@@ -8,11 +8,13 @@ const names = {
   review_proposal:'Writer 修订建议（未审查、未执行）',
   ontology_build:'项目本体与证据缺口', ontology_snapshot:'项目知识版本与验收范围',
   device_session:'设备版本回执', device_screenshot:'截图', device_ui_tree:'界面树', device_logs:'设备日志',
+  program_probe:'Python 试跑', probe_device:'试跑设备回执', program_device:'正式设备回执',
+  program_report:'程序报告', program_request:'已审程序摘要',
   vac_request:'核验请求', vac_report:'VaC 报告', vac_step:'动作结果', vac_receipt:'设备回执',
   rule_gap:'规则生成说明', vac_error:'执行异常', vac_source:'原始界面树', vac_focus:'焦点检查', coding_patch:'开发改动',
 };
 const actions = {
-  tap:'点击', swipe:'滑动', back:'返回键', find:'定位', bounds:'读取边界',
+  tap:'点击', type_text:'输入公开文本', swipe:'滑动', back:'返回键', find:'定位', bounds:'读取边界',
   wait_until:'等待可见', require:'确认可见', visible:'读取可见性',
   find_element:'查找元素', read_visibility:'读取可见性', tap_element:'点击元素',
   wait_until_visible:'等待元素出现', tap_outside:'点击外部', open_dialog:'打开弹层',
@@ -91,7 +93,7 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
   const tone=status=>status==='observation'?'idle':shade(status);
   const value=v=>v===null || v===undefined?'未知':esc(JSON.stringify(v));
   const buttons=[...$('vacViewer').querySelectorAll('[data-view]')];
-  let calls=[], criteria=[], reviews=[], current, piece, attempt;
+  let programs=[], calls=[], criteria=[], reviews=[], current, piece, attempt;
   function link(f,original=false){
     const href=path()+'verification/artifacts/'+encodeURIComponent(f.id);
     const label=original?'打开原文件 ↗':esc(fileTitle(f))+' · '+esc(f.id.slice(0,8));
@@ -218,6 +220,7 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
     attempt=a;
     criteria=items;
     reviews=a?files.filter(f=>f.attempt_id===a.id && f.kind.startsWith('review_')):[];
+    programs=a?files.filter(f=>f.attempt_id===a.id && (f.kind.startsWith('program_') || f.kind==='probe_device')):[];
     calls=collectChecks(a,files);
     if(!current) return;
     const next=calls.find(c=>c.id===current.id);
@@ -231,11 +234,14 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
     const entries=reviews.map(f=>{
       const d=f.damaged?null:f.detail;
       const detail=d?.points ? Object.entries(d.points).map(([k,v])=>k+' · '+v.join(' / ')).join('\n')
+        : d?.program?.source ? [d.program.start,d.program.design,d.program.source,d.digest].join('\n\n')
         : d?.program ? JSON.stringify(d.program,null,2) : d?.reason;
       const status=[d?.revision?'第 '+d.revision+' 版':'',decisions[d?.decision],d?.digest?.slice(0,10)].filter(Boolean);
+      const trial=d?.program?.probe_id && programs.find(p=>p.kind==='program_probe' && p.id===d.program.probe_id);
       const session=d?.session?'会话 '+d.session.slice(-8):'';
       return `<details><summary>${esc(fileTitle(f))}　${esc(status.join(' · '))}</summary>
         <p class="sub">${esc(session)}　${link(f)}</p>
+        ${trial?`<p>送审试跑　${link(trial)}</p>`:''}
         <pre>${esc(f.damaged?'记录摘要不匹配':detail||'记录不可用')}</pre></details>`;
     });
     return `<section class="vac-card vac-reviews"><strong>本次程序与独立审查</strong>
@@ -244,6 +250,31 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
   }
   function panel(a, criterionId){
     const review=reviewHistory();
+    if(programs.length){
+      const report=programs.find(f=>f.kind==='program_report');
+      const data=report?.detail?.receipt;
+      const observations=Object.entries(data?.checks||{}).filter(([id])=>!criterionId || criterionId===id)
+        .map(([id,c])=>`<p><b>${esc(id)}</b>　${esc(c.observed)}</p>`).join('');
+      const byId=new Map(programs.map(f=>[f.id,f]));
+      const deviceEvents=(events,kind)=>(events||[]).map(event=>{
+        const f=byId.get(event.ref);
+        return `<li>${esc(actions[event.action]||event.action)} ${esc(event.args.join(', '))}　${f?.kind===kind?link(f):'回执缺失'}</li>`;
+      });
+      const stages=programs.filter(f=>f.kind==='program_probe').map((f,index)=>{
+        const trial=f.detail?.receipt;
+        const events=deviceEvents(trial?.events,'probe_device');
+        const message=f.damaged?'试跑记录摘要不匹配':trial?.error||trial?.log;
+        return `<details><summary>第 ${index+1} 次 · ${events.length} 份设备回执</summary>
+          <p>${link(f)}</p>${message?`<pre>${esc(message)}</pre>`:''}<ol>${events.join('')}</ol></details>`;
+      });
+      const receipts=deviceEvents(data?.events,'program_device');
+      const state=report?.damaged?'报告摘要不匹配':a?.error||data?.error||a?.output?.summary||'正在探索或等待审核';
+      return review+`<section class="vac-card"><strong>Python 沙箱验证</strong>
+        <details><summary>探索试跑 · ${stages.length}</summary>${stages.join('')}</details>
+        <p>${report?link(report):''}　${esc(state)}</p>${observations}
+        ${receipts.length?`<details><summary>正式执行回执 · ${receipts.length}</summary><ol>${receipts.join('')}</ol></details>`:''}
+        ${criterionId?'<button type="button" data-all-checks>查看全部核验记录</button>':''}</section>`;
+    }
     if(criterionId){
       const matches=calls.filter(c=>c.criterion===criterionId);
       const heading=`<div class="vac-filter"><strong>${esc(criterionId)}</strong>
@@ -272,6 +303,12 @@ export function evidenceView({$, escapeText, icon, labels, shade, path}){
     }).join('');
   }
   function criterion(id){
+    const data=programs.find(f=>f.kind==='program_report')?.detail?.receipt;
+    const measured=data?.checks[id];
+    if(measured && !data.error && attempt?.output){
+      const status=measured.passed===null?'inconclusive':measured.passed?'pass':'fail';
+      return {status,tone:tone(status),body:`<p>${esc(label(status))} · ${esc(measured.observed)}</p>`};
+    }
     const list=calls.filter(c=>c.criterion===id);
     if(!list.length) return null;
     const c=list.find(c=>c.status==='fail') || list.find(c=>c.status==='failed_execution') ||
