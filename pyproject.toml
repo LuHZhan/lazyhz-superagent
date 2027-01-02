@@ -38,6 +38,10 @@ packages = [
     "sa.tasks",
     "sa.vac",
     "sa.verification",
+    "sa.devices",
+    "sa_sdk",
+    "sa.verification.design",
+    "sa.verification.programs",
     "sa.workers",
     "sa.web_assets",
 ]

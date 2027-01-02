@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from sqlite3 import Connection, Row
 
 from ..db import ontology_dao
 from ..db import verification_dao as dbs
 from ..db.store import identifier
+from ..execution.sandbox import freeze_sdk
 from ..observability import TraceSink, trace_emit_safe
 from ..repositories import Repository
 from ..tasks.materials import AttachmentView, TaskMaterials
@@ -138,6 +139,15 @@ class VerificationStartup:
         for step in steps:
             if step["role"] == "real_test" or step.get("tools"):
                 step["runtime"] = mumu.freeze(self.environment.root.parent, step, self.environment.workspace.executor)
+            if step.get("sandbox"):
+                executor = self.environment.workspace.executor
+                profile = executor.catalog.get(step["environment"])
+                step.update(
+                    sandbox_profile=asdict(profile),
+                    image_id=executor.image_id(profile.image),
+                    sdk_id=freeze_sdk(executor.state_dir),
+                    plan_digest=self.plans.fingerprint(step["repository_id"]),
+                )
             if step.get("ontology"):
                 repo = snapshot.authorized[step["repository_id"]]
                 step["ontology_scope"] = get_ontology_scope(snapshot.project, repo)

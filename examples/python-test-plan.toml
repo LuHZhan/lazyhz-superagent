@@ -1,0 +1,27 @@
+# 本机仓库方案示例。请将 device/service 替换为已登记的资源。
+project = "xnarrator-online"
+repository = "castloop-app"
+default_plan = "sandbox"
+
+[plans.sandbox]
+name = "Python 沙箱设备测试"
+steps = ["code", "device"]
+
+[steps.code]
+role = "coding_test"
+environment = "castloop-node"
+prompt = "仓库为只读导出且无 .git。已安装依赖在 /opt/sa/node_modules，禁止联网安装。可复制必要的源码和测试到 /tmp 下，在副本链接上述依赖后用 Jest --runInBand 执行相关现有回归，标明编码测试覆盖范围和局限。实际显示与手势由后续设备节点单独验收。仅引用本次 test_exec 返回的 id。"
+name = "编码测试"
+execute = true
+write = false
+
+[steps.device]
+name = "独立设备测试"
+role = "real_test"
+sandbox = true
+environment = "tester-python"
+device_actions = ["screenshot", "ui_tree", "tap", "swipe", "back"]
+service = "castloop-metro"
+device = "MuMu-Galaxy"
+package = "com.xverse.castloop"
+scheme = "castloopapp"

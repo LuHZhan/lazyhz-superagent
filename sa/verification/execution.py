@@ -17,6 +17,7 @@ from ..errors import BackendError
 from ..observability import TraceSink
 from ..tasks.materials import TaskMaterials
 from . import mumu
+from .design.tester import ProgramDesign
 from .environment import VerificationEnvironment, check_device_plan
 from .plans import DEVICE_FIELDS
 from .protocol import (
@@ -248,6 +249,8 @@ class VerificationExecution:
             TemporaryDirectory(prefix="sa-test-") as directory,
             closing(self.build_tools(job, repos, config, directory, lock, device)) as tools,
         ):
+            if config.get("sandbox"):
+                return ProgramDesign(self.sessions, self.materials, tools).run()
             if config.get("ontology"):
                 tools.ontology = self._load_ontology(tools, config)
                 if not tools.ontology.bindings:

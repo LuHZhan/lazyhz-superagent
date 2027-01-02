@@ -87,7 +87,11 @@ class VerificationViews:
             return
         methods = skills(self.environment.root) if any(s.get("skill") for s in steps) else {}
         data["prompts"] = {s["id"]: build_prompt(s, methods) for s in steps if s["role"] != "human"}
-        data["reviewPrompts"] = {s["id"]: role_prompt("vac_reviewer") for s in steps if s["role"] == "real_test"}
+        data["reviewPrompts"] = {
+            s["id"]: role_prompt("program_reviewer" if s.get("sandbox") else "vac_reviewer")
+            for s in steps
+            if s["role"] == "real_test"
+        }
         with self.environment.store.transaction() as db:
             task = dbs.get_task_row(db, task_id)
             try:

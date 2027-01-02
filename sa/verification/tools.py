@@ -13,6 +13,7 @@ from sqlite3 import Connection, Row
 from typing import TYPE_CHECKING, TypedDict, cast
 
 from ..db import verification_dao as dbs
+from ..devices.gateway import input_text
 from ..errors import BackendError, FatalToolError
 from ..execution.docker import WorkspaceMount
 from ..execution.source_search import allowed_source
@@ -95,6 +96,9 @@ class Device:
             "device_logs": ["logcat", "-d", "-t", "200"],
             "vac_back_ready": ["shell", "dumpsys", "input_method"],
         }
+        if name == "device_type_text":
+            text = input_text(args.get("text"))
+            commands[name] = ["shell", "input", "text", text.replace(" ", "%s")]
         if name == "device_action":
             action, points = args["action"], args["coordinates"]
             lengths = {"tap": 2, "swipe": 4, "back": 0}
@@ -137,7 +141,7 @@ class Device:
             return output
         if name == "device_ui_tree":
             check(b"<hierarchy" in output, "设备界面树不可用")
-        check(name == "device_action" or output.strip(), "设备未返回可用观察")
+        check(name in ("device_action", "device_type_text") or output.strip(), "设备未返回可用观察")
         return output.decode("utf-8", errors="replace")
 
 
@@ -297,11 +301,12 @@ class TestTools:
         self.device = device
         self.serial = device.serial if device else None
         self.criteria = {c["id"]: c["description"] for c in json.loads(job["input_json"])["acceptance_criteria"]}
+        self.probe: Callable[[str], dict[str, object]] | None = None
         self.ontology: VaCOntologySnapshot | None = None
         self.tree_snapshot: tuple[tuple[str, str], str, Page] | None = None
 
     def definitions(self, task: WorkerInput) -> list[ToolDefinition]:
-        """发布当前会话可直接调用的工具，设备手势仅供 VaC 驱动使用。
+        """发布当前会话的工具。手势和输入仅经沙箱网关或原设备驱动执行。
 
         Args:
             task: 当前会话任务。
@@ -315,7 +320,18 @@ class TestTools:
             definition("artifact_read", "读取本次回执、开发交接或上游明确交接的材料", id=STRING, offset=offset),
         ]
         if self.config["role"] == "real_test":
-            result.append(definition("vac_capability_read", "传 index 查 VaC 索引，传能力 ID 查单项说明", id=STRING))
+            if self.config.get("sandbox"):
+                if task.get("vacRole") == "reviewer":
+                    return [result[1]]
+                if task.get("vacRole") != "writer":
+                    return []
+                result.append(
+                    definition("sandbox_run", "在新沙箱内试跑完整 Python 文本，返回探查日志与试跑编号", source=STRING)
+                )
+            else:
+                result.append(
+                    definition("vac_capability_read", "传 index 查 VaC 索引，传能力 ID 查单项说明", id=STRING)
+                )
             if not self.ontology:
                 result.extend(
                     [
@@ -343,6 +359,8 @@ class TestTools:
                     ]
                 )
                 authorized = self.config["tools"] if self.config.get("skill") else OBSERVATION_TOOLS
+                if self.config.get("sandbox"):
+                    authorized = tuple("device_" + action for action in self.config["device_actions"])
                 for name in OBSERVATION_TOOLS:
                     if name in authorized:
                         fields = {"offset": offset} if name == "device_ui_tree" else {}
@@ -483,6 +501,11 @@ class TestTools:
             ValueError: 尝试结束、授权撤销或设备与版本已变化。
         """
         check(self.engine.verify_version(self.task_id, run) == self.repos, "仓库权限已变化")
+        if self.config.get("sandbox"):
+            check(
+                self.engine.plans.fingerprint(self.config["repository_id"]) == self.config["plan_digest"],
+                "仓库方案或设备授权已变化，请重新确认",
+            )
         if self.config.get("skill"):
             live = skills(self.engine.root).get(self.config["skill"])
             check(
@@ -728,6 +751,19 @@ class TestTools:
         args = cast(_TestArguments, arguments)
         with self.engine.store.transaction() as db:
             run, _ = self.get_active_attempt(db)
+        if name == "sandbox_run":
+            check(
+                self.config.get("sandbox")
+                and self.probe
+                and task.get("vacRole") == "writer"
+                and task.get("vacPhase") == "write"
+                and isinstance(arguments["source"], str),
+                "只允许 Tester 在探索阶段试跑",
+            )
+            with self.device_lock:
+                self._check_device(run)
+                self.tree_snapshot = None
+                return self.probe(arguments["source"])
         if name == "artifact_read":
             return self._read(args["id"], args["offset"], own_evidence_only=bool(task.get("vacRole")))
         if name == "vac_capability_read":

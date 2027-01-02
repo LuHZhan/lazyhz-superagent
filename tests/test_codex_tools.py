@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sa.errors import BackendError, FatalToolError
-from sa.workers.codex import CodexWorkerRuntime
+from sa.workers.codex import CodexWorkerRuntime, _turn_timeout
 from sa.workers.runtime import DeliveryUncertain, WorkerOutput, WorkerToolDeferred
 
 DEFINITION = {
@@ -206,6 +206,25 @@ class CodexToolsTests(unittest.TestCase):
         self.tools.specs = [
             dict(DEFINITION, name="device_screenshot", inputSchema={"type": "object", "properties": {}, "required": []})
         ]
+
+    def test_sandbox_turn_budget(self):
+        """仅受授权的 Tester 编写回合有额外探索时间。"""
+        write = self.task | {"vacRole": "writer", "vacPhase": "write"}
+        sandbox = [DEFINITION | {"name": "sandbox_run"}]
+        self.assertEqual(_turn_timeout(write, sandbox), 1800)
+        self.assertEqual(_turn_timeout(write, [DEFINITION]), 900)
+        self.assertEqual(_turn_timeout(write | {"vacRole": "reviewer", "vacPhase": "review"}, sandbox), 900)
+        self.assertEqual(_turn_timeout(self.task | {"ontologyBuild": "project"}, []), 900)
+        self.assertEqual(_turn_timeout(self.task, sandbox), 300)
+
+    def test_timeout_preserves_uncertain_delivery(self):
+        """超时不能转成模型回复或自动重试工具。"""
+        with (
+            patch("sa.workers.codex._turn_timeout", return_value=0),
+            self.assertRaisesRegex(DeliveryUncertain, "回合超过 0 秒"),
+        ):
+            self.run_peer()
+        self.assertEqual(self.tools.calls, [])
 
     def test_fatal_tool_stops_turn(self):
         """测试执行故障直接交给调度器，不能让模型再试。"""

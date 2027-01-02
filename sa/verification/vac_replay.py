@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypedDict
+from urllib.parse import urlsplit
 
-from ..db import ontology_dao
+from ..db import ontology_dao, program_dao
 from ..db import verification_dao as dbs
 from ..db.store import Store, identifier, now
 from ..execution.docker import DockerExecutor
@@ -25,6 +26,8 @@ from ..vac.VaCEvidenceManager import review_reports
 from ..vac.VaCIR import CheckReport, EvidenceRecord
 from . import mumu
 from .ontology_session import get_ontology_scope
+from .plans import RepositoryPlans
+from .programs.replay import replay_program
 from .protocol import Criterion, PlanStep, StepOutput, check, encode, skills
 from .tools import CheckContext, prepare_check
 from .vac_ontology import VaCOntologySnapshot, bind_snapshot
@@ -39,6 +42,7 @@ class ReplayRequest:
     task_id: str
     attempt: str
     digest: str
+    wait_for_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,9 +76,10 @@ def _load_plan(workspace: WorkspaceTools, source: ReplayRequest) -> _ReplayPlan:
         run = dbs.get_latest_run(db, task_id)
         check(run and run["status"] != "running", "请指定没有进行中验证的任务")
         step = dbs.get_completed_attempt(db, run["id"], source.attempt)
-        program, approved = dbs.get_approved_vac(db, run, step)
-        check(approved == source.digest, "指定摘要与已审程序不一致")
         config: PlanStep = json.loads(run["plan_snapshot_json"])[step["step_index"]]
+        loader = program_dao.approved if config.get("sandbox") else dbs.get_approved_vac
+        program, approved = loader(db, run, step)
+        check(approved == source.digest, "指定摘要与已审程序不一致")
         check(
             config["role"] == "real_test" and config["id"] == step["step_id"] and config.get("runtime"),
             "原 VaC 没有匹配的设备方案",
@@ -116,6 +121,9 @@ class _ReplayAccess:
         """核对当前设备和项目 Skill，旧审批不能扩展现有授权。"""
         config = self.plan.config
         mumu.check_access(self.root, config)
+        if config.get("sandbox"):
+            plans = RepositoryPlans(self.root / "verification-skills", self.workspace.workspaces, self.workspace, set)
+            check(plans.fingerprint(config["repository_id"]) == config["plan_digest"], "本机方案已变化，需要重新审批")
         if config.get("skill"):
             skill = skills(self.root / "verification-skills").get(config["skill"])
             check(
@@ -224,6 +232,8 @@ def replay_vac(workspace: WorkspaceTools, root: Path, source: ReplayRequest, out
     """
     plan = _load_plan(workspace, source)
     config = plan.config
+    if config.get("sandbox"):
+        return replay_program(_ReplayAccess(workspace, root, plan), output)
     criteria = {item["id"]: item["description"] for item in plan.items}
     rules = bind_rules(plan.program, config, list(criteria), plan.ontology)
     access = _ReplayAccess(workspace, root, plan)
@@ -269,16 +279,22 @@ def main() -> int:
     parser.add_argument("--attempt", required=True)
     parser.add_argument("--digest", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--wait-for-start", action="store_true", help="冷启动后等待操作者按审批中约定的起点准备页面")
     args = parser.parse_args()
     try:
         project = args.project_dir.resolve()
         root = project / ".sa"
-        settings = project_values(os.environ, project, "SA_WORKTREE_ENABLED", "SA_DOCKER_BIN")
+        settings = project_values(
+            os.environ, project, "SA_WORKTREE_ENABLED", "SA_DOCKER_BIN", "CODING_PROJECT", "CODING_ENDPOINT"
+        )
         with closing(Store(args.data_dir, read_only=True)) as store:
             catalog = RepositoryCatalog.load(root / "repositories.toml")
             workspaces = TaskWorkspaces(store, catalog)
             workspaces.clone_root = args.data_dir / "workspaces"
             workspaces.source_projects.update({"local:" + p["id"]: p["id"] for p in catalog.local_projects()})
+            if key := settings.get("CODING_PROJECT"):
+                host = urlsplit(settings.get("CODING_ENDPOINT") or "https://e.coding.net/open-api").hostname
+                workspaces.source_projects[f"coding:{host}/{key}"] = key
             environments = EnvironmentCatalog.load(root / "environments.toml")
             with closing(
                 DockerExecutor(
@@ -290,7 +306,7 @@ def main() -> int:
                     executor,
                     worktree_enabled=(settings.get("SA_WORKTREE_ENABLED", "").lower() in ("1", "true", "yes")),
                 )
-                source = ReplayRequest(args.task, args.attempt, args.digest)
+                source = ReplayRequest(args.task, args.attempt, args.digest, args.wait_for_start)
                 result = replay_vac(workspace, root, source, args.output)
         print(result["result"], result["summary"])
         return {"pass": 0, "fail": 1, "inconclusive": 2}[result["result"]]

@@ -10,6 +10,7 @@ from typing import NotRequired, Required, TypedDict
 
 import yaml
 
+from ..devices.gateway import ACTIONS, OBSERVE
 from ..vac.VaCBindings import DeviceBindings, check_bindings, device_schema
 from ..vac.VaCEvidenceManager import ReportReview
 from ..vac.VaCIR import AcceptanceSpec
@@ -79,6 +80,13 @@ class PlanStep(TypedDict, total=False):
     builder_instructions: str
     review_instructions: str
     ontology_version: int
+    sandbox: bool
+    independent_regression: bool
+    device_actions: list[str]
+    image_id: str
+    sdk_id: str
+    sandbox_profile: dict[str, str | int | float]
+    plan_digest: str
 
 
 class SkillDefinition(TypedDict):
@@ -288,10 +296,15 @@ def build_prompt(step: PlanStep, catalog: dict[str, SkillDefinition]) -> str:
     """
     role = step["role"]
     base = role_prompt(role)
+    if role == "coding_test" and step.get("independent_regression"):
+        base += '\n后续有独立的设备测试。编码节点只报告实际运行的回归。回归通过但未直接证明设备效果时，允许 result 为 pass，必须用 criterion_id 为 JSON null 的独立证据引用成功 test_exec 的 id，并将没有直接证明的所有验收编号列入 uncovered。例如仅有 AC-1 且未覆盖时，uncovered 为 ["AC-1"]。不要把同一编号既列为已举证又列为未覆盖。命令失败或回归未通过仍须诚实报告。'
+
     skill = catalog.get(step.get("skill"))
     method = skill["body"] if skill and role in skill["roles"] else ""
     if role == "real_test":
-        if step.get("ontology"):
+        if step.get("sandbox"):
+            base = role_prompt("tester")
+        elif step.get("ontology"):
             base = role_prompt("ontology_test")
         elif skill and skill.get("vac"):
             base += "\n已选 Skill。只用下列固定目标与授权，省略每项的 screen 和 targets。\n" + encode(skill["vac"])
@@ -385,6 +398,22 @@ def plan(
             check(isinstance(step["execute"], bool), "执行命令需要布尔值")
             if role == "real_test":
                 step["execute"] = False
+                if "sandbox" in raw:
+                    check(
+                        raw["sandbox"] is True and not raw.get("ontology") and not raw.get("skill"),
+                        "沙箱设备测试须单独启用，不能同时配置 Skill 或本体",
+                    )
+                    actions = raw.get("device_actions")
+                    check(
+                        isinstance(actions, list)
+                        and all(isinstance(a, str) and a in ACTIONS for a in actions)
+                        and len(actions) == len(set(actions))
+                        and OBSERVE.intersection(actions),
+                        "需要明确授权设备动作，含至少一项观察能力",
+                    )
+                    check("type_text" not in actions or "ui_tree" in actions, "文本输入须同时允许界面树核对焦点")
+                    check(nonempty(raw.get("environment")) and KEY.fullmatch(raw["environment"]), "须指定沙箱执行环境")
+                    step.update(sandbox=True, environment=raw["environment"], device_actions=list(actions))
                 if "ontology" in raw:
                     check(type(raw["ontology"]) is bool, "使用已发布的项目知识需要布尔值")
                     step["ontology"] = raw["ontology"]
@@ -398,7 +427,7 @@ def plan(
         if freeze and role != "human":
             step["instructions"] = build_prompt(step, catalog)
             if role == "real_test":
-                step["review_instructions"] = role_prompt("vac_reviewer")
+                step["review_instructions"] = role_prompt("program_reviewer" if step.get("sandbox") else "vac_reviewer")
         result.append(step)
     return result
 
@@ -468,6 +497,8 @@ def validate(output: StepOutput, criteria: set[str], records: Mapping[str, Row],
     allowed_tools = {
         "coding_test": {"test_exec"},
         "human": {"human"},
+        "program": {"program_report"},
+        "regression": {"test_exec"},
         "real_test": {"vac_device"} if result == "pass" else {"vac_device", *OBSERVATIONS},
         "custom": {"test_exec", "test_read", *OBSERVATIONS},
     }
@@ -482,7 +513,7 @@ def validate(output: StepOutput, criteria: set[str], records: Mapping[str, Row],
         )
         criterion = entry["criterion_id"]
         if criterion is None:
-            check(role == "custom", "仅自定义 Agent 可以提交独立证据")
+            check(role in ("custom", "regression"), "当前节点不能提交独立证据")
         else:
             check(nonempty(criterion) and criterion in criteria, "验收项或观察记录无效")
             covered.add(criterion)

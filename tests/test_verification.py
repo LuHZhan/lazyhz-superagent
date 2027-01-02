@@ -335,17 +335,8 @@ class VerificationTests(unittest.TestCase):
                 self.assertNotIn("vac_index", json.loads(text))
                 rows = ["所有页面分割线与 Figma 等粗", "点击空白处关闭弹层"]
                 reply = tools.call(task, "prepare_criteria", {"criteria": rows}, "prepare")
-                self.assertIn("position_unchanged", reply["vac_index"])
-                self.assertIn("线宽", reply["vac_index"])
-                return WorkerOutput(
-                    "result",
-                    encode(
-                        [
-                            {"index": 2, "methods": ["vac"], "gap": ""},
-                            {"index": 1, "methods": ["human"], "gap": "无法测量线宽或比对设计稿"},
-                        ]
-                    ),
-                )
+                self.assertEqual(reply, {"count": 2})
+                return WorkerOutput("result", encode(reply))
             context = json.loads(text)
             self.inputs.append(context)
             if self.responses:
@@ -431,13 +422,12 @@ class VerificationTests(unittest.TestCase):
         self.engine.execute(job)
         return self.engine.view("task")["run"]
 
-    def test_draft_guidance(self) -> None:
-        """标注只供用户查看，确认后保留在历史中，执行器仍只收到验收原文。"""
+    def test_draft_without_capability_index(self) -> None:
+        """生成草稿和确认后的执行输入均只包含验收原文。"""
         before = self.engine.view("task")
         draft = self.engine.draft("task")
         self.assertEqual(draft[0]["description"], "所有页面分割线与 Figma 等粗")
-        self.assertEqual(draft[0]["guidance"]["methods"], ["human"])
-        self.assertEqual(draft[1]["guidance"], {"methods": ["vac"], "gap": ""})
+        self.assertTrue(all(set(item) == {"description"} for item in draft))
         self.assertEqual(before["criteria"], self.engine.view("task")["criteria"])
         self.engine.save_criteria_draft("task", draft, revision=before["revision"])
         saved = self.engine.view("task")
@@ -445,7 +435,7 @@ class VerificationTests(unittest.TestCase):
         self.engine.save_plan("task", [CODE, HUMAN])
         self.engine.start("task")
         run = self.engine.view("task")["run"]
-        self.assertEqual(run["criteria"][0]["guidance"], draft[0]["guidance"])
+        self.assertNotIn("guidance", run["criteria"][0])
         self.assertEqual(
             run["attempts"][0]["input"]["acceptance_criteria"][0],
             {"id": saved["criteria"][0]["id"], "description": draft[0]["description"]},

@@ -23,6 +23,7 @@ from .protocol import (
     PlanStep,
     SkillDefinition,
     UnconfiguredStep,
+    build_prompt,
     check,
     nonempty,
     plan,
@@ -65,6 +66,7 @@ class _PlanOption(TypedDict):
     problemNode: str | None
     steps: list[str]
     vacSteps: list[int]
+    sandboxSteps: list[int]
 
 
 DEVICE_FIELDS = {"service", "device", "package", "scheme"}
@@ -138,6 +140,11 @@ def _expand(
         raw.append({**fields, "id": node})
         bindings.append(binding)
     result = plan(raw, methods, freeze=freeze, repository_draft=not freeze)
+    if any(node.get("sandbox") for node in result):
+        # 有后续设备验收时，编码回归可单独举证，不能据此计为设备覆盖。
+        result[0]["independent_regression"] = True
+        if freeze:
+            result[0]["instructions"] = build_prompt(result[0], methods)
     for step, binding in zip(result, bindings, strict=True):
         if freeze and step["role"] == "custom":
             if step["tools"] and "device" not in binding:
@@ -186,7 +193,13 @@ def _decode(
             f"{table} 需要有效的 ID 和配置表",
         )
     for node, fields in config["steps"].items():
-        check("id" not in fields and all(isinstance(v, (str, bool)) for v in fields.values()), f"{node} 字段无效")
+        check(
+            "id" not in fields
+            and all(
+                isinstance(v, (str, bool)) or (k == "device_actions" and isinstance(v, list)) for k, v in fields.items()
+            ),
+            f"{node} 字段无效",
+        )
     for key, entry in config["plans"].items():
         check(
             entry.keys() <= {"steps", "name", "enabled"}
@@ -229,6 +242,12 @@ class RepositoryPlans:
         self.workspace = workspace
         self.busy_instances = busy_instances
         self.edit_lock = threading.Lock()
+
+    def fingerprint(self, repo: str) -> str:
+        """审批绑定整份本地仓库方案。任何变动都需要重新确认。"""
+        import hashlib
+
+        return hashlib.sha256(self._file(repo).read_bytes()).hexdigest()
 
     def _file(self, repo: str) -> Path:
         """目录和文件均不能通过链接改指向其他位置。
@@ -389,6 +408,7 @@ class RepositoryPlans:
                 result.append(item)
         data = resources.inventory(self.root.parent / "environments.toml", busy=self.busy_instances())
         data["rolePrompts"] = {role: role_prompt(role) for role in ROLES if role != "human"}
+        data["sandboxPrompts"] = {"tester": role_prompt("tester"), "reviewer": role_prompt("program_reviewer")}
         data["reviewPrompt"] = role_prompt("vac_reviewer")
         data["ontologyPrompts"] = {
             "builder": BUILDER_SKILL.read_text(encoding="utf8"),
@@ -499,7 +519,8 @@ class RepositoryPlans:
             "problem": "",
             "problemNode": None,
             "steps": [s.get("name", ROLES[s["role"]]).strip() for s in nodes],
-            "vacSteps": [i for i, s in enumerate(nodes) if s["role"] == "real_test"],
+            "vacSteps": [i for i, s in enumerate(nodes) if s["role"] == "real_test" and not s.get("sandbox")],
+            "sandboxSteps": [i for i, s in enumerate(nodes) if s.get("sandbox")],
         }
         try:
             steps = _expand({"plan_id": key}, config, repo, methods, freeze=True)

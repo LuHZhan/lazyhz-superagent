@@ -65,6 +65,14 @@ DISABLED_FEATURES = (
 )
 
 
+def _turn_timeout(task: WorkerInput, definitions: list[ToolDefinition]) -> int:
+    """仅含真实沙箱试跑的编写回合需容纳多次设备导航、采集和调试。"""
+    writing = task.get("vacRole") == "writer" and task.get("vacPhase") == "write"
+    if writing and any(tool["name"] == "sandbox_run" for tool in definitions):
+        return 1800
+    return 900 if task.get("ontologyBuild") == "project" or task.get("vacRole") else 300
+
+
 class CodexWorkerRuntime:
     def __init__(
         self,
@@ -557,9 +565,10 @@ class CodexWorkerRuntime:
             self._process.ensure_running()
             if rpc.check_auth is not None:
                 await asyncio.to_thread(rpc.check_auth)
+            seconds = _turn_timeout(task, definitions)
+            deadline = asyncio.timeout(seconds)
             try:
-                # 项目构建在同一回合内完成多次只读源码检索与整图输出。
-                async with asyncio.timeout(900 if build == "project" or task.get("vacRole") else 300):
+                async with deadline:
                     started = await rpc.rpc(
                         "turn/start",
                         {
@@ -579,6 +588,10 @@ class CodexWorkerRuntime:
             except (RequestRejected, DeliveryUncertain, FatalToolError):
                 raise
             except Exception as error:
+                if deadline.expired():
+                    raise DeliveryUncertain(
+                        f"Codex 回合超过 {seconds} 秒，未取得完整结果。请核对原会话和已执行的操作，避免重复执行"
+                    ) from error
                 raise DeliveryUncertain("已向 Codex 发送输入，未取得完整回合结果，请核对原会话") from error
 
     def read_turn(self, task: WorkerInput, session_id: str, turn_id: str) -> WorkerOutput | None:

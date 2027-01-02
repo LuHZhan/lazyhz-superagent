@@ -16,10 +16,10 @@ from ..verification.protocol import (
     check_failure,
     encode,
     nonempty,
-    program_digest,
     validate,
     validate_guidance,
 )
+from . import program_dao
 from .conversation_dao import ConversationDAO
 from .store import identifier, now
 from .verification_schema import is_verification_locked
@@ -417,21 +417,6 @@ def read_artifact(db: Connection, task_id: str, key: str) -> Row | None:
     ).fetchone()
 
 
-def _evidence_version(run: Row, step: Row) -> str:
-    """仓库计划只绑定当前仓库的受测版本，旧任务沿用整轮版本。
-
-    Args:
-        run: 当前验证运行。
-        step: 正在执行的阶段。
-
-    Returns:
-        用于存储和复核证据的版本 JSON。
-    """
-    key = json.loads(run["plan_snapshot_json"])[step["step_index"]].get("repository_id")
-    versions = run["repo_commits_json"]
-    return encode({key: json.loads(versions)[key]}) if key else versions
-
-
 def save_artifact(
     db: Connection,
     run: Row,
@@ -468,7 +453,7 @@ def save_artifact(
     if attempt:
         step = get_latest_attempt(db, run["id"])
         check(step and step["id"] == attempt, "该节点尝试已结束")
-        version = _evidence_version(run, step)
+        version = program_dao.evidence_version(run, step)
     elif repository:
         version = encode({repository: json.loads(version)[repository]})
     db.execute(
@@ -679,65 +664,8 @@ def get_completed_attempt(db: Connection, run_id: str, attempt: str) -> Row:
 
 
 def get_approved_vac(db: Connection, run: Row, step: Row) -> tuple[dict[str, object], str]:
-    """只从当前节点的执行前审查记录恢复程序，不使用上次结果或事后诊断。
-
-    Args:
-        db: 当前事务。
-        run: 原验证运行。
-        step: 指定的 VaC 尝试。
-
-    Returns:
-        已核对的最终程序及其 SHA-256 摘要。
-
-    Raises:
-        ValueError: 编写者、审查者、审批顺序或程序摘要不匹配。
-    """
-    check(step["run_id"] == run["id"] and step["role"] == "real_test", "需指定本次 VaC 节点")
-    events = {}
-    for row in db.execute(
-        """SELECT kind,tool,content,digest FROM verification_artifacts
-           WHERE task_id=? AND run_id=? AND attempt_id=? AND commit_id=?
-           AND kind IN ('review_criteria','review_draft','review_decision','review_preflight','vac_request')
-           ORDER BY rowid""",
-        (run["task_id"], run["id"], step["id"], _evidence_version(run, step)),
-    ):
-        if row["kind"] == "vac_request":
-            break
-        check(hashlib.sha256(row["content"]).hexdigest() == row["digest"], "VaC 审查记录摘要不匹配")
-        kind = row["kind"]
-        item = json.loads(row["content"])
-        role = "writer" if kind in ("review_draft", "review_preflight") else "reviewer"
-        check(row["tool"] == role and item.get("phase") == kind.removeprefix("review_"), "VaC 审查角色不匹配")
-        if kind == "review_criteria":
-            check(not events, "VaC 检查点必须先于程序")
-        if kind == "review_preflight":
-            events.pop("review_draft", None)
-        if kind in ("review_draft", "review_preflight"):
-            events.pop("review_decision", None)
-        if kind == "review_decision":
-            check("review_draft" in events and kind not in events, "VaC 审批顺序无效")
-        events[kind] = item
-    check(
-        events.keys() >= {"review_criteria", "review_draft", "review_decision"},
-        "VaC 执行需要独立检查点、编写和审查记录",
-    )
-    draft, initial = events["review_draft"], events["review_criteria"]
-    decision = events["review_decision"]
-    digest = program_digest(draft["program"])
-    check(
-        all(
-            nonempty(draft.get(k)) and nonempty(initial.get(k)) and draft[k] != initial[k] == decision.get(k)
-            for k in ("session", "worker")
-        ),
-        "VaC 审查身份与编写者未隔离",
-    )
-    check(
-        decision.get("decision") == "execute"
-        and draft.get("digest") == digest == decision.get("digest")
-        and draft["program"].get("checks"),
-        "VaC 程序版本或审查意见不一致",
-    )
-    return draft["program"], digest
+    """读取旧版规则程序的独立审批。"""
+    return program_dao.get_approved_program(db, run, step, sandbox=False)
 
 
 def _check_review(db: Connection, run: Row, step: Row, version: str, output: StepOutput) -> None:
@@ -795,7 +723,7 @@ def check_output(db: Connection, run: Row, step: Row, output: StepOutput) -> lis
     Raises:
         ValueError: 依据不完整、结论冲突或尝试已失效。
     """
-    version = _evidence_version(run, step)
+    version = program_dao.evidence_version(run, step)
     records = {
         r["id"]: r
         for r in db.execute(
@@ -806,18 +734,24 @@ def check_output(db: Connection, run: Row, step: Row, output: StepOutput) -> lis
         )
     }
     criteria_ids = {c["id"] for c in json.loads(step["input_json"])["acceptance_criteria"]}
-    covered = validate(output, criteria_ids, records, step["role"])
+    config = json.loads(run["plan_snapshot_json"])[step["step_index"]]
+    sandbox = step["role"] == "real_test" and config.get("sandbox")
+    role = step["role"]
+    if role == "coding_test" and config.get("independent_regression"):
+        role = "regression"
+    if sandbox:
+        program_dao.check_result(db, run, step, version, output)
+    covered = validate(output, criteria_ids, records, "program" if sandbox else role)
     # 普通节点可以提交辅助证据，但不能代替指定的设备检查。
     required = {c["id"]: c["vac"] for c in json.loads(run["context_json"])["acceptance_criteria"] if "vac" in c}
     covered = [key for key in covered if key not in required or required[key]["step_id"] == step["step_id"]]
-    if step["role"] == "real_test":
+    if step["role"] == "real_test" and not sandbox:
         rows = db.execute(
             """SELECT id,kind,content,digest FROM verification_artifacts
                           WHERE task_id=? AND run_id=? AND attempt_id=? AND commit_id=?
                           AND kind GLOB 'vac_*' ORDER BY rowid""",
             (run["task_id"], run["id"], step["id"], version),
         )
-        config = json.loads(run["plan_snapshot_json"])[step["step_index"]]
         specs = None
         if config.get("ontology_version"):
             specs = {key: spec for key, spec in required.items() if spec["step_id"] == step["step_id"]}
@@ -914,7 +848,7 @@ def _list_artifacts(db: Connection, run_id: str) -> list[dict[str, object]]:
     for artifact_row in db.execute(
         """SELECT id,attempt_id,kind,mime_type,summary,summary_error,digest,commit_id,
             tool,success,created_at,length(content) AS size,
-            CASE WHEN kind IN ('vac_request','vac_step','vac_report','vac_error','device_session',
+            CASE WHEN kind IN ('program_request','program_report','program_probe','vac_request','vac_step','vac_report','vac_error','device_session',
                                'review_criteria','review_draft','review_decision','review_preflight','review_evidence',
                                'review_proposal','review_diagnosis')
                  THEN content END AS detail FROM verification_artifacts

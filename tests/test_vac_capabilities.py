@@ -9,10 +9,6 @@ from sa.verification.protocol import encode
 from sa.verification.vac_rules import BUILTIN_ACTIONS, CAPABILITIES, read_capability
 
 CRITERIA = ["全局分割线粗细与 Figma 对应设计一致", "点击外部关闭弹层"]
-NOTES = [
-    {"index": 1, "methods": ["human"], "gap": "无法测量线宽"},
-    {"index": 2, "methods": ["vac"], "gap": ""},
-]
 
 
 class CapabilityTests(unittest.TestCase):
@@ -43,28 +39,18 @@ class CapabilityTests(unittest.TestCase):
                 read_capability(key, preset)
 
     def test_immutable_criteria(self) -> None:
-        """不能绕过能力索引或在知道能力边界后放宽验收。"""
-        draft = CriteriaDraft()
-        with self.assertRaisesRegex(ValueError, "索引"):
-            draft.annotated_items(encode(NOTES))
-        draft.call({}, "prepare_criteria", {"criteria": CRITERIA}, "first")
-        with self.assertRaisesRegex(ValueError, "改写|修改"):
-            draft.call({}, "prepare_criteria", {"criteria": ["分割线可见", CRITERIA[1]]}, "second")
-        with self.assertRaisesRegex(ValueError, "只能提交"):
-            draft.call({}, "device_screenshot", {}, "third")
-        for replacement in [
-            {"index": 2},
-            {"description": "分割线可见"},
-            {"methods": ["pixel"]},
-            {"methods": ["vac"]},
-            {"gap": ""},
-            {"methods": []},
-            {"index": True},
-        ]:
-            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
-                draft.annotated_items(encode([NOTES[0] | replacement, NOTES[1]]))
-        with self.assertRaisesRegex(ValueError, "逐项"):
-            draft.annotated_items(encode(NOTES[1:]))
-        annotated = draft.annotated_items(encode(NOTES[::-1]))
-        self.assertEqual([row["description"] for row in annotated], CRITERIA)
-        self.assertEqual(annotated[0]["guidance"]["gap"], "无法测量线宽")
+        """不向模型透露旧能力索引，初次提交锁定原文。"""
+        for rows in ([], CRITERIA[:1], CRITERIA):
+            draft = CriteriaDraft()
+            with self.assertRaises(ValueError):
+                draft.items("{}")
+            reply = draft.call({}, "prepare_criteria", {"criteria": rows}, "first")
+            self.assertEqual(reply, {"count": len(rows)})
+            self.assertEqual(draft.items(encode(reply)), [{"description": t} for t in rows])
+            with self.assertRaises(ValueError):
+                draft.call({}, "prepare_criteria", {"criteria": ["改范围"]}, "second")
+            with self.assertRaises(ValueError):
+                draft.items(encode({"count": True}))
+        for invalid in (["x", "x"], [""], list("123456")):
+            with self.assertRaises(ValueError):
+                CriteriaDraft().call({}, "prepare_criteria", {"criteria": invalid}, "bad")

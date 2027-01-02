@@ -27,6 +27,7 @@ from .ontology_session import OntologyBuilder, get_ontology_scope, prepare_domai
 from .plans import RepositoryPlans, selections
 from .protocol import (
     Criterion,
+    CriterionDraft,
     PlanStep,
     check,
     encode,
@@ -290,14 +291,14 @@ class Verification:
         """
         return self.sessions.worker(task_id, attempt, prompt, tools)
 
-    def draft(self, task_id: str) -> list[Criterion]:
+    def draft(self, task_id: str) -> list[CriterionDraft]:
         """读取需求并在独立会话中生成验收建议，不写入任务。
 
         Args:
             task_id: 当前可编辑任务。
 
         Returns:
-            已按 VaC 索引标注的验收项草稿。
+            由原始材料及图片提炼的验收条件，不包含能力标注。
 
         Raises:
             ValueError: 当前不可编辑或模型输出无效。
@@ -307,9 +308,10 @@ class Verification:
             source = dbs.build_requirement(db, dbs.get_task_row(db, task_id))
         draft = CriteriaDraft()
         with self.worker(task_id, identifier(), role_prompt("criteria"), draft) as (worker, task):
+            task["attachments"], task["inputImages"] = self.service.materials.worker_input(task_id)
             output = worker.execute(task, encode(source), lambda *_: None)
             check(output.kind == "result" and nonempty(output.text), "未生成有效的验收清单")
-            return draft.annotated_items(output.text)
+            return draft.items(output.text)
 
     def summarize(
         self,
