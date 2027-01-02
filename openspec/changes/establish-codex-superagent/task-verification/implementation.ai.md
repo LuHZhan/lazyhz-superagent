@@ -1,5 +1,19 @@
 # 测试环节 · 技术实现 · AI
 
+## Python 沙箱测试（P0–P5，优先于下文旧版规则）
+
+仓库方案在 real_test 节点显式指定 sandbox = true、environment 及允许的设备操作，未指定时保留旧协议。程序入口、源码、起点、依赖镜像和验收项由 SA 保存并计算摘要。设备原始证据与程序测量值分开记录。执行结果逐项核对审批、版本、回执和覆盖范围。新路径保留旧表的历史数据，不迁移旧 VaC 规则。
+
+- 方案参考 [python-test-plan.toml](../../../../examples/python-test-plan.toml)。编码测试与设备程序可以使用不同镜像。构建示例镜像用 `docker build -t lazyhz/tester-python:p5-4743-4729 docker/tester-python`，在本机 `.sa/environments.toml` 的 `[environments.tester-python]` 中指定该镜像、`network = "none"`、`memory_mb = 1024` 和 `pids_limit = 128`。
+- 含沙箱设备步骤的仓库方案中，编码节点可以仅报告本次成功运行的回归测试，未实测的验收项必须列在 `uncovered`。独立回归不能证明设备验收通过。
+- `design/tester.py` 管理探索和提交，`design/reviewer.py` 隔离检查点与审批会话。提交格式为 `{"probe_id":"试跑记录 ID","start":"起点","design":"验证方法"}`。只有当前尝试、逐项断言且正常退出的程序才能送审。Tester 不提交最终结论。Codex 在已注册 `sandbox_run` 的编写回合可用 1,800 秒，审查和旧版 VaC 保持 900 秒。单次脚本仍受 120 秒限制。回合超时保留已产生的记录，不自动重放手势或将未提交的试跑转为正式结果。
+- `execution/sandbox.py` 只挂载只读 SDK，脚本经标准输入进入新容器。设备留在宿主，`devices/gateway.py` 核对每次调用。源码通过 SA 的独立只读检索接口查询。设备界面树只交付完整 XML，过滤 MuMu 导出状态，无法解析时禁止据此判定。每次程序最多 64 KiB、120 秒、80 次设备调用。探索也会改变实际应用状态。必须使用专用测试账号与实例，动作权限本身无法区分所有业务副作用。
+- 文本输入默认关闭。在方案明确允许 `type_text` 和 `ui_tree` 后，`device.type_text` 仅向受测应用唯一聚焦的非密码输入框写入 1 至 64 个英文字母、数字与单词间空格。操作会记录公开文本，不传入账号或密钥，不发送回车。
+- `programs/manifest.py` 和 `db/program_dao.py` 把版本、设备授权、SDK、试跑源码、独立审批与实际执行关联。原始记录在 `verification_artifacts`，探索记录为 `probe_device`、`program_probe`，正式记录为 `program_request`、`program_device`、`program_report`。成功只证明获批程序的断言已满足，断言是否覆盖需求由独立审核负责。
+- `freeze_sdk` 按摘要保存只读 SDK 的内容，正式执行和复跑校验同一快照及容器实际镜像。新审批固定执行账户、解释器与资源限额。保留原数据目录和执行器的 `sdk/` 快照才能跨 SDK 升级复跑。
+- 复跑入口为 `python -m sa.verification.vac_replay --project-dir <本机项目> --data-dir <任务库目录> --task <任务> --attempt <尝试> --digest <批准摘要> --output <新目录>`。结束工作台对同一库的占用，使用原仓库配置与 CODING 项目标识。若入口需要预先打开页面可加 `--wait-for-start`，到达后输入 `ready`。这不会恢复账号数据或自动重现历史网络响应。输出包含程序、执行清单、原始回执、报告和本次结果。
+- 本轮仅新增可选路径，不删除 `sa/vac/`、历史数据、旧 Skill 或本体。
+
 2026-12-30 更新。对应 [人类三层视图](overview.human.html#implementation) 和 [架构设计](architecture.ai.md)。验证入口为 `sa/verification/engine.py`，持久化见 `sa/db/verification_dao.py`。Castloop-App #4729 的故事树单项已在 MuMu 和真实模型上联调，覆盖范围见[验证记录](../tasks.md#vac-独立编写与审查)。
 
 ## 模块接入

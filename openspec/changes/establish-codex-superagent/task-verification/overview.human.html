@@ -513,8 +513,8 @@
     <div class="topbar">
       <div class="meta-tags">
         <a class="top-link" href="../overview.human.html">← 返回项目总览</a>
-        <span class="badge badge-ok">本地验证与 VaC 已接入 · 真实模型与设备待联调</span>
-        <span class="badge badge-neutral">synced_from: *.ai.md @ 2026-12-30 · VaC 编写与审查</span>
+        <span class="badge badge-ok">Python 沙箱已接入 · 真实模型与 MuMu 设备节点已联调</span>
+        <span class="badge badge-neutral">synced_from: *.ai.md @ 2027-01-02 · Python 沙箱与独立复跑</span>
       </div>
       <div class="actions">
         <a class="top-link" href="decision-ac-coverage.html">防漏测决策页</a>
@@ -550,6 +550,13 @@
       <h2 class="print-tab-title">第一部分：产品需求</h2>
 
       <section class="card" id="sec-product-goal">
+        <div class="callout">
+          <h2>新增可选的 Python 沙箱测试</h2>
+          <p>先确认要看什么，再让 Tester 自己设计验证方法。生成验收草稿时只读需求和图片，每个独立目标写一条，最多五条。材料不足时可以没有建议。</p>
+          <p><strong>#4743</strong> 只比较剧情选项上下的两条线。Tester 可以在 MuMu 截图上测量两条线的实际像素宽度。找不到该选项，就记录证据不足。</p>
+          <p><strong>#4729</strong> 在分支社区展开详情，检查操作按钮是否隐藏。分别测试点击空白处、向下滑动，确认两次都回到原社区。</p>
+          <p>在仓库方案的设备节点勾选 Python 沙箱测试，指定测试环境和允许的动作。探索也会实际操作设备。未启用时继续使用原有规则。</p>
+        </div>
         <h2><span class="num">1</span>为什么需要测试环节 &amp; 可选角色</h2>
         <p>Worker 说“修好了”并不代表缺陷真的修好。在修复后增加串行测试环节，是为了让「验证完成」有可核对的实际依据；同时兼顾自动测试覆盖不了的真机交互、项目自定义检查和人工验收。</p>
         <div class="grid-2">
@@ -611,7 +618,7 @@
             <tr><td><strong>人工验收</strong></td><td>名称、验收说明</td><td>无 Skill 和执行权限，由本人填写真实依据提交结论</td></tr>
           </tbody>
         </table>
-        <p class="muted">MuMu 在新会话开始时重启目标应用。连续使用同一会话时保留页面。设备准备失败后，整轮验证结束。设备流程已通过替身测试，实机待联调。</p>
+        <p class="muted">MuMu 在新会话开始时重启目标应用。连续使用同一会话时保留页面。设备准备失败后，整轮验证结束。Python 沙箱设备节点已在 MuMu 上独立复跑。此结果只覆盖设备验收项，编码测试、完整工作台流程和实体手机仍需分别验证。</p>
         <p><strong>在 Mock 里体验</strong>　进入 #4729 的 VaC 测试，模拟「前置清理失败」，或在编码测试中模拟写入中断。点「重新验证」，流程会回到第一个编码测试。</p>
         <div class="callout callout-warn">
           <strong>正式运行期间禁止修改测试计划：</strong>开始执行后编辑入口锁定为只读；若需调整，必须先中止当前运行，改完再重新启动。Mock 中的“暂停改计划并保留前置结果”仅用于演示界面交互。
@@ -654,6 +661,16 @@
       <h2 class="print-tab-title">第二部分：架构设计</h2>
 
       <section class="card" id="sec-arch-diagram">
+        <div class="callout">
+          <h2>三个角色和一个执行环境</h2>
+          <ol>
+            <li>验收条件生成 Agent 交付自然语言清单。确认后，Tester 和 Reviewer 各自收到相同的验收目标。</li>
+            <li>Reviewer 先写检查点。Tester 在独立会话阅读源码、探索设备、编写及试跑 Python 程序。两者不能替对方提交。</li>
+            <li>Reviewer 核对目标、程序和试跑证据，可要求修改。每次修改后都需要重新试跑和审核。</li>
+            <li>SA 用新容器运行获批程序。脚本检查真实界面，宿主留存原始回执并计算结论。只有失败和证据不足时才追加诊断，诊断不能改判。</li>
+          </ol>
+          <p>探索和正式执行共享专用 MuMu，容器各自独立。应用登录、服务端数据和当前位置可能变化，因此程序必须核对起点。</p>
+        </div>
         <h2><span class="num">1</span>整体思路与架构图 · 谁设计、谁执行、谁判定</h2>
         <div class="callout" style="margin-top:0; margin-bottom:16px;">
           <p><strong>核心思路（你会怎么设计这个测试环节？）</strong> 我会把测试拆成一组有序节点，由 SA 统一调度。每个节点独立执行、提交证据，SA 逐步核验，最后对照验收清单逐项确认。</p>
@@ -896,6 +913,12 @@ SA 核验本步结论与真实依据并落盘
       <h2 class="print-tab-title">第三部分：技术实现</h2>
 
       <section class="card" id="sec-impl-pseudocode">
+        <div class="callout">
+          <h2>Python 程序怎样复跑</h2>
+          <p>从本次审核记录取任务、尝试编号及完整 SHA-256 摘要。独立复跑只读任务库，重新核对授权、代码提交、镜像和设备，然后启动新会话。原验收记录保持不变。</p>
+          <p>测试程序仅通过 <code>sa_sdk.device</code> 操作授权设备，按验收编号调用 <code>evidence.check</code>。原始截图、界面树和手势回执由 SA 保存。容器不能直接使用宿主的 ADB 或仓库写入权限。</p>
+          <p>起点有要求时，可以用 <code>--wait-for-start</code> 在冷启动后准备页面。复跑目录内有 Python 源码、审批清单、本次结果和独立证据。下方旧版流程仍供使用规则的方案参考。</p>
+        </div>
         <h2><span class="num">1</span>核心架构实现伪代码（语言无关骨架）</h2>
         <p class="muted" id="sec-impl-vac">以下为节点执行伪代码。普通设备工具只提供观察记录。第 ② 步展开 Test 与 VaC 的交接，第 ③ 步核对提交结果。</p>
         <div class="link-row"><a class="link-btn" href="../vac/overview.human.html#implementation">查看 VaC 伪代码与 5 组 JSON 定义 →</a></div>

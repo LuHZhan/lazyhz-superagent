@@ -1,6 +1,10 @@
 # 测试环节 · 产品需求 · AI
 
-2026-12-27 更新。对应 [人类三层视图](overview.human.html#product)。节点交互参考 [工作台 Mock](../../../../public/mock/verification-workbench.html)，验收见 [VERIFY-09](../specs/task-verification/spec.md#requirement-verify-09-测试工作台交互)。正式工作台已接入任务验证，真实 Codex 与设备整链待验收。
+## Python 沙箱测试（P0–P5，优先于下文旧版规则）
+
+用户从原始需求、补充和图片得到最多五条验收草稿，未能提炼时保留空清单。确认后的要求是审核与执行的共同依据。仓库真实测试节点可选 Python 沙箱，Tester 在既有授权内读源码、探索设备、编写并试跑程序。Reviewer 先独立列出检查点，再批准明确版本或要求修改。正式结论来自获批程序及本次证据，未通过时才允许附加诊断。没有可靠观测时为证据不足。既有 VaC 节点、历史清单及报告继续可用。
+
+2027-01-02 更新。对应 [人类三层视图](overview.human.html#product)。节点交互参考 [工作台 Mock](../../../../public/mock/verification-workbench.html)，验收见 [VERIFY-09](../specs/task-verification/spec.md#requirement-verify-09-测试工作台交互)。Python 沙箱设备节点已用真实模型和 MuMu 验证，可在准备好已审起点后独立复跑。设备节点的结论仅覆盖其验收项，不能代替编码测试、完整工作台流程或实体手机验收。
 
 ## 用户目标
 
